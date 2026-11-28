@@ -87,6 +87,14 @@ type Node struct {
 	Outbound  json.RawMessage `json:"outbound"`  // sing-box outbound object without "tag"
 	ShareLink string          `json:"shareLink"` // original link if imported from one, else ""
 	Enabled   bool            `json:"enabled"`
+	// Rules is the node's ordered rule list (v0.4 "node rules" layer). It
+	// applies to every device whose DefaultOutbound is this node and whose
+	// InheritNodeRules is true; see EffectiveRules for the merge order.
+	// Populated by store.ListNodes / GetNode (never nil from the store: empty
+	// slice when none). Written ONLY by store.SetNodeRules; CreateNodes and
+	// UpdateNode ignore it (UpdateNode keeps the stored rules). Outbounds may
+	// reference any existing node, including this node itself.
+	Rules []Rule `json:"rules"`
 	// Last latency test result; nil = never tested. -1 = timed out / failed.
 	LatencyMs *int       `json:"latencyMs"`
 	LatencyAt *time.Time `json:"latencyAt"`
@@ -161,6 +169,13 @@ type Device struct {
 	DefaultOutbound OutboundRef  `json:"defaultOutbound"` // fallback when no rule matches
 	Enabled         bool         `json:"enabled"`         // disabled = its user is removed from the inbound
 	Rules           []Rule       `json:"rules"`           // ordered; first match wins. Populated by store.GetDevice / ListDevices
+	// InheritNodeRules: when true and DefaultOutbound is "node:<id>", that
+	// node's Rules are appended after this device's own Rules.
+	// InheritGlobalRules: when true, the global rule list is appended after
+	// the device and node layers. Both default to true (new devices, and
+	// existing devices via migration 3). See EffectiveRules.
+	InheritNodeRules   bool `json:"inheritNodeRules"`
+	InheritGlobalRules bool `json:"inheritGlobalRules"`
 	// LastCheck is the most recent "检测连接" result (nil = never checked).
 	// Written only by store.SetDeviceCheck; UpdateDevice/CreateDevice ignore it.
 	LastCheck *DeviceCheck `json:"lastCheck"`
@@ -177,10 +192,14 @@ type DeviceCheck struct {
 	LatencyMs int         `json:"latencyMs"`
 	Outbound  OutboundRef `json:"outbound"`
 	Error     string      `json:"error"`
-	CheckedAt time.Time   `json:"checkedAt"`
+	// Layer that decided Outbound (RuleLayer values); "" for checks stored
+	// before v0.4.
+	Layer     RuleLayer `json:"layer,omitempty"`
+	CheckedAt time.Time `json:"checkedAt"`
 }
 
-// Rule is one line in a device's rule list.
+// Rule is one line in a rule list: a device's Rules, a node's Rules or the
+// global rules (same shape and validation in every layer).
 //
 // Matching semantics (identical to a sing-box "default" route rule):
 //   - destination matchers (Domain, DomainSuffix, DomainKeyword, DomainRegex,
@@ -207,6 +226,80 @@ type RuleMatch struct {
 	Port          []int    `json:"port,omitempty"`          // 1..65535
 	PortRange     []string `json:"portRange,omitempty"`     // "1000:2000", ":3000", "4000:"
 	Network       string   `json:"network,omitempty"`       // "", "tcp", "udp"
+}
+
+// ---------------------------------------------------------------------------
+// Layered rules (v0.4)
+// ---------------------------------------------------------------------------
+
+// RuleLayer names where an effective rule (or an explain decision) came from.
+type RuleLayer string
+
+const (
+	LayerDevice  RuleLayer = "device"  // the device's own Rules
+	LayerNode    RuleLayer = "node"    // Rules of the node the device defaults to
+	LayerGlobal  RuleLayer = "global"  // the global rule list
+	LayerDefault RuleLayer = "default" // no rule matched: DefaultOutbound
+	// LayerBuiltin is used only by explain / check results: the decision was
+	// made before any rule (device disabled, or loopback self-reject).
+	LayerBuiltin RuleLayer = "builtin"
+)
+
+// RuleSource identifies the owner of a node-layer rule.
+type RuleSource struct {
+	NodeID   int64  `json:"nodeId,omitempty"`
+	NodeName string `json:"nodeName,omitempty"`
+}
+
+// EffectiveRule is one entry of a device's merged rule list.
+type EffectiveRule struct {
+	Layer  RuleLayer  `json:"layer"`  // device | node | global
+	Index  int        `json:"index"`  // 0-based index within that layer's own list
+	Rule   Rule       `json:"rule"`   // as stored (disabled rules included)
+	Source RuleSource `json:"source"` // node layer only; zero otherwise
+}
+
+// GlobalRules is the single global rule list (store.GetGlobalRules /
+// SetGlobalRules, GET/PUT /api/rules/global). It is NOT part of Settings.
+type GlobalRules struct {
+	Rules []Rule `json:"rules"`
+}
+
+// EffectiveRules returns the merged, ordered rule list that routes device d.
+// MERGE ORDER (first enabled match wins across the whole list):
+//
+//  1. d.Rules                                   (layer "device")
+//  2. node.Rules, where d.DefaultOutbound == "node:<node.ID>" and
+//     d.InheritNodeRules                         (layer "node")
+//  3. global, if d.InheritGlobalRules            (layer "global")
+//  4. d.DefaultOutbound                          (layer "default"; not an entry)
+//
+// Disabled rules are included (callers skip them) so indices stay stable.
+// The node layer applies even when that node is disabled or missing from
+// nodes (missing → no node layer). d.Enabled is not consulted.
+func EffectiveRules(d Device, nodes []Node, global []Rule) []EffectiveRule {
+	out := make([]EffectiveRule, 0, len(d.Rules)+len(global))
+	for i, r := range d.Rules {
+		out = append(out, EffectiveRule{Layer: LayerDevice, Index: i, Rule: r})
+	}
+	if id, ok := d.DefaultOutbound.NodeID(); ok && d.InheritNodeRules {
+		for _, n := range nodes {
+			if n.ID != id {
+				continue
+			}
+			for i, r := range n.Rules {
+				out = append(out, EffectiveRule{Layer: LayerNode, Index: i, Rule: r,
+					Source: RuleSource{NodeID: n.ID, NodeName: n.Name}})
+			}
+			break
+		}
+	}
+	if d.InheritGlobalRules {
+		for i, r := range global {
+			out = append(out, EffectiveRule{Layer: LayerGlobal, Index: i, Rule: r})
+		}
+	}
+	return out
 }
 
 // IsEmpty reports whether no matcher is set.

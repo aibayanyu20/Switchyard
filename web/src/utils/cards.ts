@@ -197,6 +197,7 @@ export function toDeviceCheck(r: DeviceCheckResult, nowIso = new Date().toISOStr
     latencyMs: r.latencyMs,
     outbound: r.outbound,
     error: r.error,
+    ...(r.layer ? { layer: r.layer } : {}),
     checkedAt: r.checkedAt || nowIso,
   }
 }

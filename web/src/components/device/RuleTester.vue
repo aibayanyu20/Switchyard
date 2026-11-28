@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { devicesApi } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { LAYER_META, layerHitText } from '@/utils/layers'
 import { describeOutbound } from '@/utils/rules'
 
 const props = defineProps<{ deviceId: number, dirty: boolean }>()
@@ -55,20 +56,27 @@ const verdict = computed(() => {
   if (!r)
     return ''
   const how = describeOutbound(r.outbound, nodesStore.label)
-  const why = r.ruleIndex >= 0 ? `命中第 ${r.ruleIndex + 1} 条规则` : '没有命中任何规则，使用默认出口'
-  return `${why}，${how}。`
+  return `${layerHitText(r)}，${how}。`
 })
 const uncertainText = computed(() => {
   const r = result.value
-  if (!r?.uncertain?.length)
+  if (!r)
     return ''
-  const list = r.uncertain.map(i => `第 ${i + 1} 条`).join('、')
+  const own = r.uncertain ?? []
+  const inherited = Math.max(0, (r.uncertainEffective?.length ?? own.length) - own.length)
+  if (!own.length && !inherited)
+    return ''
+  const parts = own.map(i => `设备第 ${i + 1} 条`)
+  if (inherited)
+    parts.push(`${inherited} 条继承的`)
+  const list = parts.join('、')
+  const tail = inherited ? '（继承的规则在「生效规则预览」里标黄）' : ''
   if (r.isIp) {
     // IP target: either the rule has IP 归属地 (geoip), or it has domain
     // conditions that sing-box may still match via the sniffed Host / SNI.
-    return `${list}规则没法离线判断：要么用到了「IP 归属地（geoip）」，测试工具不知道 ${r.host} 属于哪个国家/地区；要么写的是网站（域名）条件——你测的是 IP，但真实上网时连接里通常还带着网站名（HTTP Host / HTTPS 的 SNI），sing-box 会按这个网站名去匹配。所以测试时先跳过了它们；实际上网时，${r.host} 有可能先按${list}规则走。`
+    return `${list}规则没法离线判断：要么用到了「IP 归属地（geoip）」，测试工具不知道 ${r.host} 属于哪个国家/地区；要么写的是网站（域名）条件——你测的是 IP，但真实上网时连接里通常还带着网站名（HTTP Host / HTTPS 的 SNI），sing-box 会按这个网站名去匹配。所以测试时先跳过了它们；实际上网时，${r.host} 有可能先按${list}规则走。${tail}`
   }
-  return `${list}规则用到了「网站分类（geosite）」，测试工具没法离线判断 ${r.host} 属不属于这个分类，所以先跳过了它们。实际上网时，如果 ${r.host} 属于那个分类，会先按${list}规则走。`
+  return `${list}规则用到了「网站分类（geosite）」，测试工具没法离线判断 ${r.host} 属不属于这个分类，所以先跳过了它们。实际上网时，如果 ${r.host} 属于那个分类，会先按${list}规则走。${tail}`
 })
 function tryExample(x: string) {
   target.value = x
@@ -113,6 +121,7 @@ function tryExample(x: string) {
         </a-tag>
         <span class="color-ant-text-tertiary">→</span>
         <OutboundTag :value="result.outbound" />
+        <span v-if="result.layer" class="sy-chip" :class="`sy-chip-${LAYER_META[result.layer].tone}`">由{{ LAYER_META[result.layer].name }}决定</span>
       </div>
       <div class="text-[13px]">
         访问 <span class="mono">{{ target2 }}</span> 时：{{ verdict }}

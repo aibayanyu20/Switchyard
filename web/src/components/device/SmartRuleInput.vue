@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import type { OutboundRef, Rule } from '@/api/types'
+import type { RuleContext } from '@/utils/layers'
 import { PlusOutlined } from '@antdv-next/icons'
 import { computed, ref } from 'vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { smartInitialOutbound } from '@/utils/layers'
 import { describeRule, geoipName, geositeName } from '@/utils/rules'
 import { classify, itemsToMatch, mixWarning, SMART_CATEGORY_LABEL } from '@/utils/smartInput'
 
-const props = defineProps<{ defaultOutbound: OutboundRef }>()
+const props = defineProps<{
+  /** preferred node for the outbound picker (device: its default outbound; node: this node) */
+  defaultOutbound?: OutboundRef
+  /** editor context; in the node context the picker starts at this node even if it is disabled */
+  context?: RuleContext
+}>()
 const emit = defineEmits<{ add: [rule: Rule] }>()
 
 const nodesStore = useNodesStore()
@@ -16,7 +23,7 @@ const text = ref('')
 const chosen = ref<OutboundRef>()
 /** a node by default (people usually add a site because it should go through the proxy) */
 const outbound = computed<OutboundRef | undefined>({
-  get: () => chosen.value ?? nodesStore.preferredRef(props.defaultOutbound) ?? 'direct',
+  get: () => chosen.value ?? smartInitialOutbound(props.context ?? 'device', props.defaultOutbound, nodesStore.preferredRef),
   set: (v) => { chosen.value = v },
 })
 

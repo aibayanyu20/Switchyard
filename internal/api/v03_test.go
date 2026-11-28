@@ -234,13 +234,13 @@ func TestNodeRefMessage(t *testing.T) {
 		{Username: "a", Rules: []model.Rule{{Outbound: "node:03"}}}, // non-canonical spelling
 		{Username: "c", DefaultOutbound: "node:30"},
 	}
-	if got := nodeRefMessage(3, devs, model.Settings{}); got != "被设备 a, b 使用，无法删除" {
+	if got := nodeRefMessage(3, devs, nil, nil, model.Settings{}); got != "被设备 a, b 使用，无法删除" {
 		t.Fatalf("got %q", got)
 	}
-	if got := nodeRefMessage(3, devs, model.Settings{RuleSetDetour: "node:3"}); got != "被设备 a, b、设置「规则集下载出口」 使用，无法删除" {
+	if got := nodeRefMessage(3, devs, nil, nil, model.Settings{RuleSetDetour: "node:3"}); got != "被设备 a, b、设置「规则集下载出口」 使用，无法删除" {
 		t.Fatalf("got %q", got)
 	}
-	if got := nodeRefMessage(9, devs, model.Settings{}); got != "" {
+	if got := nodeRefMessage(9, devs, nil, nil, model.Settings{}); got != "" {
 		t.Fatalf("got %q", got)
 	}
 }

@@ -4,7 +4,10 @@ import type { Device, DeviceActivity } from '@/api/types'
 import { DeleteOutlined, EditOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import { useGlobalRulesStore } from '@/stores/globalRules'
+import { useNodesStore } from '@/stores/nodes'
 import { checkText, deviceCardState } from '@/utils/cards'
+import { inheritedCounts, inheritedTitle, ruleCountWithInherited } from '@/utils/layers'
 
 const props = withDefaults(defineProps<{
   devices: Device[]
@@ -20,13 +23,18 @@ const emit = defineEmits<{
   edit: [device: Device]
 }>()
 
+const nodesStore = useNodesStore()
+const globalStore = useGlobalRulesStore()
+void globalStore.ensure()
+const inheritedOf = (d: Device) => inheritedCounts(d, nodesStore.nodes, globalStore.rules)
+
 const columns: TableProps<Device>['columns'] = [
   { title: '设备', key: 'name' },
   { title: '状态', key: 'state', width: 100 },
   { title: '接入方式', key: 'access', width: 100 },
   { title: '用户名', key: 'username' },
   { title: '默认出口', key: 'defaultOutbound' },
-  { title: '规则', key: 'rules', width: 70 },
+  { title: '规则', key: 'rules', width: 130 },
   { title: '上次检测', key: 'check' },
   { title: '启用', key: 'enabled', width: 70 },
   { title: '', key: 'actions', width: 90, align: 'right' },
@@ -70,7 +78,7 @@ const rowSelection = computed<TableProps<Device>['rowSelection']>(() => ({
         <OutboundTag :value="record.defaultOutbound" />
       </template>
       <template v-else-if="column.key === 'rules'">
-        <span class="color-ant-text-secondary">{{ record.rules?.length ?? 0 }} 条</span>
+        <span class="color-ant-text-secondary whitespace-nowrap" :title="inheritedTitle(inheritedOf(record)) ? `继承：${inheritedTitle(inheritedOf(record))}` : undefined">{{ ruleCountWithInherited(record.rules?.length ?? 0, inheritedOf(record)) }}</span>
       </template>
       <template v-else-if="column.key === 'check'">
         <span v-if="record.lastCheck" class="mono truncate inline-block max-w-[240px] align-middle" :class="record.lastCheck.ok ? 'lat-good' : 'lat-bad'" :title="checkText(record.lastCheck)">

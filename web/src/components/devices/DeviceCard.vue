@@ -5,9 +5,11 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import OverflowChips from '@/components/common/OverflowChips.vue'
 import ResourceCard from '@/components/common/ResourceCard.vue'
+import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { checkText, deviceCardState, relativeTime, ruleCountText, ruleSummaries } from '@/utils/cards'
 import { formatTime, latencyText } from '@/utils/format'
+import { inheritedCounts, inheritedTitle } from '@/utils/layers'
 import { refNodeId } from '@/utils/outbound'
 
 const props = defineProps<{
@@ -56,6 +58,9 @@ const outbound = computed(() => {
 
 const rules = computed(() => ruleSummaries(props.device.rules, nodesStore.label))
 const ruleCount = computed(() => ruleCountText(props.device.rules))
+const globalStore = useGlobalRulesStore()
+const inherited = computed(() => inheritedCounts(props.device, nodesStore.nodes, globalStore.rules))
+const inheritedTotal = computed(() => inherited.value.node + inherited.value.global)
 const check = computed(() => props.device.lastCheck)
 const checkedAt = computed(() => relativeTime(check.value?.checkedAt, props.now))
 
@@ -90,6 +95,7 @@ async function open(hash: string) {
     <template #tags>
       <span class="sy-chip" :class="outbound.cls" :title="`默认出口：${outbound.text}`">出口 {{ outbound.text }}</span>
       <span class="sy-chip">{{ ruleCount }}</span>
+      <span v-if="inheritedTotal" class="sy-chip sy-chip-signal" :title="`继承：${inheritedTitle(inherited)}`">+ 继承 {{ inheritedTotal }} 条</span>
       <span v-if="activity?.connections" class="sy-chip sy-chip-ok">当前 {{ activity.connections }} 个连接</span>
       <span v-if="device.note" class="sy-chip" :title="device.note">{{ device.note }}</span>
     </template>

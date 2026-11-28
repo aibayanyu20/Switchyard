@@ -24,6 +24,8 @@ export interface Node {
   /** null = never tested, -1 = timeout / failed */
   latencyMs: number | null
   latencyAt: string | null
+  /** v0.4 node rules (applied to devices that exit via this node and inherit). Server always sends []. */
+  rules?: Rule[] | null
   createdAt: string
   updatedAt: string
 }
@@ -59,6 +61,10 @@ export interface Device {
   defaultOutbound: OutboundRef
   enabled: boolean
   rules: Rule[] | null
+  /** v0.4: append the default-outbound node's rules after the device rules (server default true) */
+  inheritNodeRules?: boolean
+  /** v0.4: append the global rules after device + node rules (server default true) */
+  inheritGlobalRules?: boolean
   /** last 检测连接 result; null = never checked */
   lastCheck: DeviceCheck | null
   createdAt: string
@@ -108,11 +114,50 @@ export interface ExplainResult {
   host: string
   port: number
   isIp: boolean
-  /** 0-based index into device.rules; -1 = default outbound */
+  /** 0-based index into device.rules when layer === 'device'; otherwise -1 */
   ruleIndex: number
   outbound: OutboundRef
   reason: string
+  /** device-layer indices only (same as before v0.4) */
   uncertain: number[] | null
+  /** v0.4: which layer decided */
+  layer?: ExplainLayer
+  /** v0.4: index within that layer's list; -1 for default/builtin */
+  layerIndex?: number
+  /** v0.4: index into GET /devices/{id}/effective-rules `rules`; -1 for default/builtin */
+  effectiveIndex?: number
+  /** v0.4: matched rule's note ("" for default/builtin) */
+  note?: string
+  /** v0.4: owner node when layer === 'node' */
+  source?: RuleSource
+  /** v0.4: effective indices of every rule skipped as uncertain (all layers) */
+  uncertainEffective?: number[] | null
+}
+
+// ---- layered rules (docs/API.md v0.4) ----
+
+export type RuleLayer = 'device' | 'node' | 'global'
+export type ExplainLayer = RuleLayer | 'default' | 'builtin'
+
+export interface RuleSource {
+  nodeId?: number
+  nodeName?: string
+}
+
+export interface EffectiveRule {
+  layer: RuleLayer
+  /** 0-based index within that layer's own list */
+  index: number
+  rule: Rule
+  /** node layer only */
+  source: RuleSource
+}
+
+export interface EffectiveRulesResponse {
+  rules: EffectiveRule[]
+  defaultOutbound: OutboundRef
+  inheritNodeRules: boolean
+  inheritGlobalRules: boolean
 }
 
 export interface AuthState {
@@ -162,6 +207,10 @@ export interface DeviceInput {
   defaultOutbound: OutboundRef
   enabled: boolean
   rules?: Rule[]
+  /** v0.4; absent → true on create, keep current on update */
+  inheritNodeRules?: boolean
+  /** v0.4; absent → true on create, keep current on update */
+  inheritGlobalRules?: boolean
 }
 
 export interface ApiErrorBody {
@@ -194,6 +243,11 @@ export interface DeviceCheckResult {
   reason: string
   error: string
   checkedAt?: string
+  /** v0.4 */
+  layer?: ExplainLayer
+  layerIndex?: number
+  note?: string
+  source?: RuleSource
 }
 
 export interface SubscriptionInfo {
@@ -216,6 +270,8 @@ export interface DeviceCheck {
   latencyMs: number
   outbound: OutboundRef
   error: string
+  /** v0.4; absent for checks stored before v0.4 */
+  layer?: ExplainLayer
   checkedAt: string
 }
 

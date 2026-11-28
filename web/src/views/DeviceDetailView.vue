@@ -7,11 +7,14 @@ import ConnectGuide from '@/components/device/ConnectGuide.vue'
 import DefaultOutboundCard from '@/components/device/DefaultOutboundCard.vue'
 import DeviceCheck from '@/components/device/DeviceCheck.vue'
 import DeviceHeader from '@/components/device/DeviceHeader.vue'
+import EffectiveRules from '@/components/device/EffectiveRules.vue'
+import InheritRulesCard from '@/components/device/InheritRulesCard.vue'
 import RuleEditor from '@/components/device/RuleEditor.vue'
 import RuleTester from '@/components/device/RuleTester.vue'
 import DeviceFormModal from '@/components/devices/DeviceFormModal.vue'
 import { useAction } from '@/composables/useAsync'
 import { useDevice } from '@/composables/useDevice'
+import { deviceHighlightIndex } from '@/utils/layers'
 
 const props = defineProps<{ id: number }>()
 const { device, loading, notFound, set, update, saveRules, regeneratePassword } = useDevice(toRef(props, 'id'))
@@ -27,8 +30,35 @@ const rulesAction = useAction(async (rules: Rule[]) => {
   explain.value = null
 })
 const pwAction = useAction(regeneratePassword)
+const inheritSaving = ref<'node' | 'global' | null>(null)
+const inheritAction = useAction(async (patch: { inheritNodeRules?: boolean, inheritGlobalRules?: boolean }) => {
+  inheritSaving.value = patch.inheritNodeRules !== undefined ? 'node' : 'global'
+  try {
+    await update(patch)
+    explain.value = null
+  }
+  finally {
+    inheritSaving.value = null
+  }
+})
 
-const highlight = computed(() => explain.value ? { matched: explain.value.ruleIndex, uncertain: explain.value.uncertain ?? [] } : null)
+/** device rule editor: only the device layer (or the default outbound) is highlighted */
+const highlight = computed(() => {
+  const r = explain.value
+  return r ? { matched: deviceHighlightIndex(r), uncertain: r.uncertain ?? [] } : null
+})
+/** merged preview: effective indices (older servers without them: device layer only) */
+const effectiveHighlight = computed(() => {
+  const r = explain.value
+  if (!r)
+    return null
+  if (r.effectiveIndex === undefined)
+    return { matched: r.ruleIndex, uncertain: r.uncertain ?? [] }
+  const matched = r.layer === 'default' ? -1 : r.effectiveIndex >= 0 ? r.effectiveIndex : null
+  return { matched, uncertain: r.uncertainEffective ?? [] }
+})
+/** reload the merged preview when anything feeding it on this page was saved */
+const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${JSON.stringify(device.value.rules)}` : '')
 
 // /devices/:id#connect (from the quick-start checklist) scrolls to the connection guide once loaded
 const route = useRoute()
@@ -67,11 +97,12 @@ onBeforeRouteLeave(() => {
     </template>
   </a-result>
   <a-skeleton v-else-if="!device && loading" active />
-  <div v-else-if="device" class="grid gap-4">
+  <div v-else-if="device" class="grid grid-cols-[minmax(0,1fr)] gap-4">
     <DeviceHeader :device="device" :toggling="toggleAction.pending.value" @edit="editOpen = true" @toggle="toggleAction.exec" />
     <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_420px]">
       <div class="grid gap-4 content-start min-w-0">
         <RuleEditor
+          id="rules"
           :rules="device.rules ?? []"
           :default-outbound="device.defaultOutbound"
           :saving="rulesAction.pending.value"
@@ -80,11 +111,13 @@ onBeforeRouteLeave(() => {
           @dirty-change="v => (rulesDirty = v)"
         />
         <RuleTester :device-id="device.id" :dirty="rulesDirty" @result="r => (explain = r)" />
+        <EffectiveRules :device-id="device.id" :version="effectiveVersion" :highlight="effectiveHighlight" :dirty="rulesDirty" />
       </div>
       <div class="grid gap-4 content-start min-w-0">
         <DeviceCheck :device-id="device.id" />
         <AccessCard :device="device" :regenerating="pwAction.pending.value" @regenerate="pwAction.exec" />
         <DefaultOutboundCard :value="device.defaultOutbound" :saving="outboundAction.pending.value" @change="outboundAction.exec" />
+        <InheritRulesCard :device="device" :saving="inheritSaving" @change="inheritAction.exec" />
       </div>
     </div>
     <ConnectGuide :device="device" />

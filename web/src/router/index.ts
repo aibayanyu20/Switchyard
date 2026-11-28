@@ -21,6 +21,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'devices', name: 'devices', component: () => import('@/views/DevicesView.vue'), meta: { title: '设备' } },
       { path: 'devices/:id(\\d+)', name: 'device', component: () => import('@/views/DeviceDetailView.vue'), meta: { title: '设备详情' }, props: r => ({ id: Number(r.params.id) }) },
       { path: 'nodes', name: 'nodes', component: () => import('@/views/NodesView.vue'), meta: { title: '节点' } },
+      { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '全局规则' } },
       { path: 'system', name: 'system', component: () => import('@/views/SystemView.vue'), meta: { title: '系统' } },
     ],
   },

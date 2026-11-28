@@ -106,8 +106,9 @@ func (s *Server) failMsg(err error) string {
 }
 
 // nodeRefMessage explains why node id cannot be deleted, from the snapshot
-// of devices and settings. "" when nothing references it.
-func nodeRefMessage(id int64, devs []model.Device, st model.Settings) string {
+// of devices, nodes (their rules), global rules and settings. "" when nothing
+// references it. The node's own rules do not count (they are deleted with it).
+func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []model.Rule, st model.Settings) string {
 	refers := func(r model.OutboundRef) bool {
 		got, ok := r.NodeID()
 		return ok && got == id
@@ -126,6 +127,23 @@ func nodeRefMessage(id int64, devs []model.Device, st model.Settings) string {
 	var parts []string
 	if len(names) > 0 {
 		parts = append(parts, "设备 "+strings.Join(names, ", "))
+	}
+	for _, n := range nodes {
+		if n.ID == id {
+			continue
+		}
+		for _, r := range n.Rules {
+			if refers(r.Outbound) {
+				parts = append(parts, "「节点 "+n.Name+" 的规则」")
+				break
+			}
+		}
+	}
+	for _, r := range global {
+		if refers(r.Outbound) {
+			parts = append(parts, "「全局规则」")
+			break
+		}
 	}
 	if refers(st.RuleSetDetour) {
 		parts = append(parts, "设置「规则集下载出口」")
@@ -151,12 +169,19 @@ func (s *Server) handleNodesBatch(w http.ResponseWriter, r *http.Request) {
 	out := newBatchResponse()
 
 	var (
-		devs []model.Device
-		st   model.Settings
+		devs   []model.Device
+		global []model.Rule
+		st     model.Settings
 	)
 	if b.Action == "delete" {
+		// Devices, global rules and settings do not change during a node
+		// batch; nodes do (earlier deletes), so they are re-read per item.
 		var err error
 		if devs, err = s.st.ListDevices(ctx); err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		if global, err = s.st.GetGlobalRules(ctx); err != nil {
 			s.writeStoreErr(w, err)
 			return
 		}
@@ -186,7 +211,12 @@ func (s *Server) handleNodesBatch(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		case "delete":
-			if msg := nodeRefMessage(id, devs, st); msg != "" {
+			nodes, err := s.st.ListNodes(ctx)
+			if err != nil {
+				out.fail(id, s.failMsg(err))
+				continue
+			}
+			if msg := nodeRefMessage(id, devs, nodes, global, st); msg != "" {
 				out.fail(id, msg)
 				continue
 			}

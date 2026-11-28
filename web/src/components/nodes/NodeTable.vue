@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { TableProps } from 'antdv-next'
 import type { Node } from '@/api/types'
-import { DeleteOutlined, EditOutlined } from '@antdv-next/icons'
+import { BranchesOutlined, DeleteOutlined, EditOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import LatencyText from '@/components/common/LatencyText.vue'
 import { formatTime, hostPort } from '@/utils/format'
@@ -13,6 +13,7 @@ const emit = defineEmits<{
   edit: [node: Node]
   remove: [node: Node]
   toggle: [node: Node, enabled: boolean]
+  rules: [node: Node]
 }>()
 
 const columns: TableProps<Node>['columns'] = [
@@ -27,7 +28,7 @@ const columns: TableProps<Node>['columns'] = [
     sorter: (a, b) => lat(a) - lat(b),
   },
   { title: '启用', key: 'enabled', width: 70 },
-  { title: '', key: 'actions', width: 90, align: 'right' },
+  { title: '', key: 'actions', width: 150, align: 'right' },
 ]
 
 function lat(n: Node): number {
@@ -76,6 +77,14 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
         <a-switch size="small" :checked="record.enabled" :loading="busyId === record.id" :aria-label="`启用 ${record.name}`" @change="(v: unknown) => emit('toggle', record, !!v)" />
       </template>
       <template v-else-if="column.key === 'actions'">
+        <a-tooltip :title="record.rules?.length ? `节点规则（${record.rules.length} 条）` : '节点规则'">
+          <a-button type="text" size="small" aria-label="节点规则" @click="emit('rules', record)">
+            <template #icon>
+              <BranchesOutlined />
+            </template>
+            <span v-if="record.rules?.length" class="text-[12px]">{{ record.rules.length }}</span>
+          </a-button>
+        </a-tooltip>
         <a-button type="text" size="small" aria-label="编辑" @click="emit('edit', record)">
           <template #icon>
             <EditOutlined />

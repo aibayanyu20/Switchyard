@@ -89,6 +89,9 @@ type deviceBody struct {
 	DefaultOutbound model.OutboundRef  `json:"defaultOutbound"`
 	Enabled         *bool              `json:"enabled"`
 	Rules           []ruleBody         `json:"rules"`
+	// v0.4: nil = true on create, keep current on update.
+	InheritNodeRules   *bool `json:"inheritNodeRules"`
+	InheritGlobalRules *bool `json:"inheritGlobalRules"`
 }
 
 // basicDeviceProblems checks the fields the compiler does not.
@@ -228,6 +231,12 @@ func (b deviceBody) apply(d *model.Device) {
 	if b.Enabled != nil {
 		d.Enabled = *b.Enabled
 	}
+	if b.InheritNodeRules != nil {
+		d.InheritNodeRules = *b.InheritNodeRules
+	}
+	if b.InheritGlobalRules != nil {
+		d.InheritGlobalRules = *b.InheritGlobalRules
+	}
 }
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +244,7 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, maxBodyBytes, &b) {
 		return
 	}
-	d := model.Device{Enabled: true}
+	d := model.Device{Enabled: true, InheritNodeRules: true, InheritGlobalRules: true}
 	b.apply(&d)
 	d.Rules = toRules(b.Rules)
 	d.Password = b.Password
@@ -421,10 +430,16 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		writeProblems(w, "请输入要测试的域名、IP 或 URL", nil)
 		return
 	}
-	d, err := s.st.GetDevice(r.Context(), id)
+	ctx := r.Context()
+	d, err := s.st.GetDevice(ctx, id)
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, compiler.Explain(d, b.Target))
+	nodes, global, err := s.layerInputs(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, compiler.Explain(d, nodes, global, b.Target))
 }

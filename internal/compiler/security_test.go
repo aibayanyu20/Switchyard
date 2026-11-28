@@ -88,7 +88,7 @@ func TestExplainLoopback(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.target, func(t *testing.T) {
-			r := Explain(d, c.target)
+			r := Explain(d, nil, nil, c.target)
 			if c.block {
 				if r.RuleIndex != -1 || r.Outbound != model.OutboundBlock || !strings.Contains(r.Reason, "回环") {
 					t.Fatalf("got %+v, want self-block", r)

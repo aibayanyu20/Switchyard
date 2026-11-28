@@ -23,11 +23,14 @@ const emit = defineEmits<{
   toggle: [enabled: boolean]
   test: []
   copy: []
+  rules: []
 }>()
 
 const state = computed(() => nodeCardState(props.node))
 const tone = computed(() => latencyTone(props.node.latencyMs))
 const testedAt = computed(() => relativeTime(props.node.latencyAt, props.now))
+const ruleCount = computed(() => (props.node.rules ?? []).length)
+const ruleOff = computed(() => (props.node.rules ?? []).filter(r => !r.enabled).length)
 </script>
 
 <template>
@@ -46,6 +49,11 @@ const testedAt = computed(() => relativeTime(props.node.latencyAt, props.now))
       <span v-if="node.transport" class="sy-chip mono">{{ node.transport }}</span>
       <span v-if="node.security" class="sy-chip mono" :class="node.security === 'reality' ? 'sy-chip-signal' : ''">{{ node.security === 'reality' ? 'Reality' : node.security }}</span>
       <span class="sy-chip">{{ node.source || '手动添加' }}</span>
+      <a-tooltip :title="ruleCount ? `默认出口是这个节点的设备会继承这些规则${ruleOff ? `（${ruleOff} 条已停用）` : ''}` : '还没有节点规则，点下方「规则」添加'">
+        <button type="button" class="sy-chip sy-rules-chip" :class="ruleCount ? 'sy-chip-signal' : 'sy-chip-plain'" @click="emit('rules')">
+          {{ ruleCount ? `${ruleCount} 条节点规则` : '无节点规则' }}
+        </button>
+      </a-tooltip>
     </template>
     <template #panel>
       <div>
@@ -72,6 +80,9 @@ const testedAt = computed(() => relativeTime(props.node.latencyAt, props.now))
       <a-button type="link" size="small" class="px-0!" @click="emit('edit')">
         编辑
       </a-button>
+      <a-button type="link" size="small" class="px-0!" @click="emit('rules')">
+        规则
+      </a-button>
       <a-button type="link" size="small" class="px-0!" :disabled="!node.shareLink" @click="emit('copy')">
         复制链接
       </a-button>
@@ -80,7 +91,7 @@ const testedAt = computed(() => relativeTime(props.node.latencyAt, props.now))
       </a-button>
       <a-popconfirm
         :title="`删除节点「${node.name}」？`"
-        :description="usedBy.length ? `正被「${usedBy.join('、')}」使用，需先改掉它们的出口，否则删除会失败。` : undefined"
+        :description="usedBy.length ? `正被「${usedBy.join('、')}」使用，需先改掉它们的出口或规则，否则删除会失败。` : undefined"
         ok-text="删除"
         :ok-button-props="{ danger: true }"
         @confirm="emit('remove')"
@@ -92,3 +103,13 @@ const testedAt = computed(() => relativeTime(props.node.latencyAt, props.now))
     </template>
   </ResourceCard>
 </template>
+
+<style scoped>
+.sy-rules-chip {
+  cursor: pointer;
+  border: none;
+  font-family: inherit;
+}
+.sy-rules-chip.sy-chip-plain { border: 1px solid var(--sy-line); }
+.sy-rules-chip:hover { color: var(--sy-accent); }
+</style>

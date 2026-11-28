@@ -53,7 +53,7 @@ func TestExplain(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.target, func(t *testing.T) {
-			r := Explain(dev, c.target)
+			r := Explain(dev, nil, nil, c.target)
 			if r.Host != c.host || r.Port != c.port || r.IsIP != c.isIP {
 				t.Fatalf("parsed %q:%d ip=%v", r.Host, r.Port, r.IsIP)
 			}
@@ -73,7 +73,7 @@ func TestExplain(t *testing.T) {
 }
 
 func TestExplainNoRules(t *testing.T) {
-	r := Explain(model.Device{DefaultOutbound: "block", Enabled: true}, "example.com")
+	r := Explain(model.Device{DefaultOutbound: "block", Enabled: true}, nil, nil, "example.com")
 	if r.RuleIndex != -1 || r.Outbound != "block" || r.Reason != "无规则命中，使用默认出口" || r.Uncertain == nil {
 		t.Fatalf("%+v", r)
 	}
@@ -84,7 +84,7 @@ func TestExplainDisabledDevice(t *testing.T) {
 		rule(model.NodeRef(2), model.RuleMatch{DomainSuffix: []string{"example.com"}}),
 	}}
 	for _, target := range []string{"example.com", "1.2.3.4", "other.org:80"} {
-		r := Explain(d, target)
+		r := Explain(d, nil, nil, target)
 		if r.RuleIndex != -1 || r.Outbound != model.OutboundBlock || !strings.Contains(r.Reason, "设备已停用") || r.Uncertain == nil || len(r.Uncertain) != 0 {
 			t.Fatalf("%s: %+v", target, r)
 		}
@@ -125,7 +125,7 @@ func TestUppercaseDomainRules(t *testing.T) {
 				t.Fatalf("no rule with %s in %s", c.key, cfg)
 			}
 			host := "api.example.com"
-			if r := Explain(d, host); r.RuleIndex != 0 {
+			if r := Explain(d, nil, nil, host); r.RuleIndex != 0 {
 				t.Fatalf("explain %s: %+v", host, r)
 			}
 		})

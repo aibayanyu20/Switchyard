@@ -16,6 +16,7 @@ const emit = defineEmits<{
   toggle: [node: Node, enabled: boolean]
   test: [node: Node]
   copy: [node: Node]
+  rules: [node: Node]
 }>()
 
 function setSelected(id: number, on: boolean) {
@@ -41,6 +42,7 @@ function setSelected(id: number, on: boolean) {
       @toggle="v => emit('toggle', n, v)"
       @test="emit('test', n)"
       @copy="emit('copy', n)"
+      @rules="emit('rules', n)"
     />
   </div>
 </template>

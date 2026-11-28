@@ -121,6 +121,10 @@ func (s *Server) Handler() http.Handler {
 	priv("PUT /api/nodes/{id}", s.handleUpdateNode)
 	priv("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	priv("POST /api/nodes/batch", s.handleNodesBatch)
+	priv("PUT /api/nodes/{id}/rules", s.handleSetNodeRules)
+
+	priv("GET /api/rules/global", s.handleGetGlobalRules)
+	priv("PUT /api/rules/global", s.handleSetGlobalRules)
 
 	priv("GET /api/devices", s.handleListDevices)
 	priv("POST /api/devices", s.handleCreateDevice)
@@ -133,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/devices/{id}/password", s.handleRegenPassword)
 	priv("POST /api/devices/{id}/explain", s.handleExplain)
 	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
+	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
 
 	priv("GET /api/settings", s.handleGetSettings)
 	priv("PUT /api/settings", s.handlePutSettings)

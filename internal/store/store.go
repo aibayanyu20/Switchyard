@@ -32,7 +32,7 @@ func Open(path string) (*Store, error) { return open(path) }
 
 func (s *Store) Close() error { return s.close() }
 
-// --- nodes ---
+// --- nodes (Rules are always loaded with the node, ordered; [] when none) ---
 // ListNodes returns all nodes ordered by Source, then ID.
 func (s *Store) ListNodes(ctx context.Context) ([]model.Node, error) { return s.listNodes(ctx) }
 func (s *Store) GetNode(ctx context.Context, id int64) (model.Node, error) {
@@ -45,15 +45,28 @@ func (s *Store) CreateNodes(ctx context.Context, nodes []model.Node) ([]model.No
 	return s.createNodes(ctx, nodes)
 }
 
+// CreateNodes ignores n.Rules (new nodes have no rules).
+//
 // UpdateNode replaces name/source/outbound/enabled (and re-summarises).
+// It does NOT touch the node's Rules; the returned node has them loaded.
 func (s *Store) UpdateNode(ctx context.Context, n model.Node) (model.Node, error) {
 	return s.updateNode(ctx, n)
 }
 
-// DeleteNode deletes a node. If any device DefaultOutbound, rule Outbound, or
-// Settings.RuleSetDetour references it, it returns an error wrapping
-// ErrConflict that lists the referencing device names, and deletes nothing.
+// DeleteNode deletes a node (and, by cascade, its own Rules). If any device
+// DefaultOutbound, device rule Outbound, Settings.RuleSetDetour, another
+// node's rule Outbound, or a global rule Outbound references it, it returns
+// an error wrapping ErrConflict that names every referrer (devices by name,
+// 「节点 <name> 的规则」, 「全局规则」, settings), and deletes nothing.
+// References from the node's OWN rules do not block deletion.
 func (s *Store) DeleteNode(ctx context.Context, id int64) error { return s.deleteNode(ctx, id) }
+
+// SetNodeRules replaces the full ordered rule list of a node in one
+// transaction; rule IDs in the input are ignored and reassigned. Returns
+// ErrNotFound (wrapped) for an unknown node. Does not change UpdatedAt.
+func (s *Store) SetNodeRules(ctx context.Context, nodeID int64, rules []model.Rule) ([]model.Rule, error) {
+	return s.setNodeRules(ctx, nodeID, rules)
+}
 
 // SetNodeLatency records a test result (ms = -1 means failed).
 func (s *Store) SetNodeLatency(ctx context.Context, id int64, ms int) error {
@@ -73,7 +86,8 @@ func (s *Store) CreateDevice(ctx context.Context, d model.Device) (model.Device,
 	return s.createDevice(ctx, d)
 }
 
-// UpdateDevice replaces the device's scalar fields (NOT its rules).
+// UpdateDevice replaces the device's scalar fields (NOT its rules), including
+// InheritNodeRules / InheritGlobalRules.
 func (s *Store) UpdateDevice(ctx context.Context, d model.Device) (model.Device, error) {
 	return s.updateDevice(ctx, d)
 }
@@ -92,6 +106,17 @@ func (s *Store) SetDeviceCheck(ctx context.Context, id int64, c *model.DeviceChe
 }
 
 func (s *Store) DeleteDevice(ctx context.Context, id int64) error { return s.deleteDevice(ctx, id) }
+
+// --- global rules (v0.4; one ordered list, [] when none) ---
+func (s *Store) GetGlobalRules(ctx context.Context) ([]model.Rule, error) {
+	return s.getGlobalRules(ctx)
+}
+
+// SetGlobalRules replaces the whole global list in one transaction; rule IDs
+// in the input are ignored and reassigned. Returns the stored list.
+func (s *Store) SetGlobalRules(ctx context.Context, rules []model.Rule) ([]model.Rule, error) {
+	return s.setGlobalRules(ctx, rules)
+}
 
 // --- settings ---
 func (s *Store) GetSettings(ctx context.Context) (model.Settings, error) {

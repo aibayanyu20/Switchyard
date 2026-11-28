@@ -3,15 +3,23 @@ import type { TableProps } from 'antdv-next'
 import type { Device } from '@/api/types'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import { useDeviceActivity } from '@/composables/useDeviceActivity'
+import { useGlobalRulesStore } from '@/stores/globalRules'
+import { useNodesStore } from '@/stores/nodes'
 import { deviceCardState } from '@/utils/cards'
+import { inheritedCounts, inheritedTitle, ruleCountWithInherited } from '@/utils/layers'
 
 defineProps<{ devices: Device[], loading: boolean }>()
+
+const nodesStore = useNodesStore()
+const globalStore = useGlobalRulesStore()
+void globalStore.ensure()
+const inheritedOf = (d: Device) => inheritedCounts(d, nodesStore.nodes, globalStore.rules)
 
 const columns: TableProps<Device>['columns'] = [
   { title: '设备', key: 'name', dataIndex: 'name' },
   { title: '用户名', key: 'username', dataIndex: 'username' },
   { title: '默认出口', key: 'defaultOutbound' },
-  { title: '规则', key: 'rules', width: 80 },
+  { title: '规则', key: 'rules', width: 130 },
   { title: '状态', key: 'enabled', width: 90 },
 ]
 
@@ -43,7 +51,7 @@ function state(d: Device) {
           <OutboundTag :value="record.defaultOutbound" />
         </template>
         <template v-else-if="column.key === 'rules'">
-          <span class="color-ant-text-secondary">{{ record.rules?.length ?? 0 }} 条</span>
+          <span class="color-ant-text-secondary whitespace-nowrap" :title="inheritedTitle(inheritedOf(record)) ? `继承：${inheritedTitle(inheritedOf(record))}` : undefined">{{ ruleCountWithInherited(record.rules?.length ?? 0, inheritedOf(record)) }}</span>
         </template>
         <template v-else-if="column.key === 'enabled'">
           <a-badge :status="BADGE[state(record).status]" :text="state(record).pill" />

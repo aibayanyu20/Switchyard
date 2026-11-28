@@ -35,6 +35,9 @@ func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
 	if in.Devices, err = s.st.ListDevices(ctx); err != nil {
 		return in, err
 	}
+	if in.GlobalRules, err = s.st.GetGlobalRules(ctx); err != nil {
+		return in, err
+	}
 	return in, nil
 }
 

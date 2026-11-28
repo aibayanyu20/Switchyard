@@ -223,3 +223,150 @@ exit 1 unless `-init` is given — it never silently creates a fresh database.
 Exit codes: 0 ok, 1 DB/IO error, 2 usage / bad password. Used by
 install.sh and for recovery when the password is lost. Works while the server
 is running (SQLite WAL).
+
+## Layered rules (v0.4)
+
+Besides its own rules, a device can inherit two more rule lists. They are
+concatenated into one **effective list**; the first *enabled* rule that
+matches wins, otherwise the device's `defaultOutbound` is used:
+
+| # | Layer | Source | Applies to a device when |
+|---|---|---|---|
+| 1 | `device` | `Device.rules` | always |
+| 2 | `node` | `Node.rules` of node `X` | `device.defaultOutbound == "node:X"` **and** `device.inheritNodeRules` |
+| 3 | `global` | the global rule list | `device.inheritGlobalRules` |
+| 4 | `default` | `device.defaultOutbound` | nothing above matched (not a list entry) |
+
+The merge is a plain concatenation (no dedup, no override by key): a device
+rule always beats a node rule, which always beats a global rule. Only the
+node the device *defaults* to contributes; nodes reached via a rule outbound
+do not. Node rules apply even when that node is disabled. The canonical Go
+implementation is `model.EffectiveRules(d, nodes, global)`; every consumer
+(compiler, explain, check, `effective-rules`) must use it.
+
+Rule shape and matching semantics are exactly `Rule` / `RuleMatch` (see
+`internal/model`) in every layer: destination matchers OR-ed; `port` /
+`portRange` OR-ed together and AND-ed with destination; `network` AND-ed.
+Outbounds: `direct` | `block` | `node:<id>`.
+
+### Changed / new fields
+
+- `Node.rules: [Rule]` — always present in `GET /api/nodes` (`[]` when none).
+  Written only by `PUT /api/nodes/{id}/rules`; `POST /api/nodes`,
+  `POST /api/nodes/import` and `PUT /api/nodes/{id}` ignore a `rules` field
+  (PUT keeps the stored rules). A node's rules may reference that node itself.
+- `Device.inheritNodeRules: bool`, `Device.inheritGlobalRules: bool`.
+  - `POST /api/devices`: absent → `true`.
+  - `PUT /api/devices/{id}`: absent → **keep the current value** (the UI always
+    sends both). Validated with the rest of the device; change triggers apply.
+  - `POST /api/devices/batch` does not touch them.
+- `DeviceCheck.layer` (persisted `lastCheck`) — see check below; omitted for
+  checks stored before v0.4.
+
+### Endpoints
+
+| Method & path | Body | Response |
+|---|---|---|
+| `PUT /api/nodes/{id}/rules` | `{"rules": [Rule]}` | `{"node": Node, "apply"}` — replaces the node's whole ordered list (ids reassigned; `enabled` omitted → true). 404 unknown node |
+| `GET /api/rules/global` | – | `{"rules": [Rule]}` (`[]` when none) |
+| `PUT /api/rules/global` | `{"rules": [Rule]}` | `{"rules": [Rule], "apply"}` — replaces the whole list |
+| `GET /api/devices/{id}/effective-rules` | – | `{"rules": [EffectiveRule], "defaultOutbound": OutboundRef, "inheritNodeRules": bool, "inheritGlobalRules": bool}` |
+
+`PUT /api/settings` is unchanged; global rules are NOT part of `Settings`.
+
+`EffectiveRule`:
+```json
+{ "layer": "node",            // "device" | "node" | "global"
+  "index": 0,                 // 0-based index within that layer's own list
+  "rule": { "id": 7, "enabled": true, "match": {"geosite":["netflix"]}, "outbound": "direct", "note": "奈飞直连" },
+  "source": { "nodeId": 3, "nodeName": "香港-01" } }   // {} for device/global
+```
+The list is in evaluation order (device rules, then node rules, then global
+rules) and includes disabled rules (the UI greys them; evaluation skips them).
+It is computed for disabled devices too. 404 unknown device.
+
+Apply `reason` strings: `修改节点 <name> 的规则（<n> 条）`,
+`修改全局规则（<n> 条）`.
+
+### Validation
+
+Same rules as device rules (400 with `problems`): non-empty match, valid
+CIDRs, compilable regexes, ports 1–65535, port ranges, network in
+{"", "tcp", "udp"}, geosite/geoip names, valid outbound syntax, `node:<id>`
+must exist (the node being edited counts), at most 1000 rules per list.
+Disabled rules are validated too (same as `PUT /api/devices/{id}/rules`).
+Problem prefixes: `全局规则 #<n>: …`, `节点 <name> 规则 #<n>: …`
+(1-based `<n>`). The compiler validates every node's rules and the global
+rules on every compile whether or not a device inherits them, so a saved
+list can never break later compiles; geosite/geoip rule-sets are downloaded
+only for names used by rules actually emitted.
+
+### Compiled config
+
+Unchanged invariants: no inbound when there are no enabled devices; the
+loopback self-reject rule and the IP-only `sniff` rule come first; then, for
+each enabled device (same order as before), every **enabled** rule of its
+effective list is emitted as its own sing-box route rule carrying exactly one
+`auth_user` (that device's username) — inherited rules are duplicated per
+device — followed by that device's fallback rule (`defaultOutbound`), then the
+final `reject`. The activity poller's `auth_user=<name>` parsing keeps working.
+
+Go-side shapes (for the backend): `compiler.Input` gains
+`GlobalRules []model.Rule` (nodes already carry `Rules`; `api.snapshot` fills
+it from `store.GetGlobalRules`). `compiler.Explain` becomes
+`Explain(d model.Device, nodes []model.Node, global []model.Rule, target string) ExplainResult`.
+
+### Explain response additions
+
+`POST /api/devices/{id}/explain` evaluates the effective list. Existing fields
+keep their meaning for backward compatibility; new fields:
+
+```json
+{
+  "host": "www.netflix.com", "port": 443, "isIp": false,
+  "ruleIndex": -1,            // index into device.rules ONLY when layer=="device", else -1
+  "uncertain": [],            // device-layer indices only (as before)
+  "outbound": "direct",
+  "reason": "命中节点「香港-01」规则 #1：域名后缀 \"netflix.com\"",
+  "layer": "node",            // "device" | "node" | "global" | "default" | "builtin"
+  "layerIndex": 0,            // index within that layer; -1 for default/builtin
+  "effectiveIndex": 2,        // index into effective-rules `rules`; -1 for default/builtin
+  "note": "奈飞直连",          // matched rule's note; "" for default/builtin
+  "source": { "nodeId": 3, "nodeName": "香港-01" },  // {} unless layer=="node"
+  "uncertainEffective": [1]   // effective indices of every rule skipped as uncertain (all layers)
+}
+```
+- `builtin` = decided before any rule: device disabled (`block`) or loopback
+  self-reject (`block`).
+- `default` = no enabled rule matched; `outbound` = `defaultOutbound`.
+- Reason wording: device `命中规则 #<n>：…` (unchanged), node
+  `命中节点「<name>」规则 #<n>：…`, global `命中全局规则 #<n>：…`; uncertain
+  notes name rules the same way (`设备规则 #2`, `节点规则 #1`, `全局规则 #3`).
+
+### Device check additions
+
+`POST /api/devices/{id}/check` (and batch `check` results) add `layer`,
+`layerIndex`, `note`, `source` with the same meaning, from the same explain
+call. `lastCheck` persists `layer`.
+
+### Node delete
+
+`DELETE /api/nodes/{id}` and `POST /api/nodes/batch` `delete` refuse (409 /
+`failed`) when the node is referenced by any device (default or rule),
+`ruleSetDetour`, **another node's rules**, or **the global rules**. Its own
+rules referencing itself do not block (they are deleted with it). Message
+names every referrer, e.g.
+`被设备 dev-01、「节点 香港-01 的规则」、「全局规则」 使用，无法删除`
+(batch) and the store's `节点 3 仍被引用 / node 3 is still referenced by
+设备 / devices: …; 节点规则 / node rules: 香港-01; 全局规则 / global rules`
+(single delete; the API may translate it to the batch wording). Batch items
+are checked against the state at the time each item runs.
+
+### Migration (user_version 3)
+
+- `devices`: `ADD COLUMN inherit_node_rules INTEGER NOT NULL DEFAULT 1` and
+  `inherit_global_rules INTEGER NOT NULL DEFAULT 1` → existing devices inherit.
+- new table `node_rules` (`id`, `node_id REFERENCES nodes(id) ON DELETE CASCADE`,
+  `position`, `enabled`, `match`, `outbound`, `note`) + index `(node_id, position)`.
+- new table `global_rules` (`id`, `position`, `enabled`, `match`, `outbound`, `note`).
+- Rule ids are unique per table only (informational; reassigned on replace).

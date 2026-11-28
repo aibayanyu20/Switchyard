@@ -12,19 +12,23 @@ import ImportDrawer from '@/components/nodes/ImportDrawer.vue'
 import NodeCardGrid from '@/components/nodes/NodeCardGrid.vue'
 import NodeEditModal from '@/components/nodes/NodeEditModal.vue'
 import NodeFilters from '@/components/nodes/NodeFilters.vue'
+import NodeRulesDrawer from '@/components/nodes/NodeRulesDrawer.vue'
 import NodesEmpty from '@/components/nodes/NodesEmpty.vue'
 import NodeTable from '@/components/nodes/NodeTable.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useNow } from '@/composables/useNow'
 import { useDevicesStore } from '@/stores/devices'
+import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { useStatusStore } from '@/stores/status'
 import { notifyBatch } from '@/utils/batch'
 import { matchNodeFilter, nodeUsage } from '@/utils/cards'
 import { feedback } from '@/utils/feedback'
+import { layeredNodeRefs } from '@/utils/layers'
 
 const nodesStore = useNodesStore()
 const devicesStore = useDevicesStore()
+const globalStore = useGlobalRulesStore()
 const statusStore = useStatusStore()
 const { nodes, loading, sources, protocols } = storeToRefs(nodesStore)
 const { copy } = useClipboard()
@@ -54,6 +58,8 @@ onMounted(() => {
   void nodesStore.load()
   // always refresh: "被使用" must reflect the latest device rules
   void devicesStore.load()
+  // global rules referencing a node also block its deletion
+  void globalStore.load()
   void loadRuleSetDetour()
 })
 
@@ -77,8 +83,34 @@ watch(() => route.query.import, (v) => {
   void router.replace({ query: rest })
 }, { immediate: true })
 
+// /nodes?rules=<id> (from a device's 生效规则 / 继承规则) opens that node's rule drawer
+const rulesOpen = ref(false)
+const rulesNodeId = ref<number | null>(null)
+const rulesNode = computed(() => nodes.value.find(n => n.id === rulesNodeId.value) ?? null)
+function openRules(n: Node) {
+  rulesNodeId.value = n.id
+  rulesOpen.value = true
+}
+watch(() => [route.query.rules, nodesStore.loaded] as const, ([v, loaded]) => {
+  if (v === undefined || !loaded)
+    return
+  const id = Number(v)
+  if (nodes.value.some(n => n.id === id)) {
+    rulesNodeId.value = id
+    rulesOpen.value = true
+  }
+  const { rules: _drop, ...rest } = route.query
+  void router.replace({ query: rest })
+}, { immediate: true })
+
 const empty = computed(() => nodesStore.loaded && !nodes.value.length)
-const usage = computed(() => nodeUsage(devicesStore.devices, ruleSetDetour.value))
+/** devices + rule-set detour + other nodes' rules + global rules (all block deletion server-side) */
+const usage = computed(() => {
+  const m = nodeUsage(devicesStore.devices, ruleSetDetour.value)
+  for (const [id, who] of layeredNodeRefs(nodes.value, globalStore.rules))
+    m.set(id, [...(m.get(id) ?? []), ...who])
+  return m
+})
 
 /** after an import, measure latency right away so pickers can recommend the fastest node */
 function onImported(count: number) {
@@ -234,7 +266,7 @@ function openEdit(n: Node | null) {
         <a-button size="small" :loading="batchBusy === 'disable'" @click="batch('disable')">
           停用
         </a-button>
-        <a-popconfirm :title="`删除所选 ${selected.length} 个节点？`" description="正被设备使用的节点会保留并提示原因。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
+        <a-popconfirm :title="`删除所选 ${selected.length} 个节点？`" description="正被设备或规则使用的节点会保留并提示原因。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
           <a-button size="small" danger :loading="batchBusy === 'delete'">
             删除
           </a-button>
@@ -257,6 +289,7 @@ function openEdit(n: Node | null) {
         @toggle="toggle"
         @test="n => testLatency([n.id])"
         @copy="n => copy(n.shareLink, '分享链接')"
+        @rules="openRules"
       />
     </template>
     <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
@@ -269,9 +302,11 @@ function openEdit(n: Node | null) {
         @edit="openEdit"
         @remove="remove"
         @toggle="toggle"
+        @rules="openRules"
       />
     </a-card>
   </template>
+  <NodeRulesDrawer v-model:open="rulesOpen" :node="rulesNode" />
   <ImportDrawer v-model:open="importOpen" @imported="onImported" />
   <NodeEditModal v-model:open="editOpen" :node="editing" @saved="statusStore.load()" />
 </template>

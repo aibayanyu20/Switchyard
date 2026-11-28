@@ -16,6 +16,7 @@ import DeviceTable from '@/components/devices/DeviceTable.vue'
 import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useNow } from '@/composables/useNow'
 import { useDevicesStore } from '@/stores/devices'
+import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { useStatusStore } from '@/stores/status'
 import { notifyBatch, notifyBatchCheck } from '@/utils/batch'
@@ -46,6 +47,8 @@ const router = useRouter()
 onMounted(() => {
   void devicesStore.load()
   void nodesStore.ensure()
+  // for the "+ 继承 N 条" hint on cards / rows
+  void useGlobalRulesStore().load()
   // /devices?add=1 opens the wizard directly (used by links from other pages)
   if (route.query.add) {
     createOpen.value = true

@@ -11,6 +11,9 @@ export function deviceInput(d: Device, patch: Partial<Omit<DeviceInput, 'rules'>
     password: d.password,
     defaultOutbound: d.defaultOutbound,
     enabled: d.enabled,
+    // v0.4: always send both so PUT never depends on "absent = keep"
+    inheritNodeRules: d.inheritNodeRules !== false,
+    inheritGlobalRules: d.inheritGlobalRules !== false,
     ...patch,
   }
 }

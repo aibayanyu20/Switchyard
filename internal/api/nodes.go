@@ -361,6 +361,16 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	// Same wording as the batch delete; the store re-checks atomically.
+	in, err := s.snapshot(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if msg := nodeRefMessage(id, in.Devices, in.Nodes, in.GlobalRules, in.Settings); msg != "" {
+		writeError(w, http.StatusConflict, msg)
+		return
+	}
 	if err := s.st.DeleteNode(ctx, id); err != nil {
 		s.writeStoreErr(w, err)
 		return

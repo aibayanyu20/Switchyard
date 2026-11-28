@@ -1,36 +1,40 @@
 <script setup lang="ts">
 import type { OutboundRef, Rule } from '@/api/types'
-import type { PackTarget, RulePack } from '@/utils/presets'
+import type { RuleContext } from '@/utils/layers'
+import type { RulePack } from '@/utils/presets'
 import { CheckOutlined, PlusOutlined } from '@antdv-next/icons'
 import { computed, ref } from 'vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import { useNodesStore } from '@/stores/nodes'
-import { hasPack, packOutbound, RULE_PACKS } from '@/utils/presets'
+import { packTargetText, resolvePackTarget } from '@/utils/layers'
+import { hasPack, RULE_PACKS } from '@/utils/presets'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** current (draft) rule list */
   rules: Rule[]
-  defaultOutbound: OutboundRef
-}>()
+  /** device: its default outbound; node: this node's ref ("走代理" = this node); global: none */
+  defaultOutbound?: OutboundRef
+  context?: RuleContext
+}>(), { defaultOutbound: undefined, context: 'device' })
 const emit = defineEmits<{ add: [pack: RulePack, outbound: OutboundRef] }>()
 
 const nodesStore = useNodesStore()
 
 const added = computed(() => new Set(RULE_PACKS.filter(p => hasPack(props.rules, p)).map(p => p.key)))
 
-const TARGET: Record<PackTarget, { text: string, color: string }> = {
-  direct: { text: '直连', color: 'default' },
-  block: { text: '拦截', color: 'error' },
-  proxy: { text: '走代理', color: 'processing' },
-}
+const TARGET_COLOR: Record<RulePack['target'], string> = { direct: 'default', block: 'error', proxy: 'processing' }
+
+/** packs that can be added right away (no node picker) in this context */
+const direct = (p: RulePack) => resolvePackTarget(p, props.context, props.defaultOutbound)
 
 /** pack whose node picker is open */
 const picking = ref<string | null>(null)
 const pickRef = ref<OutboundRef>()
 
 function onAdd(p: RulePack) {
-  if (p.target !== 'proxy') {
-    emit('add', p, packOutbound(p, 'direct'))
+  const target = direct(p)
+  if (target) {
+    emit('add', p, target)
     return
   }
   pickRef.value = nodesStore.preferredRef(props.defaultOutbound) ?? undefined
@@ -60,8 +64,8 @@ function onOpenChange(p: RulePack, open: boolean) {
     <div v-for="p in RULE_PACKS" :key="p.key" class="sy-pack" :class="{ 'is-added': added.has(p.key) }">
       <div class="flex items-center gap-2 min-w-0">
         <span class="font-500 text-[13.5px] truncate">{{ p.label }}</span>
-        <a-tag :color="TARGET[p.target].color" :bordered="false" class="m-0! text-[11px]">
-          {{ TARGET[p.target].text }}
+        <a-tag :color="TARGET_COLOR[p.target]" :bordered="false" class="m-0! text-[11px]">
+          {{ packTargetText(p.target, context) }}
         </a-tag>
       </div>
       <div class="text-[12px] color-ant-text-tertiary leading-[18px] flex-1">
@@ -74,7 +78,7 @@ function onOpenChange(p: RulePack, open: boolean) {
           </template>
           已添加
         </a-button>
-        <a-button v-else-if="p.target !== 'proxy'" size="small" @click="onAdd(p)">
+        <a-button v-else-if="direct(p)" size="small" @click="onAdd(p)">
           <template #icon>
             <PlusOutlined />
           </template>
@@ -95,7 +99,7 @@ function onOpenChange(p: RulePack, open: boolean) {
               <template v-if="nodesStore.enabledCount">
                 <OutboundSelect v-model:value="pickRef" nodes-only placeholder="选择节点" class="w-full" :get-popup-container="inParent" />
                 <div class="text-[12px] color-ant-text-tertiary">
-                  已帮你选好：设备当前使用的节点，或测速最快的节点。
+                  {{ context === 'device' ? '已帮你选好：设备当前使用的节点，或测速最快的节点。' : '已帮你选好测速最快的节点。' }}
                 </div>
                 <div class="flex justify-end gap-2">
                   <a-button size="small" @click="picking = null">

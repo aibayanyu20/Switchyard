@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Rule } from '@/api/types'
+import type { OutboundRef, Rule } from '@/api/types'
 import type { RuleDraft } from '@/utils/rules'
 import { ref, watch } from 'vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
@@ -8,6 +8,8 @@ import { draftToMatch, emptyDraft, MATCHER_CATEGORIES, ruleToDraft } from '@/uti
 const props = defineProps<{
   /** rule being edited; null = new rule */
   rule: Rule | null
+  /** outbound preselected for a new rule (node rules: this node) */
+  defaultOutbound?: OutboundRef
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ save: [rule: Rule] }>()
@@ -18,7 +20,7 @@ const problems = ref<string[]>([])
 watch(open, (v) => {
   if (!v)
     return
-  draft.value = props.rule ? ruleToDraft(props.rule) : emptyDraft()
+  draft.value = props.rule ? ruleToDraft(props.rule) : emptyDraft(props.defaultOutbound)
   problems.value = []
 }, { immediate: true })
 

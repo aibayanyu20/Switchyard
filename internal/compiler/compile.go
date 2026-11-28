@@ -144,6 +144,18 @@ func compile(in Input) ([]byte, error) {
 	s := in.Settings
 	v.validateSettings(s, nodesByID)
 	v.validateDevices(in.Devices, devices, nodesByID)
+	v.validateLayerRules(in.Nodes, in.GlobalRules, nodesByID)
+
+	// Each enabled device's enabled effective rules (device → node → global),
+	// in evaluation order; this is exactly what gets emitted below.
+	emitted := make([][]model.Rule, len(devices))
+	for i, d := range devices {
+		for _, er := range model.EffectiveRules(d, in.Nodes, in.GlobalRules) {
+			if er.Rule.Enabled {
+				emitted[i] = append(emitted[i], er.Rule)
+			}
+		}
+	}
 
 	dnsServers, err := buildDNS(s.DNSDirect)
 	if err != nil {
@@ -159,12 +171,10 @@ func compile(in Input) ([]byte, error) {
 		}
 	}
 	markRef(s.RuleSetDetour)
-	for _, d := range devices {
+	for i, d := range devices {
 		markRef(d.DefaultOutbound)
-		for _, r := range d.Rules {
-			if r.Enabled {
-				markRef(r.Outbound)
-			}
+		for _, r := range emitted[i] {
+			markRef(r.Outbound)
 		}
 	}
 	nodes := slices.Clone(in.Nodes)
@@ -182,13 +192,10 @@ func compile(in Input) ([]byte, error) {
 		outbounds = append(outbounds, raw)
 	}
 
-	// Rule-sets referenced by enabled rules of enabled devices.
+	// Rule-sets referenced by the rules actually emitted.
 	var geosites, geoips []string
-	for _, d := range devices {
-		for _, r := range d.Rules {
-			if !r.Enabled {
-				continue
-			}
+	for i := range devices {
+		for _, r := range emitted[i] {
 			geosites = append(geosites, r.Match.Geosite...)
 			geoips = append(geoips, r.Match.GeoIP...)
 		}
@@ -253,11 +260,10 @@ func compile(in Input) ([]byte, error) {
 			// action, ip_cidr never matches a domain destination.
 			{Inbound: []string{inboundTag}, IPCIDR: []string{"0.0.0.0/0", "::/0"}, Action: "sniff"},
 		}
-		for _, d := range devices {
-			for _, r := range d.Rules {
-				if !r.Enabled {
-					continue
-				}
+		for i, d := range devices {
+			// One auth_user per emitted rule (the activity poller relies on
+			// it); inherited node/global rules are duplicated per device.
+			for _, r := range emitted[i] {
 				rules = append(rules, buildRule(d.Username, r))
 			}
 			fb := sbRule{AuthUser: []string{d.Username}}

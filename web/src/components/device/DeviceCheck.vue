@@ -10,6 +10,7 @@ import OutboundTag from '@/components/common/OutboundTag.vue'
 import { checkErrorSuggestions, checkSuggestions, countryName } from '@/components/onboarding/onboarding'
 import { useNodesStore } from '@/stores/nodes'
 import { useOnboardingStore } from '@/stores/onboarding'
+import { layerHitText } from '@/utils/layers'
 
 /** 检测连接: the server probes the internet with this device's own credentials. */
 const props = withDefaults(defineProps<{ deviceId: number, bordered?: boolean }>(), { bordered: false })
@@ -106,6 +107,9 @@ const place = computed(() => {
         </a-descriptions-item>
         <a-descriptions-item label="走的出口">
           <OutboundTag :value="result.outbound" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="result.layer" label="由谁决定">
+          <span class="text-[12.5px]">{{ layerHitText({ ...result, ruleIndex: result.layer === 'device' ? (result.layerIndex ?? -1) : -1 }) }}</span>
         </a-descriptions-item>
         <a-descriptions-item v-if="result.reason" label="原因">
           <span class="text-[12.5px]">{{ result.reason }}</span>

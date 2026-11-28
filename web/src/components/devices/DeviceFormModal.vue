@@ -56,7 +56,11 @@ const { pending, exec } = useAction(async () => {
     enabled: model.enabled,
   }
   const res = props.device
-    ? await devicesApi.update(props.device.id, input)
+    ? await devicesApi.update(props.device.id, {
+      ...input,
+      inheritNodeRules: props.device.inheritNodeRules !== false,
+      inheritGlobalRules: props.device.inheritGlobalRules !== false,
+    })
     : await devicesApi.create({ ...input, rules: [] })
   emit('saved', res.device)
   open.value = false

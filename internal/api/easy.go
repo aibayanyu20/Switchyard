@@ -135,6 +135,11 @@ type checkResult struct {
 	Reason    string            `json:"reason"`
 	Error     string            `json:"error"`
 	CheckedAt time.Time         `json:"checkedAt"`
+	// v0.4: which rule layer decided Outbound (same meaning as explain).
+	Layer      model.RuleLayer  `json:"layer"`
+	LayerIndex int              `json:"layerIndex"`
+	Note       string           `json:"note"`
+	Source     model.RuleSource `json:"source"`
 }
 
 const (
@@ -357,7 +362,13 @@ func (s *Server) runCheck(ctx context.Context, d model.Device, st model.Settings
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return checkResult{}, &errCheck{http.StatusBadRequest, "设置中的出口检测地址无效"}
 	}
-	ex := compiler.Explain(d, target)
+	// Loaded uncancelled: a gone client is detected after the probe below.
+	nodes, global, err := s.layerInputs(context.WithoutCancel(ctx))
+	if err != nil {
+		s.log.Error("check: load rules", "err", err)
+		return checkResult{}, &errCheck{http.StatusInternalServerError, "内部错误：" + err.Error()}
+	}
+	ex := compiler.Explain(d, nodes, global, target)
 	proxy := deviceProxyURL(st, d)
 	p := probeThrough(ctx, proxy, target, checkTimeout)
 	if ctx.Err() != nil {
@@ -367,6 +378,7 @@ func (s *Server) runCheck(ctx context.Context, d model.Device, st model.Settings
 	}
 	res := classifyProbe(p, ex.Outbound)
 	res.Target, res.Outbound, res.Reason = u.Hostname(), ex.Outbound, ex.Reason
+	res.Layer, res.LayerIndex, res.Note, res.Source = ex.Layer, ex.LayerIndex, ex.Note, ex.Source
 	res.CheckedAt = s.now().UTC()
 	s.saveCheck(context.WithoutCancel(ctx), d.ID, res)
 	return res, nil
@@ -378,6 +390,7 @@ func (s *Server) saveCheck(ctx context.Context, id int64, res checkResult) {
 	err := s.st.SetDeviceCheck(ctx, id, &model.DeviceCheck{
 		OK: res.OK, ExitIP: res.ExitIP, Location: res.Location, Colo: res.Colo,
 		LatencyMs: res.LatencyMs, Outbound: res.Outbound, Error: res.Error, CheckedAt: res.CheckedAt,
+		Layer: res.Layer,
 	})
 	if err != nil {
 		s.log.Warn("save device check", "device", id, "err", err)

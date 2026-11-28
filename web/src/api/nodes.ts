@@ -1,4 +1,4 @@
-import type { ApplyResult, BatchResponse, LatencyResult, LineError, Node, NodeBatchAction, NodeInput, SubscriptionInfo } from './types'
+import type { ApplyResult, BatchResponse, LatencyResult, LineError, Node, NodeBatchAction, NodeInput, Rule, SubscriptionInfo } from './types'
 import { http } from './http'
 
 export interface ParseResponse { nodes: Node[], errors: LineError[] | null, subscription?: SubscriptionInfo }
@@ -17,5 +17,7 @@ export const nodesApi = {
   importUrl: (url: string, source: string) =>
     http.post<ParseResponse & { apply: ApplyResult }>('/nodes/import', { url, source }),
   batch: (ids: number[], action: NodeBatchAction) => http.post<BatchResponse>('/nodes/batch', { ids, action }),
+  /** v0.4: replace the node's whole ordered rule list. */
+  saveRules: (id: number, rules: Rule[]) => http.put<{ node: Node, apply: ApplyResult }>(`/nodes/${id}/rules`, { rules }),
   latency: (ids: number[] = []) => http.post<{ results: LatencyResult[] }>('/nodes/latency', { ids }),
 }

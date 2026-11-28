@@ -88,6 +88,28 @@ var migrations = []string{
 	);`,
 	// v0.3: persisted "检测连接" result (JSON model.DeviceCheck, NULL = never).
 	`ALTER TABLE devices ADD COLUMN last_check TEXT;`,
+	// v0.4: layered rules — per-node rule lists, one global list, and the
+	// per-device inherit switches (existing devices inherit both).
+	`ALTER TABLE devices ADD COLUMN inherit_node_rules INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE devices ADD COLUMN inherit_global_rules INTEGER NOT NULL DEFAULT 1;
+	CREATE TABLE node_rules (
+		id       INTEGER PRIMARY KEY AUTOINCREMENT,
+		node_id  INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+		position INTEGER NOT NULL,
+		enabled  INTEGER NOT NULL DEFAULT 1,
+		match    TEXT    NOT NULL,
+		outbound TEXT    NOT NULL,
+		note     TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX node_rules_node_pos ON node_rules(node_id, position);
+	CREATE TABLE global_rules (
+		id       INTEGER PRIMARY KEY AUTOINCREMENT,
+		position INTEGER NOT NULL,
+		enabled  INTEGER NOT NULL DEFAULT 1,
+		match    TEXT    NOT NULL,
+		outbound TEXT    NOT NULL,
+		note     TEXT    NOT NULL DEFAULT ''
+	);`,
 }
 
 const kvAdminHash = "admin_password_hash"
@@ -287,24 +309,52 @@ func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 	}
 	n.CreatedAt = parseTime(createdAt)
 	n.UpdatedAt = parseTime(updated)
+	n.Rules = []model.Rule{}
 	return n, nil
 }
 
 func (s *Store) listNodes(ctx context.Context) ([]model.Node, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes ORDER BY source, id`)
+	// Nodes + their rules in one read transaction for a consistent snapshot.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+nodeCols+` FROM nodes ORDER BY source, id`)
+	if err != nil {
+		return nil, err
+	}
 	out := []model.Node{}
+	idx := map[int64]int{}
 	for rows.Next() {
 		n, err := scanNode(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
+		idx[n.ID] = len(out)
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rrows, err := tx.QueryContext(ctx, `SELECT id, node_id, enabled, match, outbound, note
+		FROM node_rules ORDER BY node_id, position, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rrows.Close()
+	for rrows.Next() {
+		nodeID, r, err := scanRule(rrows)
+		if err != nil {
+			return nil, err
+		}
+		if i, ok := idx[nodeID]; ok {
+			out[i].Rules = append(out[i].Rules, r)
+		}
+	}
+	return out, rrows.Err()
 }
 
 func (s *Store) getNode(ctx context.Context, id int64) (model.Node, error) {
@@ -316,6 +366,11 @@ func getNodeQ(ctx context.Context, q queryer, id int64) (model.Node, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return n, fmt.Errorf("%w: node %d", ErrNotFound, id)
 	}
+	if err != nil {
+		return n, err
+	}
+	n.Rules, err = loadRuleList(ctx, q, `SELECT id, node_id, enabled, match, outbound, note
+		FROM node_rules WHERE node_id=? ORDER BY position, id`, id)
 	return n, err
 }
 
@@ -325,6 +380,7 @@ func (s *Store) createNodes(ctx context.Context, nodes []model.Node) ([]model.No
 		if err := validateOutbound(&n); err != nil {
 			return nil, fmt.Errorf("node %d (%s): %w", i, n.Name, err)
 		}
+		n.Rules = []model.Rule{} // new nodes never carry rules (SetNodeRules only)
 		out[i] = n
 	}
 	err := s.write(ctx, func(tx *sql.Tx) error {
@@ -416,15 +472,65 @@ func (s *Store) deleteNode(ctx context.Context, id int64) error {
 			return err
 		}
 		sort.Strings(names)
+		// Other nodes' rules (the node's own rules cascade away with it).
+		nrows, err := tx.QueryContext(ctx, `SELECT n.id, n.name, r.outbound FROM nodes n
+			JOIN node_rules r ON r.node_id = n.id WHERE n.id <> ? AND r.outbound LIKE 'node:%'
+			ORDER BY n.id`, id)
+		if err != nil {
+			return err
+		}
+		seenNode := map[int64]bool{}
+		var nodeNames []string
+		for nrows.Next() {
+			var nid int64
+			var nm, out string
+			if err := nrows.Scan(&nid, &nm, &out); err != nil {
+				nrows.Close()
+				return err
+			}
+			if refersTo(out, id) && !seenNode[nid] {
+				seenNode[nid] = true
+				nodeNames = append(nodeNames, nm)
+			}
+		}
+		nrows.Close()
+		if err := nrows.Err(); err != nil {
+			return err
+		}
+		inGlobal := false
+		grows, err := tx.QueryContext(ctx, `SELECT outbound FROM global_rules WHERE outbound LIKE 'node:%'`)
+		if err != nil {
+			return err
+		}
+		for grows.Next() {
+			var out string
+			if err := grows.Scan(&out); err != nil {
+				grows.Close()
+				return err
+			}
+			if refersTo(out, id) {
+				inGlobal = true
+			}
+		}
+		grows.Close()
+		if err := grows.Err(); err != nil {
+			return err
+		}
 		st, err := getSettingsQ(ctx, tx)
 		if err != nil {
 			return err
 		}
 		inSettings := refersTo(string(st.RuleSetDetour), id)
-		if len(names) > 0 || inSettings {
+		if len(names) > 0 || len(nodeNames) > 0 || inGlobal || inSettings {
 			var parts []string
 			if len(names) > 0 {
 				parts = append(parts, fmt.Sprintf("设备 / devices: %s", strings.Join(names, ", ")))
+			}
+			if len(nodeNames) > 0 {
+				parts = append(parts, fmt.Sprintf("节点规则 / node rules: %s", strings.Join(nodeNames, ", ")))
+			}
+			if inGlobal {
+				parts = append(parts, "全局规则 / global rules")
 			}
 			if inSettings {
 				parts = append(parts, "设置 / settings: ruleSetDetour")
@@ -455,7 +561,8 @@ func (s *Store) setNodeLatency(ctx context.Context, id int64, ms int) error {
 // devices & rules
 // ---------------------------------------------------------------------------
 
-const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at, last_check`
+const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at, last_check,
+	inherit_node_rules, inherit_global_rules`
 
 func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	var (
@@ -464,9 +571,10 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 		enabled            int
 		createdAt, updated string
 		lastCheck          sql.NullString
+		inhNode, inhGlobal int
 	)
 	if err := sc.Scan(&d.ID, &d.Name, &d.Note, &access, &d.Username, &d.Password, &defOut,
-		&enabled, &createdAt, &updated, &lastCheck); err != nil {
+		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal); err != nil {
 		return d, err
 	}
 	if lastCheck.Valid && lastCheck.String != "" {
@@ -480,12 +588,16 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	d.Access = model.AccessMethod(access)
 	d.DefaultOutbound = model.OutboundRef(defOut)
 	d.Enabled = enabled != 0
+	d.InheritNodeRules = inhNode != 0
+	d.InheritGlobalRules = inhGlobal != 0
 	d.CreatedAt = parseTime(createdAt)
 	d.UpdatedAt = parseTime(updated)
 	d.Rules = []model.Rule{}
 	return d, nil
 }
 
+// scanRule scans (id, owner_id, enabled, match, outbound, note); owner is the
+// device or node id (the caller selects a constant for global rules).
 func scanRule(sc interface{ Scan(...any) error }) (int64, model.Rule, error) {
 	var (
 		r        model.Rule
@@ -506,8 +618,13 @@ func scanRule(sc interface{ Scan(...any) error }) (int64, model.Rule, error) {
 }
 
 func loadRules(ctx context.Context, q queryer, deviceID int64) ([]model.Rule, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id, device_id, enabled, match, outbound, note
+	return loadRuleList(ctx, q, `SELECT id, device_id, enabled, match, outbound, note
 		FROM rules WHERE device_id=? ORDER BY position, id`, deviceID)
+}
+
+// loadRuleList runs a query selecting scanRule's columns; never returns nil.
+func loadRuleList(ctx context.Context, q queryer, query string, args ...any) ([]model.Rule, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -589,13 +706,24 @@ func getDeviceQ(ctx context.Context, q queryer, id int64) (model.Device, error) 
 }
 
 func insertRules(ctx context.Context, tx *sql.Tx, deviceID int64, rules []model.Rule) error {
+	return insertRuleList(ctx, tx, `INSERT INTO rules(device_id, position, enabled, match, outbound, note)
+		VALUES (?,?,?,?,?,?)`, &deviceID, rules)
+}
+
+// insertRuleList inserts rules in order. With owner != nil the statement takes
+// (owner, position, enabled, match, outbound, note); otherwise it takes
+// (position, enabled, match, outbound, note).
+func insertRuleList(ctx context.Context, tx *sql.Tx, stmt string, owner *int64, rules []model.Rule) error {
 	for i, r := range rules {
 		m, err := json.Marshal(r.Match)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO rules(device_id, position, enabled, match, outbound, note)
-			VALUES (?,?,?,?,?,?)`, deviceID, i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note); err != nil {
+		args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note}
+		if owner != nil {
+			args = append([]any{*owner}, args...)
+		}
+		if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {
 			return err
 		}
 	}
@@ -607,10 +735,11 @@ func (s *Store) createDevice(ctx context.Context, d model.Device) (model.Device,
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		t := fmtTime(now())
 		res, err := tx.ExecContext(ctx, `INSERT INTO devices
-			(name, note, access, username, password, default_outbound, enabled, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?)`,
+			(name, note, access, username, password, default_outbound, enabled, created_at, updated_at,
+			 inherit_node_rules, inherit_global_rules)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
-			b2i(d.Enabled), t, t)
+			b2i(d.Enabled), t, t, b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules))
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -631,9 +760,9 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 	var result model.Device
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE devices SET name=?, note=?, access=?, username=?, password=?,
-			default_outbound=?, enabled=?, updated_at=? WHERE id=?`,
+			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, updated_at=? WHERE id=?`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
-			b2i(d.Enabled), fmtTime(now()), d.ID)
+			b2i(d.Enabled), b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), fmtTime(now()), d.ID)
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -843,4 +972,56 @@ func (s *Store) setAdminPasswordHash(ctx context.Context, hash string) error {
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, kvAdminHash, hash)
 		return err
 	})
+}
+
+// ---------------------------------------------------------------------------
+// node rules & global rules (v0.4)
+// ---------------------------------------------------------------------------
+
+func (s *Store) setNodeRules(ctx context.Context, nodeID int64, rules []model.Rule) ([]model.Rule, error) {
+	var result []model.Rule
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE id=?`, nodeID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return fmt.Errorf("%w: node %d", ErrNotFound, nodeID)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM node_rules WHERE node_id=?`, nodeID); err != nil {
+			return err
+		}
+		if err := insertRuleList(ctx, tx, `INSERT INTO node_rules(node_id, position, enabled, match, outbound, note)
+			VALUES (?,?,?,?,?,?)`, &nodeID, rules); err != nil {
+			return err
+		}
+		var err error
+		result, err = loadRuleList(ctx, tx, `SELECT id, node_id, enabled, match, outbound, note
+			FROM node_rules WHERE node_id=? ORDER BY position, id`, nodeID)
+		return err
+	})
+	return result, err
+}
+
+const globalRulesQuery = `SELECT id, 0, enabled, match, outbound, note FROM global_rules ORDER BY position, id`
+
+func (s *Store) getGlobalRules(ctx context.Context) ([]model.Rule, error) {
+	return loadRuleList(ctx, s.db, globalRulesQuery)
+}
+
+func (s *Store) setGlobalRules(ctx context.Context, rules []model.Rule) ([]model.Rule, error) {
+	var result []model.Rule
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM global_rules`); err != nil {
+			return err
+		}
+		if err := insertRuleList(ctx, tx, `INSERT INTO global_rules(position, enabled, match, outbound, note)
+			VALUES (?,?,?,?,?)`, nil, rules); err != nil {
+			return err
+		}
+		var err error
+		result, err = loadRuleList(ctx, tx, globalRulesQuery)
+		return err
+	})
+	return result, err
 }

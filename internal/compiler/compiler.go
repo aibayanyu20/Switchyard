@@ -10,6 +10,9 @@ type Input struct {
 	Settings model.Settings
 	Nodes    []model.Node   // all nodes; disabled ones are still emitted if referenced
 	Devices  []model.Device // with Rules populated
+	// GlobalRules is the global rule list (v0.4); node rules travel on Nodes.
+	// Each enabled device's route is its model.EffectiveRules list.
+	GlobalRules []model.Rule
 	// Clash API for latency tests / stats. Always bound to loopback.
 	ClashAPIListen string // e.g. "127.0.0.1:9090"
 	ClashAPISecret string
@@ -34,7 +37,8 @@ func OutboundTag(r model.OutboundRef) string { return outboundTag(r) }
 
 // Explain simulates routing for one device and one target, using the same
 // semantics the compiled config has, so the UI rule tester can show which
-// rule would match.
+// rule would match. It evaluates model.EffectiveRules(d, nodes, global)
+// (device → node → global → default) and reports the deciding Layer.
 //
 // target is a host ("api.openai.com"), an IP ("1.1.1.1"), optionally with
 // ":port" ("example.com:443", "[::1]:53"), or a URL ("https://x.com/a").
@@ -50,7 +54,9 @@ func OutboundTag(r model.OutboundRef) string { return outboundTag(r) }
 // *.localhost, 127.0.0.0/8, ::1) also yields RuleIndex -1 and "block": the
 // compiled config rejects it before any device rule. (The proxy listen IP and
 // Clash API IP are rejected too, but Explain does not see Settings.)
-func Explain(d model.Device, target string) ExplainResult { return explain(d, target) }
+func Explain(d model.Device, nodes []model.Node, global []model.Rule, target string) ExplainResult {
+	return explain(d, nodes, global, target)
+}
 
 type ExplainResult struct {
 	Host      string            `json:"host"`
@@ -59,5 +65,13 @@ type ExplainResult struct {
 	RuleIndex int               `json:"ruleIndex"` // 0-based index into d.Rules; -1 = fell through to default
 	Outbound  model.OutboundRef `json:"outbound"`
 	Reason    string            `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
-	Uncertain []int             `json:"uncertain"` // indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
+	Uncertain []int             `json:"uncertain"` // device-layer indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
+
+	// v0.4 layered rules. RuleIndex is set only when Layer == device.
+	Layer              model.RuleLayer  `json:"layer"`              // device | node | global | default | builtin
+	LayerIndex         int              `json:"layerIndex"`         // index within Layer's list; -1 for default/builtin
+	EffectiveIndex     int              `json:"effectiveIndex"`     // index into model.EffectiveRules; -1 for default/builtin
+	Note               string           `json:"note"`               // matched rule's note; "" for default/builtin
+	Source             model.RuleSource `json:"source"`             // node layer only
+	UncertainEffective []int            `json:"uncertainEffective"` // effective indices of every rule skipped as uncertain (never nil)
 }

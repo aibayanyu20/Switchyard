@@ -62,10 +62,11 @@ func parseTarget(target string) explainTarget {
 	return res
 }
 
-func explain(d model.Device, target string) ExplainResult {
+func explain(d model.Device, nodes []model.Node, global []model.Rule, target string) ExplainResult {
 	t := parseTarget(target)
 	res := ExplainResult{Host: t.host, Port: t.port, IsIP: t.isIP, RuleIndex: -1,
-		Outbound: d.DefaultOutbound, Uncertain: []int{}}
+		Outbound: d.DefaultOutbound, Uncertain: []int{},
+		Layer: model.LayerBuiltin, LayerIndex: -1, EffectiveIndex: -1, UncertainEffective: []int{}}
 	if !d.Enabled {
 		// A disabled device has no user in the compiled inbounds, so every
 		// connection fails authentication before routing.
@@ -81,8 +82,9 @@ func explain(d model.Device, target string) ExplainResult {
 		return res
 	}
 	ipOnlySkipped := false
-	var geoUnc, sniffUnc []int
-	for i, r := range d.Rules {
+	var geoUnc, sniffUnc []model.EffectiveRule
+	for ei, er := range model.EffectiveRules(d, nodes, global) {
+		r := er.Rule
 		if !r.Enabled {
 			continue
 		}
@@ -92,23 +94,41 @@ func explain(d model.Device, target string) ExplainResult {
 		}
 		switch outcome {
 		case triYes:
-			res.RuleIndex = i
+			res.Layer = er.Layer
+			res.LayerIndex = er.Index
+			res.EffectiveIndex = ei
+			res.Note = r.Note
+			res.Source = er.Source
+			if er.Layer == model.LayerDevice {
+				res.RuleIndex = er.Index
+			}
 			res.Outbound = r.Outbound
-			res.Reason = fmt.Sprintf("命中规则 #%d：%s", i+1, why)
+			switch er.Layer {
+			case model.LayerNode:
+				res.Reason = fmt.Sprintf("命中节点「%s」规则 #%d：%s", er.Source.NodeName, er.Index+1, why)
+			case model.LayerGlobal:
+				res.Reason = fmt.Sprintf("命中全局规则 #%d：%s", er.Index+1, why)
+			default:
+				res.Reason = fmt.Sprintf("命中规则 #%d：%s", er.Index+1, why)
+			}
 			if ipOnlySkipped {
 				res.Reason += ipOnlyNote
 			}
 			res.Reason += uncertainNote(geoUnc, sniffUnc)
 			return res
 		case triUnknown:
-			res.Uncertain = append(res.Uncertain, i)
+			res.UncertainEffective = append(res.UncertainEffective, ei)
+			if er.Layer == model.LayerDevice {
+				res.Uncertain = append(res.Uncertain, er.Index)
+			}
 			if sniff {
-				sniffUnc = append(sniffUnc, i)
+				sniffUnc = append(sniffUnc, er)
 			} else {
-				geoUnc = append(geoUnc, i)
+				geoUnc = append(geoUnc, er)
 			}
 		}
 	}
+	res.Layer = model.LayerDefault
 	res.Reason = "无规则命中，使用默认出口"
 	if ipOnlySkipped {
 		res.Reason += ipOnlyNote
@@ -123,21 +143,40 @@ const (
 	disabledNote = "设备已停用：编译配置中没有该用户，连接会在认证阶段被拒绝"
 )
 
-func ruleNums(idx []int) string {
-	nums := make([]string, len(idx))
-	for i, n := range idx {
-		nums[i] = "#" + strconv.Itoa(n+1)
+// layerPrefix names a rule layer for messages.
+func layerPrefix(l model.RuleLayer) string {
+	switch l {
+	case model.LayerNode:
+		return "节点规则"
+	case model.LayerGlobal:
+		return "全局规则"
 	}
-	return strings.Join(nums, "、")
+	return "设备规则"
 }
 
-func uncertainNote(geo, sniff []int) string {
+// ruleNums names effective rules for messages, grouping runs of the same
+// layer: "设备规则 #3、#4、全局规则 #1" (numbers are 1-based within the layer).
+func ruleNums(list []model.EffectiveRule) string {
+	var b strings.Builder
+	for i, er := range list {
+		if i > 0 {
+			b.WriteString("、")
+		}
+		if i == 0 || list[i-1].Layer != er.Layer {
+			b.WriteString(layerPrefix(er.Layer) + " ")
+		}
+		b.WriteString("#" + strconv.Itoa(er.Index+1))
+	}
+	return b.String()
+}
+
+func uncertainNote(geo, sniff []model.EffectiveRule) string {
 	s := ""
 	if len(geo) > 0 {
-		s += fmt.Sprintf("；规则 %s 依赖 geosite/geoip，无法离线判断，按未命中处理", ruleNums(geo))
+		s += fmt.Sprintf("；%s 依赖 geosite/geoip，无法离线判断，按未命中处理", ruleNums(geo))
 	}
 	if len(sniff) > 0 {
-		s += fmt.Sprintf("；规则 %s 含域名条件：目标为 IP 时 sing-box 会嗅探 HTTP Host / TLS SNI，可能按嗅探到的域名命中，按未命中处理", ruleNums(sniff))
+		s += fmt.Sprintf("；%s 含域名条件：目标为 IP 时 sing-box 会嗅探 HTTP Host / TLS SNI，可能按嗅探到的域名命中，按未命中处理", ruleNums(sniff))
 	}
 	return s
 }

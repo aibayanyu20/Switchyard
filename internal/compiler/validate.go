@@ -110,6 +110,32 @@ func (v *validator) validateDevices(all, enabled []model.Device, nodes map[int64
 	}
 }
 
+// nodeLabel names a node for messages (its name, else #id).
+func nodeLabel(n model.Node) string {
+	if n.Name != "" {
+		return n.Name
+	}
+	return "#" + strconv.FormatInt(n.ID, 10)
+}
+
+// validateLayerRules validates every node's enabled rules and the enabled
+// global rules, whether or not any device inherits them, so a stored list can
+// never make a later compile fail unexpectedly.
+func (v *validator) validateLayerRules(nodes []model.Node, global []model.Rule, byID map[int64]model.Node) {
+	for _, n := range nodes {
+		for i, r := range n.Rules {
+			if r.Enabled {
+				v.validateRule(fmt.Sprintf("节点 %s 规则 #%d", nodeLabel(n), i+1), r, byID)
+			}
+		}
+	}
+	for i, r := range global {
+		if r.Enabled {
+			v.validateRule(fmt.Sprintf("全局规则 #%d", i+1), r, byID)
+		}
+	}
+}
+
 func passwordProblem(p string) string {
 	if len(p) < 4 || len(p) > 64 {
 		return "密码长度须为 4-64"

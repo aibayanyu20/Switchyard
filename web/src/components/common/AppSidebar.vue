@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { MenuItemType } from 'antdv-next'
-import { DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, SettingOutlined } from '@antdv-next/icons'
+import { BranchesOutlined, DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, SettingOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStatusStore } from '@/stores/status'
@@ -20,6 +20,7 @@ const items = computed<MenuItemType[]>(() => [
   { key: 'overview', label: '总览', icon: DashboardOutlined },
   { key: 'devices', label: counts.value ? `设备 · ${counts.value.devices}` : '设备', icon: DesktopOutlined },
   { key: 'nodes', label: counts.value ? `节点 · ${counts.value.nodes}` : '节点', icon: GlobalOutlined },
+  { key: 'rules', label: '全局规则', icon: BranchesOutlined },
   { key: 'system', label: '系统', icon: SettingOutlined },
 ])
 
