@@ -1,34 +1,75 @@
 # syntax=docker/dockerfile:1
+#
+# docker build --build-arg VERSION=v0.3.0 -t switchyard .
+#
+# Build args:
+#   VERSION         injected as main.version (default "dev")
+#   SING_BOX_IMAGE  image to copy /usr/local/bin/sing-box from; override when
+#                   ghcr.io is slow, e.g. a mirror of ghcr.io/sagernet/sing-box
+#   GOPROXY         Go module proxy
+#   NPM_REGISTRY    npm registry (e.g. https://registry.npmmirror.com/)
+#   PNPM_VERSION    pinned pnpm (pnpm 11 enforces minimumReleaseAge on the lockfile)
+#   NODE_IMAGE / GO_IMAGE / RUNTIME_IMAGE  base images (for mirrors)
+#
+# Runtime: the entrypoint chowns /data and drops to uid/gid 10001
+# ("switchyard"). Ports 8880 (panel) and 1080 (proxy) need no extra
+# capabilities. To bind ports < 1024 with network_mode: host either set
+# SWITCHYARD_RUN_AS_ROOT=1 or run with --sysctl net.ipv4.ip_unprivileged_port_start=0
+# (bridge networking only). Future tproxy / TUN modes will need
+# cap_add: [NET_ADMIN, NET_RAW] and SWITCHYARD_RUN_AS_ROOT=1.
 
-# ---- web UI ----
-FROM node:22-alpine AS web
+ARG NODE_IMAGE=node:22-alpine
+ARG GO_IMAGE=golang:1.26-alpine
+ARG RUNTIME_IMAGE=alpine:3.22
+ARG SING_BOX_IMAGE=ghcr.io/sagernet/sing-box:v1.14.6
+
+# ---- web UI (built once on the build platform) ----
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
+ARG PNPM_VERSION=10.25.0
+ARG NPM_REGISTRY=https://registry.npmjs.org/
 WORKDIR /src/web
-RUN corepack enable
+RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
 COPY web/package.json web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+RUN pnpm config set registry ${NPM_REGISTRY} && pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
-# ---- Go binary ----
-FROM golang:1.26-alpine AS build
+# ---- Go binary (cross-compiled, no QEMU needed) ----
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV CGO_ENABLED=0 GOPROXY=${GOPROXY}
 WORKDIR /src
-ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN find internal/webui/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
+RUN mkdir -p internal/webui/dist \
+ && find internal/webui/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 COPY --from=web /src/web/dist/ internal/webui/dist/
-RUN go build -trimpath -ldflags "-s -w" -o /out/switchyard ./cmd/switchyard
+RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+      -ldflags "-s -w -X main.version=${VERSION}" -o /out/switchyard ./cmd/switchyard
 
 # ---- sing-box ----
-FROM ghcr.io/sagernet/sing-box:v1.14.6 AS singbox
+FROM ${SING_BOX_IMAGE} AS singbox
 
 # ---- runtime ----
-FROM alpine:3.22
-RUN apk add --no-cache ca-certificates tzdata
+FROM ${RUNTIME_IMAGE}
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="switchyard" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://git.lingyu.org.cn/yanyu/proxy-router"
+RUN apk add --no-cache ca-certificates tzdata su-exec \
+ && addgroup -S -g 10001 switchyard \
+ && adduser -S -D -H -u 10001 -G switchyard -h /data -s /sbin/nologin switchyard \
+ && mkdir -p /data && chown switchyard:switchyard /data && chmod 0700 /data
 COPY --from=singbox /usr/local/bin/sing-box /usr/local/bin/sing-box
 COPY --from=build /out/switchyard /usr/local/bin/switchyard
+COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 VOLUME ["/data"]
 EXPOSE 8880 1080
-ENTRYPOINT ["/usr/local/bin/switchyard"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
+  CMD wget -qO- http://127.0.0.1:8880/api/auth/state >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/usr/local/bin/switchyard"]
 CMD ["-data", "/data", "-sing-box", "/usr/local/bin/sing-box"]

@@ -22,7 +22,13 @@ import (
 	"switchyard/internal/store"
 )
 
+// version is the build version, injected with -ldflags "-X main.version=…".
+var version = "dev"
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "admin-password" {
+		os.Exit(adminPasswordCmd(os.Args[2:], os.Stdin, os.Stderr))
+	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
@@ -35,7 +41,17 @@ func run() error {
 	singBox := flag.String("sing-box", "", "path to the sing-box binary (default: look up \"sing-box\" in PATH)")
 	clashAPI := flag.String("clash-api", "127.0.0.1:9090", "loopback address for the sing-box Clash API")
 	verbose := flag.Bool("v", false, "debug logging")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Usage = func() {
+		out := flag.CommandLine.Output()
+		fmt.Fprintf(out, "Usage:\n  %[1]s [flags]                         run the server\n  %[1]s admin-password -data DIR         set the admin password (read from stdin)\n\nFlags:\n", filepath.Base(os.Args[0]))
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return nil
+	}
 
 	level := slog.LevelInfo
 	if *verbose {
@@ -91,7 +107,7 @@ func run() error {
 		log.Warn("sing-box binary not found; configs will be generated but not applied")
 	}
 
-	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox})
+	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox, Version: version})
 
 	// Apply the current DB state once so the running config carries this
 	// process's Clash secret.
@@ -107,6 +123,9 @@ func run() error {
 		}
 	}
 
+	// Device online state (GET /api/devices/activity); stops with ctx.
+	go srv.RunActivityPoller(ctx)
+
 	hs := &http.Server{
 		Addr:              *listen,
 		Handler:           srv.Handler(),
@@ -115,7 +134,7 @@ func run() error {
 	}
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", *listen)
+		log.Info("listening", "addr", *listen, "version", version)
 		errc <- hs.ListenAndServe()
 	}()
 

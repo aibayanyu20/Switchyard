@@ -134,6 +134,7 @@ type checkResult struct {
 	Outbound  model.OutboundRef `json:"outbound"`
 	Reason    string            `json:"reason"`
 	Error     string            `json:"error"`
+	CheckedAt time.Time         `json:"checkedAt"`
 }
 
 const (
@@ -322,6 +323,67 @@ func classifyProbe(p probeOutcome, outbound model.OutboundRef) (res checkResult)
 	return res
 }
 
+// errCheck is a check that could not run; status is the HTTP status the
+// single-device endpoint answers with.
+type errCheck struct {
+	status int
+	msg    string
+}
+
+func (e *errCheck) Error() string { return e.msg }
+
+// errCheckCanceled reports a check abandoned because its request context
+// ended; nothing is persisted for it.
+var errCheckCanceled = &errCheck{http.StatusServiceUnavailable, msgCheckCanceled}
+
+const msgCheckCanceled = "检测已取消（请求已断开）"
+
+// precheck returns why device d cannot be checked right now, or nil.
+func (s *Server) precheck(d model.Device) *errCheck {
+	if !d.Enabled {
+		return &errCheck{http.StatusConflict, "设备已停用"}
+	}
+	if !s.rt.Status().Running {
+		return &errCheck{http.StatusServiceUnavailable, "sing-box 未运行"}
+	}
+	return nil
+}
+
+// runCheck probes the exit through d's own credentials and persists the
+// result as d.LastCheck. The caller has already run precheck.
+func (s *Server) runCheck(ctx context.Context, d model.Device, st model.Settings) (checkResult, *errCheck) {
+	target := st.ExitCheckURL
+	u, err := url.Parse(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return checkResult{}, &errCheck{http.StatusBadRequest, "设置中的出口检测地址无效"}
+	}
+	ex := compiler.Explain(d, target)
+	proxy := deviceProxyURL(st, d)
+	p := probeThrough(ctx, proxy, target, checkTimeout)
+	if ctx.Err() != nil {
+		// The caller went away (tab closed, proxy read timeout): the probe
+		// did not complete, so don't overwrite the last real result.
+		return checkResult{}, errCheckCanceled
+	}
+	res := classifyProbe(p, ex.Outbound)
+	res.Target, res.Outbound, res.Reason = u.Hostname(), ex.Outbound, ex.Reason
+	res.CheckedAt = s.now().UTC()
+	s.saveCheck(context.WithoutCancel(ctx), d.ID, res)
+	return res, nil
+}
+
+// saveCheck stores res as the device's LastCheck. Failure is logged only:
+// the check itself still succeeded (e.g. the device was deleted meanwhile).
+func (s *Server) saveCheck(ctx context.Context, id int64, res checkResult) {
+	err := s.st.SetDeviceCheck(ctx, id, &model.DeviceCheck{
+		OK: res.OK, ExitIP: res.ExitIP, Location: res.Location, Colo: res.Colo,
+		LatencyMs: res.LatencyMs, Outbound: res.Outbound, Error: res.Error, CheckedAt: res.CheckedAt,
+	})
+	if err != nil {
+		s.log.Warn("save device check", "device", id, "err", err)
+	}
+}
+
 func (s *Server) handleCheckDevice(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -333,12 +395,8 @@ func (s *Server) handleCheckDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	if !d.Enabled {
-		writeError(w, http.StatusConflict, "设备已停用")
-		return
-	}
-	if !s.rt.Status().Running {
-		writeError(w, http.StatusServiceUnavailable, "sing-box 未运行")
+	if ce := s.precheck(d); ce != nil {
+		writeError(w, ce.status, ce.msg)
 		return
 	}
 	st, err := s.st.GetSettings(ctx)
@@ -346,17 +404,11 @@ func (s *Server) handleCheckDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	target := st.ExitCheckURL
-	u, err := url.Parse(target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		writeError(w, http.StatusBadRequest, "设置中的出口检测地址无效")
+	res, ce := s.runCheck(ctx, d, st)
+	if ce != nil {
+		writeError(w, ce.status, ce.msg)
 		return
 	}
-	ex := compiler.Explain(d, target)
-	proxy := deviceProxyURL(st, d)
-	p := probeThrough(ctx, proxy, target, checkTimeout)
-	res := classifyProbe(p, ex.Outbound)
-	res.Target, res.Outbound, res.Reason = u.Hostname(), ex.Outbound, ex.Reason
 	writeJSON(w, http.StatusOK, res)
 }
 

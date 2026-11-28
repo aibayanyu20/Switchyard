@@ -340,6 +340,45 @@ func TestRealSingBoxCheck(t *testing.T) {
 		t.Fatalf("node check %+v", cr)
 	}
 
+	// v0.3: every completed check is persisted with checkedAt.
+	for id, wantOK := range map[int64]bool{direct: true, block: false, viaNode: false} {
+		d, err := e.st.GetDevice(context.Background(), id)
+		if err != nil || d.LastCheck == nil || d.LastCheck.OK != wantOK || d.LastCheck.CheckedAt.IsZero() ||
+			time.Since(d.LastCheck.CheckedAt) > time.Minute {
+			t.Fatalf("device %d lastCheck %+v %v", id, d.LastCheck, err)
+		}
+		if wantOK && (d.LastCheck.ExitIP != "203.0.113.7" || d.LastCheck.Colo != "LAX" || d.LastCheck.Outbound != model.OutboundDirect) {
+			t.Fatalf("direct lastCheck %+v", d.LastCheck)
+		}
+		if !wantOK && d.LastCheck.Error == "" {
+			t.Fatalf("failed lastCheck without error %+v", d.LastCheck)
+		}
+	}
+	var dl struct {
+		Devices []model.Device `json:"devices"`
+	}
+	e.mustStatus(e.do("GET", "/api/devices", nil), 200).json(t, &dl)
+	for _, d := range dl.Devices {
+		if d.LastCheck == nil {
+			t.Fatalf("GET /api/devices without lastCheck: %+v", d)
+		}
+	}
+
+	// v0.3: batch check (concurrency-limited, persists each result).
+	var bc batchJSON
+	e.mustStatus(e.do("POST", "/api/devices/batch", map[string]any{"ids": []int64{direct, block, viaNode, 999}, "action": "check"}), 200).json(t, &bc)
+	if len(bc.Done) != 3 || len(bc.Results) != 3 || bc.failMap()[999] != "不存在" || bc.Apply != nil {
+		t.Fatalf("batch check %+v", bc)
+	}
+	for _, r := range bc.Results {
+		if (r.ID == direct) != r.Check.OK || r.Check.CheckedAt.IsZero() {
+			t.Fatalf("batch result %+v", r)
+		}
+	}
+	if d, _ := e.st.GetDevice(context.Background(), direct); !d.LastCheck.CheckedAt.Equal(bc.Results[0].Check.CheckedAt) {
+		t.Fatalf("batch check not persisted: %v vs %v", d.LastCheck.CheckedAt, bc.Results[0].Check.CheckedAt)
+	}
+
 	// wrong password through the real inbound
 	d, err := e.st.GetDevice(context.Background(), direct)
 	if err != nil {
@@ -359,7 +398,11 @@ func TestRealSingBoxCheck(t *testing.T) {
 	if err := e.srv.rt.Stop(); err != nil {
 		t.Fatal(err)
 	}
+	before, _ := e.st.GetDevice(context.Background(), direct)
 	e.mustStatus(e.do("POST", "/api/devices/"+itoa(direct)+"/check", nil), 503)
+	if after, _ := e.st.GetDevice(context.Background(), direct); !after.LastCheck.CheckedAt.Equal(before.LastCheck.CheckedAt) {
+		t.Fatal("503 check overwrote lastCheck")
+	}
 }
 
 func TestSubscriptionURLImport(t *testing.T) {

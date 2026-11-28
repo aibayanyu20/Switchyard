@@ -59,6 +59,8 @@ export interface Device {
   defaultOutbound: OutboundRef
   enabled: boolean
   rules: Rule[] | null
+  /** last 检测连接 result; null = never checked */
+  lastCheck: DeviceCheck | null
   createdAt: string
   updatedAt: string
 }
@@ -128,6 +130,8 @@ export interface SingboxStatus {
 }
 
 export interface StatusResponse {
+  /** build version, "dev" for local builds */
+  version: string
   singbox: SingboxStatus
   lastVersion: Omit<ConfigVersion, 'config'> | null
   counts: { devices: number, devicesEnabled: number, nodes: number, nodesEnabled: number }
@@ -189,6 +193,7 @@ export interface DeviceCheckResult {
   outbound: OutboundRef
   reason: string
   error: string
+  checkedAt?: string
 }
 
 export interface SubscriptionInfo {
@@ -199,4 +204,41 @@ export interface SubscriptionInfo {
   /** unix seconds, 0 = none */
   expire: number
   bytes: number
+}
+
+// ---- cards, batch & activity (docs/API.md v0.3) ----
+
+export interface DeviceCheck {
+  ok: boolean
+  exitIp: string
+  location: string
+  colo: string
+  latencyMs: number
+  outbound: OutboundRef
+  error: string
+  checkedAt: string
+}
+
+export interface DeviceActivity {
+  online: boolean
+  connections: number
+  upload: number
+  download: number
+  lastSeen: string
+}
+
+export interface ActivityResponse {
+  available: boolean
+  /** keyed by device username */
+  devices: Record<string, DeviceActivity>
+}
+
+export type NodeBatchAction = 'enable' | 'disable' | 'delete'
+export type DeviceBatchAction = NodeBatchAction | 'check'
+
+export interface BatchResponse {
+  done: number[]
+  failed: Array<{ id: number, error: string }>
+  apply?: ApplyResult
+  results?: Array<{ id: number, check: DeviceCheckResult }>
 }

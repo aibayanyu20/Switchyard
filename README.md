@@ -8,6 +8,70 @@ Switchyard 是一个自托管的**按设备分流的代理路由器**。
 
 所有设备共用一个 sing-box `mixed` 入站（同一端口同时支持 SOCKS5 和 HTTP 代理），按用户名区分设备。
 
+## 安装
+
+### 一键安装（Linux + systemd，amd64 / arm64）
+
+```bash
+curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash
+# 指定参数：
+curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --port 8880
+# 自己设置管理员密码（在终端里输入两次，不回显、不进进程列表）：
+curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --password -
+```
+
+脚本会：从 [Releases](https://git.lingyu.org.cn/yanyu/proxy-router/releases) 下载对应架构的安装包并校验 sha256 → 安装 `switchyard` 和 `sing-box` 到 `/opt/switchyard` → 创建系统用户 `switchyard`（不可登录）和数据目录 `/var/lib/switchyard`（0700）→ 设置管理员密码 → 注册并启动 systemd 服务 `switchyard` → 打印面板地址、管理员密码（只显示这一次）和防火墙提示。
+
+| 选项 | 环境变量 | 默认值 | 说明 |
+|---|---|---|---|
+| `--version vX.Y.Z` | `SWITCHYARD_VERSION` | 最新正式版 | 安装指定版本 |
+| `--port N` | `SWITCHYARD_PORT` | `8880` | 管理面板端口 |
+| `--listen ADDR` | `SWITCHYARD_LISTEN` | `0.0.0.0` | 管理面板监听地址（只在内网用可填内网 IP 或 `127.0.0.1`） |
+| `--dir DIR` | `SWITCHYARD_DIR` | `/opt/switchyard` | 程序目录 |
+| `--data DIR` | `SWITCHYARD_DATA` | `/var/lib/switchyard` | 数据目录 |
+| `--password PW` | `SWITCHYARD_PASSWORD` | 随机 16 位 | 管理员密码（至少 8 位）；已有数据时只有显式指定才会重置。`--password -` 在终端里输入（不回显）。注意直接写在命令行上的密码在 `ps` 里可见 |
+| `--password-file FILE` | `SWITCHYARD_PASSWORD_FILE` | – | 从文件第一行读取管理员密码，适合自动化 |
+| `--base-url URL` | `SWITCHYARD_BASE_URL` | `https://git.lingyu.org.cn/yanyu/proxy-router/releases/download` | 安装包下载前缀（镜像 / 内网测试），实际下载 `<URL>/<版本>/<文件>` |
+| `--github-mirror URL` | `SWITCHYARD_GITHUB_MIRROR` | 空 | 安装包里缺 sing-box 时从 GitHub 兜底下载所用的前缀，如 `https://ghfast.top/` |
+| `--no-service` | `SWITCHYARD_NO_SERVICE=1` | 关 | 不装 systemd 服务（容器、无 systemd 的系统），结束时打印手动启动命令；会记住，升级时沿用 |
+| `--service` | `SWITCHYARD_NO_SERVICE=0` | – | 改回安装 systemd 服务（覆盖上次的 `--no-service`） |
+| `--force-data` | `SWITCHYARD_FORCE_DATA=1` | 关 | 数据目录非空但没有 `switchyard.db` 时仍然使用（会把整个目录改为 `switchyard` 所有、0700） |
+| `--upgrade` | – | – | 升级，见下节 |
+| `--uninstall [--purge]` | – | – | 卸载，见下节 |
+| `-y` | `SWITCHYARD_YES=1` | 关 | 不询问直接执行 |
+
+- **环境变量与 sudo**：sudo 默认会清掉调用者的环境变量，`SWITCHYARD_PORT=9000 curl … | sudo bash` 里的变量到不了脚本。要么写在 sudo 后面：`curl … | sudo SWITCHYARD_PORT=9000 bash`，要么 `curl … | sudo -E bash`。sudo 和 bash 的参数（包括 `sudo VAR=…`）都能在 `ps` 里看到，所以密码请用 `--password -` 或 `--password-file`。
+- **目录保护**：`--dir` / `--data` 不能是系统目录（`/`、`/etc`、`/usr`、`/var`、`/var/lib`、`/opt`、`/srv`、`/home`、`/tmp` 等）或指向它们的软链接；数据目录必须不存在、为空或已经是 Switchyard 数据目录（含 `switchyard.db`），否则安装前就会停下，不改任何属主（确认无误可加 `--force-data`）。
+- 安装包内缺 sing-box 时从 GitHub 兜底下载，下载后按脚本内置的官方 sha256 校验（换 `SING_BOX_VERSION` 时需同时设置 `SING_BOX_SHA256`）。
+- **代理端口**（默认 `1080`）不由安装脚本管理，在面板“设置”中修改；面板端口别和它撞。
+- 防火墙脚本只打印不执行，例如 `ufw allow 8880/tcp && ufw allow 1080`。
+- systemd 服务以 `switchyard` 用户运行，只授予 `CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW`（可绑定 1024 以下端口，并为将来的透明网关预留），并开启 `NoNewPrivileges`、`ProtectSystem=strict`（只有数据目录可写）、`ProtectHome`、`PrivateTmp` 等加固。
+- 查看状态 / 日志：`systemctl status switchyard`、`journalctl -u switchyard -f`。
+- 忘记管理员密码：`sudo runuser -u switchyard -- /opt/switchyard/switchyard admin-password -data /var/lib/switchyard`，输入新密码回车即可（服务运行中也能改）。
+
+### Docker 镜像
+
+每个正式版本都会推送多架构镜像（amd64 / arm64）`git.lingyu.org.cn/yanyu/proxy-router:<版本>`（以及 `<主.次>`、`latest`）。把 `docker-compose.yml` 里的 `image:` 换成它并删掉 `build:` 即可直接使用。容器入口会修正 `/data` 的属主后降权到 uid 10001 运行；要在宿主机网络上绑定 1024 以下端口，设 `SWITCHYARD_RUN_AS_ROOT=1`。
+
+## 升级与卸载
+
+```bash
+# 升级到最新版（保留数据和密码，沿用现有端口、目录）
+curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --upgrade
+# 升级 / 回退到指定版本
+curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --upgrade --version v0.3.0
+
+# 卸载（保留 /var/lib/switchyard 里的数据，重装后自动沿用）
+sudo bash /opt/switchyard/install.sh --uninstall
+# 卸载并删除数据和 switchyard 用户（会要求确认，-y 跳过）
+sudo bash /opt/switchyard/install.sh --uninstall --purge
+```
+
+- 安装脚本会把非敏感的安装参数（目录、端口、监听地址、是否 `--no-service`）记在 `/etc/switchyard/install.conf`，升级、重装和卸载时自动读取；普通卸载保留它（和数据一起），`--purge` 才删除。密码从不写入任何文件或命令行。
+- `--purge` 只删除确实是 Switchyard 数据目录（含 `switchyard.db`）或为空的数据目录；否则列出目录内容并拒绝删除。
+- 重复执行安装命令是安全的：已有数据时不会改密码（除非显式 `--password`），服务单元没变化就不重写。
+- Docker Compose 部署的升级：`git pull && docker compose up -d --build`（或换成新版本镜像标签后 `docker compose pull && docker compose up -d`）。
+
 ## 快速开始
 
 ### Docker Compose（推荐）
@@ -43,6 +107,15 @@ SWITCHYARD_ADMIN_PASSWORD='...' ./bin/switchyard -data ./data
 | `-sing-box` | 在 `PATH` 中查找 | sing-box 可执行文件路径 |
 | `-clash-api` | `127.0.0.1:9090` | sing-box Clash API 地址（仅回环，用于测速） |
 | `-v` | 关 | 调试日志 |
+| `-version` | – | 打印版本号后退出（发布构建由 `-ldflags "-X main.version=…"` 注入，本地构建为 `dev`） |
+
+**重置管理密码**（忘记密码或由 install.sh 设置时使用；服务运行中也可执行）：
+
+```bash
+echo '新的管理密码' | switchyard admin-password -data ./data
+```
+
+从标准输入读取第一行作为新密码（至少 8 个字符、最多 72 字节），写入 bcrypt 哈希后退出。`-data` 必填，且须与服务启动时的 `-data` 一致：目录不存在、或目录里没有 `switchyard.db`（且目录非空）时直接报错退出，不会悄悄新建一个空库；确需新建数据库请加 `-init`。退出码：`0` 成功，`1` 数据库打开 / 写入失败，`2` 参数或密码不合法。已登录的会话不会被踢下线，直到过期或服务重启。
 
 开发模式：一个终端 `go run ./cmd/switchyard -data ./data`，另一个终端 `cd web && pnpm dev`（Vite 会把 `/api` 代理到 `:8880`）。
 
@@ -105,6 +178,43 @@ export NO_PROXY=localhost,127.0.0.1
 - **M2**：订阅（定时更新、过滤、去重）；节点组（手动选择 / 自动测速 / 故障转移，成员支持正则）；总览页显示每设备实时速率、今日流量、活动连接。
 - **M3**：更多接入方式——透明网关（tproxy，按 IP / MAC 识别设备）、WireGuard 接入（面板生成 peer 配置和二维码）；规则模板与继承。
 - **M4**：流量历史（按设备、按节点）、配置导入导出与备份；可选 dae 编译后端。
+
+## 发布
+
+发布由 Gitea Actions 完成（`.gitea/workflows/`）：
+
+- `ci.yml`：推送到 `main` 和每个 PR 时运行 Go `vet` + `test`、前端 `typecheck` + `test` + `build`，以及 `install.sh` 的 ShellCheck。
+- `release.yml`：推送 `v*.*.*` 标签时，构建一次前端 → `make release` 交叉编译 linux/amd64 + linux/arm64 → 上传构建产物 → 创建 Gitea Release 并上传 `switchyard_<版本>_linux_<架构>.tar.gz` 和 `checksums.txt`（Release 已存在时复用并替换同名附件，可重复运行）。标签带 `-`（如 `v0.4.0-rc.1`）发布为预发布版本，`install.sh` 默认的“最新版”不会选到它。手动 *Run workflow* 只构建并上传产物，不发布。
+
+```bash
+git tag v0.3.0 && git push origin v0.3.0
+```
+
+Docker 镜像任务依赖构建任务（`needs: build`）：测试失败或 Release 没发布成功时不会推镜像。
+
+本地打包（需要先 `make web`；会从 GitHub 下载 sing-box，慢的话设 `GITHUB_MIRROR`）：
+
+```bash
+make web
+make release VERSION=v0.3.0                       # 产物在 dist/
+make release GITHUB_MIRROR=https://ghfast.top/    # 通过镜像下载 sing-box
+```
+
+- 下载的 sing-box 压缩包必须和 Makefile 里固定的官方 sha256（`SING_BOX_SHA256_amd64` / `SING_BOX_SHA256_arm64`）一致，镜像或缓存（`SING_BOX_CACHE`）被篡改会直接失败；升级 `SING_BOX_VERSION` 时同时更新这两个值（取自 GitHub Release 附件的 digest）。
+- 打包可复现：GNU tar 固定文件顺序、属主（0/0）和时间（`SOURCE_DATE_EPOCH`，默认取最后一次提交时间），gzip 用 `-n`，同一提交重复运行得到相同的 sha256。macOS 上需要 `brew install gnu-tar`（自动使用 `gtar`），否则只打印警告、产物不可复现。
+- 重复运行发布时，内容没变的附件直接跳过，`checksums.txt` 最后上传，安装脚本不会读到和安装包对不上的校验文件。
+
+每个安装包解压为 `switchyard_<版本>_linux_<架构>/`，内含 `switchyard`、`sing-box`（`SING_BOX_VERSION`，默认 1.14.6）、`README.md`、`install.sh`。版本号通过 `-ldflags "-X main.version=…"` 注入，`switchyard -version` 可查看。
+
+仓库 **设置 → Actions → 密钥** 中按需配置：
+
+| 密钥 | 必需 | 说明 |
+|---|---|---|
+| `RELEASE_TOKEN` | 否 | 创建 Release 用的访问令牌（`write:repository`）；不配则用 Actions 自带的 `gitea.token` |
+| `REGISTRY_USERNAME` | Docker 镜像需要 | 对 `yanyu` 有写权限的 Gitea 用户名 |
+| `REGISTRY_TOKEN` | Docker 镜像需要 | 该用户的访问令牌，勾选 `write:package`（自带令牌推不了软件包）。不配置时跳过镜像构建 |
+
+可选的 **变量**：`GITHUB_MIRROR`（sing-box 下载前缀）、`SING_BOX_IMAGE`（`ghcr.io/sagernet/sing-box:v1.14.6` 的镜像地址，ghcr 慢时用）。镜像标签：`<版本>`、`<主.次>`、`latest`（预发布只打 `<版本>`）。
 
 ## API
 

@@ -36,6 +36,7 @@ const sbText = computed(() => {
     return { cls: 'lat-fair', text: '未找到 sing-box' }
   return sb.value.running ? { cls: 'lat-good', text: '运行中' } : { cls: 'lat-bad', text: '未运行' }
 })
+const appVersion = computed(() => statusStore.status?.version ?? '')
 const sbVersion = computed(() => sb.value?.version.replace(/^sing-box version\s*/, '') ?? '')
 
 function go(info: { key: string | number }) {
@@ -73,6 +74,9 @@ function go(info: { key: string | number }) {
       </div>
       <div v-if="statusStore.status?.lastVersion" class="color-ant-text-tertiary">
         配置版本 #{{ statusStore.status.lastVersion.id }}
+      </div>
+      <div v-if="appVersion" class="color-ant-text-tertiary mono text-[11.5px]!" :title="`Switchyard ${appVersion}`">
+        Switchyard {{ appVersion }}
       </div>
     </div>
   </div>

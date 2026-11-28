@@ -45,6 +45,7 @@ declare module 'vue' {
     ARadioButton: typeof import('antdv-next')['RadioButton']
     ARadioGroup: typeof import('antdv-next')['RadioGroup']
     AResult: typeof import('antdv-next')['Result']
+    ASegmented: typeof import('antdv-next')['Segmented']
     ASelect: typeof import('antdv-next')['Select']
     ASkeleton: typeof import('antdv-next')['Skeleton']
     ASpace: typeof import('antdv-next')['Space']

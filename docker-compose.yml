@@ -1,6 +1,13 @@
 services:
   switchyard:
-    build: .
+    build:
+      context: .
+      args:
+        VERSION: ${SWITCHYARD_VERSION:-dev}
+        # ghcr.io slow? point this at a mirror of ghcr.io/sagernet/sing-box:v1.14.6
+        SING_BOX_IMAGE: ${SING_BOX_IMAGE:-ghcr.io/sagernet/sing-box:v1.14.6}
+    # Prebuilt multi-arch image (amd64/arm64) published by .gitea/workflows/release.yml:
+    #   image: git.lingyu.org.cn/yanyu/proxy-router:latest
     image: switchyard:latest
     container_name: switchyard
     restart: unless-stopped
@@ -13,4 +20,9 @@ services:
       # Used only on first start, when no admin password is stored yet.
       SWITCHYARD_ADMIN_PASSWORD: ${SWITCHYARD_ADMIN_PASSWORD:-}
       TZ: Asia/Shanghai
+      # The entrypoint drops to uid 10001; set to 1 to stay root (only needed
+      # to bind ports < 1024 on the host network).
+      # SWITCHYARD_RUN_AS_ROOT: "1"
+    # Future tproxy / TUN modes:
+    # cap_add: [NET_ADMIN, NET_RAW]
     command: ["-data", "/data", "-sing-box", "/usr/local/bin/sing-box", "-listen", "0.0.0.0:8880"]

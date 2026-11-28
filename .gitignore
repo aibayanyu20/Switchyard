@@ -6,3 +6,5 @@
 /internal/webui/dist/*
 *.db
 .DS_Store
+/dist/
+/cmd/switchyard/switchyard

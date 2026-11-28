@@ -1,0 +1,799 @@
+#!/usr/bin/env bash
+# Switchyard one-click installer.
+#
+#   curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash
+#   curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --port 8880
+#
+# Run with --help for all options. Every option also has an environment
+# variable (SWITCHYARD_*), see usage() below. Note that sudo drops the caller's
+# environment: use "curl … | sudo -E bash" or "curl … | sudo SWITCHYARD_PORT=9000 bash".
+set -euo pipefail
+
+REPO_HOST="https://git.lingyu.org.cn"
+REPO_PATH="yanyu/proxy-router"
+SERVICE_NAME="switchyard"
+SERVICE_USER="switchyard"
+UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+# Non-secret settings of the last install, used by --upgrade / re-runs
+# (also when installed with --no-service, where there is no unit to read).
+CONF_FILE="/etc/switchyard/install.conf"
+RELEASES_API="${SWITCHYARD_RELEASES_API:-https://git.lingyu.org.cn/api/v1/repos/yanyu/proxy-router/releases}"
+SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.6}"
+DEFAULT_PROXY_PORT=1080
+# sha256 of the official sing-box ${SING_BOX_VERSION} release assets (GitHub
+# release digests), checked when sing-box is fetched from GitHub / a mirror.
+# Overriding SING_BOX_VERSION requires SING_BOX_SHA256 for this machine's arch.
+SING_BOX_SHA256_amd64="273e16c1c7881bee94d71e2e38f5bbb5e14971995fd8dd4e145394bf6d23311b"
+SING_BOX_SHA256_arm64="7c38264607307de3d2d715f231833b329d84720da4cfd820400ff7ec7ca0d5ea"
+SING_BOX_SHA256="${SING_BOX_SHA256:-}"
+
+# ---- options (flag > env > default) ----------------------------------------
+VERSION="${SWITCHYARD_VERSION:-}"
+PORT="${SWITCHYARD_PORT:-}"
+INSTALL_DIR="${SWITCHYARD_DIR:-}"
+DATA_DIR="${SWITCHYARD_DATA:-}"
+PASSWORD="${SWITCHYARD_PASSWORD:-}"
+PASSWORD_FILE="${SWITCHYARD_PASSWORD_FILE:-}"
+LISTEN="${SWITCHYARD_LISTEN:-}"
+BASE_URL="${SWITCHYARD_BASE_URL:-${REPO_HOST}/${REPO_PATH}/releases/download}"
+GITHUB_MIRROR="${SWITCHYARD_GITHUB_MIRROR:-}"
+NO_SERVICE="${SWITCHYARD_NO_SERVICE:-}" # empty = reuse install.conf, else 0
+FORCE_DATA="${SWITCHYARD_FORCE_DATA:-0}"
+ACTION="install" # install | upgrade | uninstall
+PURGE=0
+ASSUME_YES="${SWITCHYARD_YES:-0}"
+
+# ---- logging -----------------------------------------------------------------
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+	C_RESET=$'\033[0m'
+	C_BOLD=$'\033[1m'
+	C_RED=$'\033[31m'
+	C_GREEN=$'\033[32m'
+	C_YELLOW=$'\033[33m'
+	C_BLUE=$'\033[34m'
+else
+	C_RESET="" C_BOLD="" C_RED="" C_GREEN="" C_YELLOW="" C_BLUE=""
+fi
+
+info() { printf '%s==>%s %s\n' "$C_BLUE" "$C_RESET" "$*"; }
+ok() { printf '%s ok%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
+warn() { printf '%s警告%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+die() {
+	printf '%s错误%s %s\n' "$C_RED" "$C_RESET" "$*" >&2
+	exit 1
+}
+
+usage() {
+	cat <<EOF
+Switchyard 一键安装脚本
+
+用法:
+  curl -fsSL ${REPO_HOST}/${REPO_PATH}/raw/branch/main/install.sh | sudo bash
+  curl -fsSL ${REPO_HOST}/${REPO_PATH}/raw/branch/main/install.sh | sudo bash -s -- [选项]
+
+选项（括号内为等价环境变量）:
+  --version vX.Y.Z     安装指定版本，默认最新正式版        (SWITCHYARD_VERSION)
+  --port N             管理面板端口，默认 8880              (SWITCHYARD_PORT)
+  --listen ADDR        管理面板监听地址，默认 0.0.0.0       (SWITCHYARD_LISTEN)
+  --dir DIR            程序目录，默认 /opt/switchyard       (SWITCHYARD_DIR)
+  --data DIR           数据目录，默认 /var/lib/switchyard   (SWITCHYARD_DATA)
+  --password PW        管理员密码，默认随机 16 位           (SWITCHYARD_PASSWORD)
+                       已有数据时仅在显式指定时才会重置；命令行参数在 ps 中可见，
+                       用 --password - 在终端里输入（不回显），或用 --password-file
+  --password-file FILE 从文件第一行读取管理员密码           (SWITCHYARD_PASSWORD_FILE)
+  --base-url URL       发布包下载地址前缀（镜像 / 测试用）  (SWITCHYARD_BASE_URL)
+                       实际下载 <URL>/<版本>/<文件名>
+  --github-mirror URL  从 GitHub 兜底下载 sing-box 时的前缀 (SWITCHYARD_GITHUB_MIRROR)
+                       例如 https://ghfast.top/
+  --no-service         不安装 systemd 服务（容器 / 无 systemd 环境）(SWITCHYARD_NO_SERVICE=1)
+                       会记住；之后要改回装服务用 --service
+  --service            安装 systemd 服务（覆盖上次的 --no-service）(SWITCHYARD_NO_SERVICE=0)
+  --force-data         数据目录非空且没有 switchyard.db 时仍然使用它 (SWITCHYARD_FORCE_DATA=1)
+  --upgrade            升级：保留数据和密码，沿用现有端口 / 目录
+  --uninstall          卸载程序和服务，默认保留数据
+  --purge              与 --uninstall 一起使用：同时删除数据目录和 switchyard 用户
+  -y, --yes            不询问，直接执行                    (SWITCHYARD_YES=1)
+  -h, --help           显示本帮助
+
+注意: sudo 默认不传递环境变量，用环境变量时请写成
+  curl … | sudo -E bash      或      curl … | sudo SWITCHYARD_PORT=9000 bash
+
+代理端口（默认 ${DEFAULT_PROXY_PORT}）在管理面板「设置」中修改，安装脚本不改它。
+EOF
+}
+
+need_arg() {
+	[ "$#" -ge 2 ] && [ -n "$2" ] || die "选项 $1 需要一个参数"
+}
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--version) need_arg "$@"; VERSION="$2"; shift 2 ;;
+	--version=*) VERSION="${1#*=}"; shift ;;
+	--port) need_arg "$@"; PORT="$2"; shift 2 ;;
+	--port=*) PORT="${1#*=}"; shift ;;
+	--listen) need_arg "$@"; LISTEN="$2"; shift 2 ;;
+	--listen=*) LISTEN="${1#*=}"; shift ;;
+	--dir) need_arg "$@"; INSTALL_DIR="$2"; shift 2 ;;
+	--dir=*) INSTALL_DIR="${1#*=}"; shift ;;
+	--data) need_arg "$@"; DATA_DIR="$2"; shift 2 ;;
+	--data=*) DATA_DIR="${1#*=}"; shift ;;
+	--password) need_arg "$@"; PASSWORD="$2"; shift 2 ;;
+	--password=*) PASSWORD="${1#*=}"; shift ;;
+	--password-file) need_arg "$@"; PASSWORD_FILE="$2"; shift 2 ;;
+	--password-file=*) PASSWORD_FILE="${1#*=}"; shift ;;
+	--base-url) need_arg "$@"; BASE_URL="$2"; shift 2 ;;
+	--base-url=*) BASE_URL="${1#*=}"; shift ;;
+	--github-mirror) need_arg "$@"; GITHUB_MIRROR="$2"; shift 2 ;;
+	--github-mirror=*) GITHUB_MIRROR="${1#*=}"; shift ;;
+	--no-service) NO_SERVICE=1; shift ;;
+	--service) NO_SERVICE=0; shift ;;
+	--force-data) FORCE_DATA=1; shift ;;
+	--upgrade) ACTION="upgrade"; shift ;;
+	--uninstall) ACTION="uninstall"; shift ;;
+	--purge) PURGE=1; shift ;;
+	-y | --yes) ASSUME_YES=1; shift ;;
+	-h | --help) usage; exit 0 ;;
+	--proxy-port | --proxy-port=*)
+		die "安装脚本不设置代理端口：请在管理面板「设置」中修改（默认 ${DEFAULT_PROXY_PORT}）" ;;
+	*) usage >&2; die "未知选项: $1" ;;
+	esac
+done
+
+if [ "$PURGE" = 1 ] && [ "$ACTION" != "uninstall" ]; then
+	die "--purge 只能和 --uninstall 一起使用"
+fi
+case "$NO_SERVICE" in '') ;; 1 | true | yes) NO_SERVICE=1 ;; *) NO_SERVICE=0 ;; esac
+case "$ASSUME_YES" in 1 | true | yes) ASSUME_YES=1 ;; *) ASSUME_YES=0 ;; esac
+case "$FORCE_DATA" in 1 | true | yes) FORCE_DATA=1 ;; *) FORCE_DATA=0 ;; esac
+if [ -n "$PASSWORD" ] && [ -n "$PASSWORD_FILE" ]; then
+	die "--password 和 --password-file 只能用一个"
+fi
+
+# Remember which values came from the user so --upgrade / re-runs can fall
+# back to the values of the existing installation.
+USER_PORT="$PORT" USER_LISTEN="$LISTEN" USER_DIR="$INSTALL_DIR" USER_DATA="$DATA_DIR"
+
+# ---- helpers -----------------------------------------------------------------
+TMP_DIR=""
+cleanup() {
+	if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+		rm -rf "$TMP_DIR"
+	fi
+}
+trap cleanup EXIT
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# confirm "question" -> 0 for yes. Reads from /dev/tty because stdin is the
+# script itself when run as "curl … | bash".
+confirm() {
+	[ "$ASSUME_YES" = 1 ] && return 0
+	local answer=""
+	if [ -r /dev/tty ] && { exec 3</dev/tty; } 2>/dev/null; then
+		printf '%s [y/N] ' "$1" >/dev/tty
+		read -r answer <&3 || answer=""
+		exec 3<&-
+	else
+		die "需要确认但没有可用的终端：请加 -y"
+	fi
+	case "$answer" in y | Y | yes | YES) return 0 ;; *) return 1 ;; esac
+}
+
+# download URL DEST
+download() {
+	if have curl; then
+		curl -fL --retry 3 --connect-timeout 20 -sS -o "$2" "$1"
+	else
+		wget -q --tries=3 --timeout=20 -O "$2" "$1"
+	fi
+}
+
+# fetch URL -> stdout
+fetch() {
+	if have curl; then
+		curl -fsSL --retry 2 --connect-timeout 15 "$1"
+	else
+		wget -qO- --tries=2 --timeout=15 "$1"
+	fi
+}
+
+detect_arch() {
+	case "$(uname -m)" in
+	x86_64 | amd64) echo amd64 ;;
+	aarch64 | arm64) echo arm64 ;;
+	*) die "不支持的架构: $(uname -m)（仅支持 amd64 / arm64）" ;;
+	esac
+}
+
+has_systemd() {
+	have systemctl && [ -d /run/systemd/system ]
+}
+
+# conf_get KEY — value from $CONF_FILE (KEY=value lines, never sourced).
+conf_get() {
+	[ -f "$CONF_FILE" ] || return 0
+	sed -n "s/^$1=//p" "$CONF_FILE" | tail -n 1
+}
+
+write_conf() {
+	install -d -m 0755 "$(dirname "$CONF_FILE")"
+	cat >"${CONF_FILE}.tmp" <<EOF
+# Written by Switchyard install.sh (no secrets here).
+INSTALL_DIR=${INSTALL_DIR}
+DATA_DIR=${DATA_DIR}
+LISTEN=${LISTEN}
+PORT=${PORT}
+NO_SERVICE=${NO_SERVICE}
+VERSION=${VERSION}
+EOF
+	mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+}
+
+# Read "-flag value" from the ExecStart line of an existing unit.
+unit_arg() {
+	[ -f "$UNIT_FILE" ] || return 0
+	sed -n "s/^ExecStart=.* $1 \([^ ]*\).*/\1/p" "$UNIT_FILE" | head -n 1
+}
+
+unit_bin_dir() {
+	[ -f "$UNIT_FILE" ] || return 0
+	local bin
+	bin="$(sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' "$UNIT_FILE" | head -n 1)"
+	[ -n "$bin" ] && dirname "$bin"
+	return 0
+}
+
+# split_listen "host:port" -> sets L_HOST L_PORT ("[::]:8880" style for IPv6)
+split_listen() {
+	local v="$1"
+	L_PORT="${v##*:}"
+	L_HOST="${v%:*}"
+	L_HOST="${L_HOST#[}"
+	L_HOST="${L_HOST%]}"
+}
+
+# System locations that must never be taken over (chown -R / rm -rf) as the
+# program or data directory.
+is_system_path() {
+	case "${1%/}" in
+	"" | /bin | /boot | /dev | /etc | /home | /lib | /lib32 | /lib64 | /libx32 | /media | /mnt | \
+		/opt | /proc | /root | /run | /sbin | /snap | /srv | /sys | /tmp | /usr | /var | \
+		/usr/bin | /usr/sbin | /usr/lib | /usr/lib64 | /usr/libexec | /usr/local | /usr/local/bin | \
+		/usr/local/lib | /usr/local/sbin | /usr/share | /usr/include | /usr/src | \
+		/var/lib | /var/log | /var/cache | /var/tmp | /var/run | /var/spool | /var/mail | /var/opt | \
+		/var/backups | /var/local | /var/lib/docker | /etc/systemd | /etc/systemd/system)
+		return 0 ;;
+	esac
+	return 1
+}
+
+check_path() {
+	case "$2" in
+	/*) ;;
+	*) die "$1 必须是绝对路径: $2" ;;
+	esac
+	case "$2" in
+	*[[:space:]]* | *\"* | *\'* | *\\*) die "$1 不能包含空白或引号: $2" ;;
+	esac
+	case "$2/" in
+	*/./* | */../* | *//*) die "$1 不能包含 . / .. 或连续的 /: $2" ;;
+	esac
+	is_system_path "$2" && die "$1 不能是系统目录: $2（请用专用子目录，如 /opt/switchyard、/var/lib/switchyard）"
+	# Also check where a symlink really points.
+	if [ -e "$2" ] && have readlink; then
+		local real
+		real="$(readlink -f "$2" 2>/dev/null || true)"
+		if [ -n "$real" ] && is_system_path "$real"; then
+			die "$1 指向系统目录: $2 -> $real"
+		fi
+	fi
+	return 0
+}
+
+dir_empty() { [ -z "$(find "$1" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)" ]; }
+list_dir() { find "$1" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 20 | sed 's/^/    /' >&2; }
+
+# check_data_dir — before anything is chowned: the data directory must be
+# missing, empty, or an existing Switchyard data directory (has switchyard.db).
+check_data_dir() {
+	[ -e "$DATA_DIR" ] || return 0
+	[ -d "$DATA_DIR" ] || die "数据目录不是目录: ${DATA_DIR}"
+	[ -f "${DATA_DIR}/switchyard.db" ] && return 0
+	if dir_empty "$DATA_DIR"; then
+		return 0
+	fi
+	if [ "$FORCE_DATA" = 1 ]; then
+		warn "数据目录 ${DATA_DIR} 非空且没有 switchyard.db，按 --force-data 继续（属主会改为 ${SERVICE_USER}）"
+		return 0
+	fi
+	warn "数据目录 ${DATA_DIR} 非空，且不是 Switchyard 数据目录（没有 switchyard.db）。现有内容:"
+	list_dir "$DATA_DIR"
+	die "安装会把该目录整体改为 ${SERVICE_USER} 所有（0700）。请换一个专用目录；确认要用它请加 --force-data"
+}
+
+# read_password — resolve --password-file / --password - into PASSWORD.
+read_password() {
+	if [ -n "$PASSWORD_FILE" ]; then
+		[ -r "$PASSWORD_FILE" ] || die "无法读取密码文件: ${PASSWORD_FILE}"
+		IFS= read -r PASSWORD <"$PASSWORD_FILE" || [ -n "$PASSWORD" ] || die "密码文件为空: ${PASSWORD_FILE}"
+		PASSWORD="${PASSWORD%$'\r'}"
+		[ -n "$PASSWORD" ] || die "密码文件为空: ${PASSWORD_FILE}"
+	elif [ "$PASSWORD" = "-" ]; then
+		if ! [ -r /dev/tty ] || ! { exec 3</dev/tty; } 2>/dev/null; then
+			die "--password - 需要终端输入；可改用 --password-file"
+		fi
+		local again=""
+		printf '设置管理员密码（至少 8 位，不回显）: ' >/dev/tty
+		IFS= read -rs PASSWORD <&3 || PASSWORD=""
+		printf '\n再输入一次: ' >/dev/tty
+		IFS= read -rs again <&3 || again=""
+		printf '\n' >/dev/tty
+		exec 3<&-
+		[ "$PASSWORD" = "$again" ] || die "两次输入的密码不一致"
+		[ -n "$PASSWORD" ] || die "密码不能为空"
+	fi
+	if [ -n "$PASSWORD" ] && [ "${#PASSWORD}" -lt 8 ]; then
+		die "管理员密码至少 8 位"
+	fi
+	return 0
+}
+
+run_as_service_user() {
+	if have runuser; then
+		runuser -u "$SERVICE_USER" -- "$@"
+	elif have setpriv; then
+		setpriv --reuid="$SERVICE_USER" --regid="$SERVICE_USER" --init-groups -- "$@"
+	elif have sudo; then
+		sudo -u "$SERVICE_USER" -- "$@"
+	else
+		die "找不到 runuser / setpriv / sudo，无法以 ${SERVICE_USER} 用户运行"
+	fi
+}
+
+local_ips() {
+	local ips=""
+	if have ip; then
+		ips="$(ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1)"
+	fi
+	if [ -z "$ips" ] && have hostname; then
+		ips="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -v ':' || true)"
+	fi
+	printf '%s\n' "$ips" | grep -v '^127\.' | grep -v '^$' || true
+}
+
+# ---- preflight ---------------------------------------------------------------
+preflight() {
+	[ "$(uname -s)" = "Linux" ] || die "仅支持 Linux（当前: $(uname -s)）"
+	[ "$(id -u)" -eq 0 ] || die "请用 root 运行（curl … | sudo bash）"
+	if [ "$ACTION" = "uninstall" ]; then
+		return 0
+	fi
+	# Not given: reuse the choice of the last install.
+	if [ -z "$NO_SERVICE" ]; then
+		case "$(conf_get NO_SERVICE)" in 1) NO_SERVICE=1 ;; *) NO_SERVICE=0 ;; esac
+	fi
+	if [ "$NO_SERVICE" = 0 ] && ! has_systemd; then
+		die "未检测到 systemd；在容器或无 systemd 的系统上请加 --no-service"
+	fi
+	have curl || have wget || die "需要 curl 或 wget"
+	have tar || die "需要 tar"
+	have sha256sum || die "需要 sha256sum（coreutils）"
+	have useradd || have adduser || die "需要 useradd 或 adduser"
+}
+
+resolve_settings() {
+	local old_listen old_data old_dir
+	old_listen="$(unit_arg -listen)"
+	old_data="$(unit_arg -data)"
+	old_dir="$(unit_bin_dir)"
+	old_listen="${old_listen:-$(conf_get LISTEN):$(conf_get PORT)}"
+	[ "$old_listen" != ":" ] || old_listen=""
+	old_data="${old_data:-$(conf_get DATA_DIR)}"
+	old_dir="${old_dir:-$(conf_get INSTALL_DIR)}"
+
+	INSTALL_DIR="${USER_DIR:-${old_dir:-/opt/switchyard}}"
+	DATA_DIR="${USER_DATA:-${old_data:-/var/lib/switchyard}}"
+	INSTALL_DIR="${INSTALL_DIR%/}"
+	DATA_DIR="${DATA_DIR%/}"
+	check_path "--dir" "$INSTALL_DIR"
+	check_path "--data" "$DATA_DIR"
+	[ "$INSTALL_DIR" != "$DATA_DIR" ] || die "--dir 和 --data 不能是同一个目录"
+	check_data_dir
+
+	L_HOST="" L_PORT=""
+	if [ -n "$old_listen" ]; then
+		split_listen "$old_listen"
+	fi
+	LISTEN="${USER_LISTEN:-${L_HOST:-0.0.0.0}}"
+	PORT="${USER_PORT:-${L_PORT:-8880}}"
+	LISTEN="${LISTEN#[}"
+	LISTEN="${LISTEN%]}"
+	case "$PORT" in
+	'' | *[!0-9]*) die "端口必须是数字: $PORT" ;;
+	esac
+	[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "端口超出范围: $PORT"
+	case "$LISTEN" in
+	*[[:space:]]* | */*) die "监听地址无效: $LISTEN" ;;
+	esac
+	if [ "$PORT" = "$DEFAULT_PROXY_PORT" ]; then
+		warn "面板端口与默认代理端口 ${DEFAULT_PROXY_PORT} 相同，请在「设置」中改掉代理端口"
+	fi
+	case "$LISTEN" in
+	*:*) LISTEN_ADDR="[${LISTEN}]:${PORT}" ;;
+	*) LISTEN_ADDR="${LISTEN}:${PORT}" ;;
+	esac
+	case "$LISTEN" in
+	0.0.0.0 | :: | "") HEALTH_HOST="127.0.0.1" ;;
+	*:*) HEALTH_HOST="[${LISTEN}]" ;;
+	*) HEALTH_HOST="$LISTEN" ;;
+	esac
+}
+
+resolve_version() {
+	if [ -z "$VERSION" ] || [ "$VERSION" = "latest" ]; then
+		info "查询最新版本…"
+		local api="${RELEASES_API%/}/latest" body
+		body="$(fetch "$api")" || die "无法访问 ${api}；可用 --version 指定版本"
+		VERSION="$(printf '%s' "$body" | tr ',' '\n' | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+		[ -n "$VERSION" ] || die "无法从 ${api} 解析版本号；可用 --version 指定版本"
+	fi
+	case "$VERSION" in
+	v*) ;;
+	[0-9]*) VERSION="v${VERSION}" ;;
+	esac
+	case "$VERSION" in
+	*[!A-Za-z0-9._-]*) die "版本号无效: $VERSION" ;;
+	esac
+}
+
+# ---- install steps -----------------------------------------------------------
+ensure_user() {
+	if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+		return 0
+	fi
+	local nologin=/usr/sbin/nologin
+	[ -x "$nologin" ] || nologin=/sbin/nologin
+	[ -x "$nologin" ] || nologin=/bin/false
+	if have useradd; then
+		useradd --system --user-group --no-create-home --home-dir "$DATA_DIR" --shell "$nologin" "$SERVICE_USER"
+	else
+		addgroup -S "$SERVICE_USER" 2>/dev/null || true
+		adduser -S -D -H -h "$DATA_DIR" -s "$nologin" -G "$SERVICE_USER" "$SERVICE_USER"
+	fi
+	ok "已创建系统用户 ${SERVICE_USER}"
+}
+
+fetch_release() {
+	local arch="$1" name url_base
+	name="switchyard_${VERSION}_linux_${arch}"
+	url_base="${BASE_URL%/}/${VERSION}"
+	TMP_DIR="$(mktemp -d)"
+
+	info "下载 ${name}.tar.gz"
+	download "${url_base}/${name}.tar.gz" "${TMP_DIR}/${name}.tar.gz" ||
+		die "下载失败: ${url_base}/${name}.tar.gz"
+	download "${url_base}/checksums.txt" "${TMP_DIR}/checksums.txt" ||
+		die "下载失败: ${url_base}/checksums.txt"
+
+	local line
+	line="$(grep " \*\{0,1\}${name}\.tar\.gz\$" "${TMP_DIR}/checksums.txt" || true)"
+	[ -n "$line" ] || die "checksums.txt 中没有 ${name}.tar.gz"
+	(cd "$TMP_DIR" && printf '%s\n' "$line" | sha256sum -c --status) ||
+		die "sha256 校验失败: ${name}.tar.gz"
+	ok "sha256 校验通过"
+
+	mkdir -p "${TMP_DIR}/pkg"
+	tar -xzf "${TMP_DIR}/${name}.tar.gz" -C "${TMP_DIR}/pkg"
+	PKG_DIR="${TMP_DIR}/pkg/${name}"
+	[ -d "$PKG_DIR" ] || PKG_DIR="${TMP_DIR}/pkg"
+	[ -f "${PKG_DIR}/switchyard" ] || die "安装包里没有 switchyard"
+}
+
+fetch_sing_box() {
+	local arch="$1" name url
+	name="sing-box-${SING_BOX_VERSION}-linux-${arch}"
+	url="${GITHUB_MIRROR}https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/${name}.tar.gz"
+	info "安装包内没有 sing-box，从 GitHub 下载 ${name}"
+	download "$url" "${TMP_DIR}/${name}.tar.gz" || die "下载 sing-box 失败: ${url}（可用 --github-mirror 指定镜像）"
+	local want="$SING_BOX_SHA256" got
+	if [ -z "$want" ] && [ "$SING_BOX_VERSION" = "1.14.6" ]; then
+		case "$arch" in
+		amd64) want="$SING_BOX_SHA256_amd64" ;;
+		arm64) want="$SING_BOX_SHA256_arm64" ;;
+		esac
+	fi
+	[ -n "$want" ] || die "没有 sing-box ${SING_BOX_VERSION} linux-${arch} 的 sha256：请设置 SING_BOX_SHA256"
+	got="$(sha256sum "${TMP_DIR}/${name}.tar.gz" | cut -d' ' -f1)"
+	[ "$got" = "$want" ] || die "sing-box sha256 校验失败: 实际 ${got}，期望 ${want}（镜像可能被篡改）"
+	ok "sing-box sha256 校验通过"
+	tar -xzf "${TMP_DIR}/${name}.tar.gz" -C "$TMP_DIR"
+	cp "${TMP_DIR}/${name}/sing-box" "${PKG_DIR}/sing-box"
+}
+
+# install_bin SRC DEST — atomic replace, works while the old binary runs.
+install_bin() {
+	install -m 0755 "$1" "$2.new"
+	mv -f "$2.new" "$2"
+}
+
+write_unit() {
+	local tmp="${UNIT_FILE}.tmp"
+	cat >"$tmp" <<EOF
+# Managed by Switchyard install.sh — re-run the installer to change it.
+[Unit]
+Description=Switchyard per-device proxy router
+Documentation=${REPO_HOST}/${REPO_PATH}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${SERVICE_USER}
+Group=${SERVICE_USER}
+ExecStart=${INSTALL_DIR}/switchyard -listen ${LISTEN_ADDR} -data ${DATA_DIR} -sing-box ${INSTALL_DIR}/sing-box
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+# Bind privileged ports and (for future tproxy/TUN modes) manage networking;
+# inherited by the sing-box child process.
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=${DATA_DIR}
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+	if [ -f "$UNIT_FILE" ] && cmp -s "$tmp" "$UNIT_FILE"; then
+		rm -f "$tmp"
+	else
+		mv -f "$tmp" "$UNIT_FILE"
+		ok "已写入 ${UNIT_FILE}"
+	fi
+	systemctl daemon-reload
+}
+
+wait_ready() {
+	local url="http://${HEALTH_HOST}:${PORT}/api/auth/state" i
+	for i in $(seq 1 20); do
+		if fetch "$url" >/dev/null 2>&1; then
+			ok "服务已就绪（${i}s）"
+			return 0
+		fi
+		sleep 1
+	done
+	warn "20 秒内 ${url} 无响应；查看日志: journalctl -u ${SERVICE_NAME} -e"
+	return 1
+}
+
+set_password() {
+	if [ -z "$PASSWORD" ]; then
+		local rnd
+		rnd="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"
+		PASSWORD="${rnd:0:16}"
+	fi
+	[ "${#PASSWORD}" -ge 8 ] || die "管理员密码至少 8 位"
+	# printf is a shell builtin: the password never appears in ps or any file.
+	local out init=()
+	# --force-data: the directory is not empty, let admin-password create the db.
+	if [ "$FORCE_DATA" = 1 ] && [ ! -f "${DATA_DIR}/switchyard.db" ]; then
+		init=(-init)
+	fi
+	if ! out="$(printf '%s\n' "$PASSWORD" | run_as_service_user "${INSTALL_DIR}/switchyard" admin-password -data "$DATA_DIR" "${init[@]}" 2>&1)"; then
+		printf '%s\n' "$out" >&2
+		die "设置管理员密码失败（switchyard admin-password）"
+	fi
+	ok "已设置管理员密码"
+}
+
+print_summary() {
+	local proxy_note="代理端口: ${DEFAULT_PROXY_PORT}（默认值，在面板「设置」中修改）" urls=() ip line width=64
+	case "$LISTEN" in
+	0.0.0.0 | ::)
+		while IFS= read -r ip; do
+			[ -n "$ip" ] && urls+=("http://${ip}:${PORT}")
+		done < <(local_ips)
+		[ "${#urls[@]}" -gt 0 ] || urls+=("http://<服务器IP>:${PORT}")
+		;;
+	*:*) urls+=("http://[${LISTEN}]:${PORT}") ;;
+	*) urls+=("http://${LISTEN}:${PORT}") ;;
+	esac
+
+	local bar
+	bar="$(printf '%*s' "$width" '' | tr ' ' '=')"
+	printf '\n%s%s%s\n' "$C_GREEN" "$bar" "$C_RESET"
+	if [ "$ACTION" = "upgrade" ]; then
+		printf '  %sSwitchyard %s 升级完成%s\n' "$C_BOLD" "$VERSION" "$C_RESET"
+	else
+		printf '  %sSwitchyard %s 安装完成%s\n' "$C_BOLD" "$VERSION" "$C_RESET"
+	fi
+	printf '%s%s%s\n' "$C_GREEN" "$bar" "$C_RESET"
+	printf '  管理面板:\n'
+	for line in "${urls[@]}"; do
+		printf '    %s%s%s\n' "$C_BOLD" "$line" "$C_RESET"
+	done
+	if [ "$PASSWORD_SHOWN" = 1 ]; then
+		printf '  管理员密码: %s%s%s   （只显示这一次，请妥善保存）\n' "$C_YELLOW" "$PASSWORD" "$C_RESET"
+	else
+		printf '  管理员密码: 保持不变\n'
+	fi
+	printf '  %s\n' "$proxy_note"
+	printf '  程序目录: %s    数据目录: %s\n' "$INSTALL_DIR" "$DATA_DIR"
+	printf -- '%s\n' "$(printf '%*s' "$width" '' | tr ' ' '-')"
+	printf '  防火墙（如已启用，按需执行）:\n'
+	printf '    ufw allow %s/tcp && ufw allow %s\n' "$PORT" "$DEFAULT_PROXY_PORT"
+	printf '    firewall-cmd --permanent --add-port=%s/tcp --add-port=%s/tcp --add-port=%s/udp && firewall-cmd --reload\n' \
+		"$PORT" "$DEFAULT_PROXY_PORT" "$DEFAULT_PROXY_PORT"
+	printf -- '%s\n' "$(printf '%*s' "$width" '' | tr ' ' '-')"
+	if [ "$NO_SERVICE" = 1 ]; then
+		printf '  未安装 systemd 服务，手动启动:\n'
+		printf '    runuser -u %s -- %s/switchyard -listen %s -data %s -sing-box %s/sing-box\n' \
+			"$SERVICE_USER" "$INSTALL_DIR" "$LISTEN_ADDR" "$DATA_DIR" "$INSTALL_DIR"
+	else
+		printf '  状态 / 日志:  systemctl status %s   journalctl -u %s -f\n' "$SERVICE_NAME" "$SERVICE_NAME"
+	fi
+	local extra=""
+	[ "$NO_SERVICE" = 1 ] && extra=" --no-service"
+	printf '  升级:  curl -fsSL %s/%s/raw/branch/main/install.sh | sudo bash -s -- --upgrade%s\n' "$REPO_HOST" "$REPO_PATH" "$extra"
+	printf '  卸载:  sudo bash %s/install.sh --uninstall   （加 --purge 同时删除数据）\n' "$INSTALL_DIR"
+	printf '  重置密码:  sudo runuser -u %s -- %s/switchyard admin-password -data %s\n' \
+		"$SERVICE_USER" "$INSTALL_DIR" "$DATA_DIR"
+	printf '             （输入新密码后回车）\n'
+	printf '%s%s%s\n\n' "$C_GREEN" "$bar" "$C_RESET"
+}
+
+do_install() {
+	resolve_settings
+	local existing=0 arch
+	if [ -f "${DATA_DIR}/switchyard.db" ]; then
+		existing=1
+	fi
+	if [ "$ACTION" = "upgrade" ] && [ ! -x "${INSTALL_DIR}/switchyard" ]; then
+		die "${INSTALL_DIR}/switchyard 不存在，无法升级；去掉 --upgrade 直接安装"
+	fi
+	if [ "$ACTION" != "upgrade" ]; then
+		read_password
+	fi
+	resolve_version
+	arch="$(detect_arch)"
+
+	if [ -x "${INSTALL_DIR}/switchyard" ]; then
+		local cur
+		cur="$("${INSTALL_DIR}/switchyard" -version 2>/dev/null | head -n 1 || true)"
+		info "当前版本: ${cur:-未知} → 目标版本: ${VERSION}"
+	else
+		info "安装 Switchyard ${VERSION}（linux/${arch}）到 ${INSTALL_DIR}"
+	fi
+
+	fetch_release "$arch"
+	if [ ! -f "${PKG_DIR}/sing-box" ]; then
+		fetch_sing_box "$arch"
+	fi
+	chmod 0755 "${PKG_DIR}/switchyard" "${PKG_DIR}/sing-box"
+	"${PKG_DIR}/sing-box" version >/dev/null 2>&1 || die "sing-box 无法在本机运行（架构不匹配？）"
+
+	ensure_user
+	install -d -m 0755 "$INSTALL_DIR"
+	install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$DATA_DIR"
+	# Repair ownership after restores / manual edits (no-op normally).
+	chown -R "${SERVICE_USER}:${SERVICE_USER}" "$DATA_DIR"
+	chmod 0700 "$DATA_DIR"
+
+	install_bin "${PKG_DIR}/switchyard" "${INSTALL_DIR}/switchyard"
+	install_bin "${PKG_DIR}/sing-box" "${INSTALL_DIR}/sing-box"
+	if [ -f "${PKG_DIR}/install.sh" ]; then
+		install_bin "${PKG_DIR}/install.sh" "${INSTALL_DIR}/install.sh"
+	fi
+	ok "已安装 $("${INSTALL_DIR}/sing-box" version 2>/dev/null | head -n 1)"
+
+	PASSWORD_SHOWN=0
+	if [ "$ACTION" = "upgrade" ]; then
+		[ -z "$PASSWORD" ] || warn "--upgrade 不修改密码，已忽略 --password"
+	elif [ "$existing" = 1 ] && [ -z "$PASSWORD" ]; then
+		info "检测到已有数据（${DATA_DIR}），保留原管理员密码；要重置请加 --password"
+	else
+		set_password
+		PASSWORD_SHOWN=1
+	fi
+
+	write_conf
+	if [ "$NO_SERVICE" = 0 ]; then
+		write_unit
+		systemctl enable "$SERVICE_NAME" >/dev/null || die "systemctl enable ${SERVICE_NAME} 失败"
+		systemctl restart "$SERVICE_NAME" || die "systemctl restart ${SERVICE_NAME} 失败；查看日志: journalctl -u ${SERVICE_NAME} -e"
+		wait_ready || true
+	fi
+	print_summary
+}
+
+do_uninstall() {
+	INSTALL_DIR="${USER_DIR:-$(unit_bin_dir)}"
+	INSTALL_DIR="${INSTALL_DIR:-$(conf_get INSTALL_DIR)}"
+	# Run as <dir>/install.sh next to the installed binary.
+	if [ -z "$INSTALL_DIR" ] && [ -f "${BASH_SOURCE[0]:-}" ]; then
+		local self_dir
+		self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+		[ -x "${self_dir}/switchyard" ] && INSTALL_DIR="$self_dir"
+	fi
+	INSTALL_DIR="${INSTALL_DIR:-/opt/switchyard}"
+	DATA_DIR="${USER_DATA:-$(unit_arg -data)}"
+	DATA_DIR="${DATA_DIR:-$(conf_get DATA_DIR)}"
+	DATA_DIR="${DATA_DIR:-/var/lib/switchyard}"
+	check_path "--dir" "$INSTALL_DIR"
+	check_path "--data" "$DATA_DIR"
+
+	# --purge only removes a directory that is recognisably ours.
+	PURGE_DATA=0
+	if [ "$PURGE" = 1 ] && [ -d "$DATA_DIR" ]; then
+		if [ -f "${DATA_DIR}/switchyard.db" ] || dir_empty "$DATA_DIR"; then
+			PURGE_DATA=1
+		else
+			warn "${DATA_DIR} 里没有 switchyard.db，不像 Switchyard 数据目录。现有内容:"
+			list_dir "$DATA_DIR"
+			die "拒绝删除 ${DATA_DIR}；确认无误请手动删除，或去掉 --purge 只卸载程序"
+		fi
+	fi
+
+	if [ "$PURGE" = 1 ]; then
+		confirm "将卸载 Switchyard 并删除数据目录 ${DATA_DIR}（节点、设备、配置全部丢失），确定？" ||
+			die "已取消"
+	else
+		confirm "将卸载 Switchyard（保留数据目录 ${DATA_DIR}），确定？" || die "已取消"
+	fi
+
+	if [ -f "$UNIT_FILE" ]; then
+		if has_systemd; then
+			systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
+		fi
+		rm -f "$UNIT_FILE"
+		if has_systemd; then
+			systemctl daemon-reload
+			systemctl reset-failed "$SERVICE_NAME" >/dev/null 2>&1 || true
+		fi
+		ok "已移除 systemd 服务"
+	fi
+	rm -f "${INSTALL_DIR}/switchyard" "${INSTALL_DIR}/sing-box" "${INSTALL_DIR}/install.sh" \
+		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new"
+	rmdir "$INSTALL_DIR" 2>/dev/null || true
+	ok "已删除程序文件（${INSTALL_DIR}）"
+
+	if [ "$PURGE" = 1 ]; then
+		# install.conf only goes with the data: a plain reinstall after a
+		# non-purge uninstall must find the old --data / --port again.
+		rm -f "$CONF_FILE"
+		rmdir "$(dirname "$CONF_FILE")" 2>/dev/null || true
+		if [ "$PURGE_DATA" = 1 ]; then
+			rm -rf -- "$DATA_DIR"
+		fi
+		if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+			if have userdel; then
+				userdel "$SERVICE_USER" 2>/dev/null || true
+			elif have deluser; then
+				deluser "$SERVICE_USER" 2>/dev/null || true
+			fi
+		fi
+		ok "已删除数据目录和 ${SERVICE_USER} 用户"
+	else
+		info "数据保留在 ${DATA_DIR}（安装参数保留在 ${CONF_FILE}，重装自动沿用）；彻底删除请加 --purge"
+	fi
+}
+
+main() {
+	preflight
+	case "$ACTION" in
+	uninstall) do_uninstall ;;
+	*) do_install ;;
+	esac
+}
+
+main

@@ -2,6 +2,8 @@
 import type { TableProps } from 'antdv-next'
 import type { Device } from '@/api/types'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import { useDeviceActivity } from '@/composables/useDeviceActivity'
+import { deviceCardState } from '@/utils/cards'
 
 defineProps<{ devices: Device[], loading: boolean }>()
 
@@ -12,6 +14,12 @@ const columns: TableProps<Device>['columns'] = [
   { title: '规则', key: 'rules', width: 80 },
   { title: '状态', key: 'enabled', width: 90 },
 ]
+
+const activity = useDeviceActivity(10_000)
+const BADGE = { ok: 'success', warn: 'warning', bad: 'error', off: 'default' } as const
+function state(d: Device) {
+  return deviceCardState(d, activity.of(d.username), activity.available.value)
+}
 </script>
 
 <template>
@@ -38,7 +46,7 @@ const columns: TableProps<Device>['columns'] = [
           <span class="color-ant-text-secondary">{{ record.rules?.length ?? 0 }} 条</span>
         </template>
         <template v-else-if="column.key === 'enabled'">
-          <a-badge :status="record.enabled ? 'success' : 'default'" :text="record.enabled ? '启用' : '停用'" />
+          <a-badge :status="BADGE[state(record).status]" :text="state(record).pill" />
         </template>
       </template>
     </a-table>

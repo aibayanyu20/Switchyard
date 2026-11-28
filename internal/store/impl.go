@@ -86,6 +86,8 @@ var migrations = []string{
 		key   TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	);`,
+	// v0.3: persisted "检测连接" result (JSON model.DeviceCheck, NULL = never).
+	`ALTER TABLE devices ADD COLUMN last_check TEXT;`,
 }
 
 const kvAdminHash = "admin_password_hash"
@@ -453,7 +455,7 @@ func (s *Store) setNodeLatency(ctx context.Context, id int64, ms int) error {
 // devices & rules
 // ---------------------------------------------------------------------------
 
-const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at`
+const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at, last_check`
 
 func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	var (
@@ -461,10 +463,19 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 		access, defOut     string
 		enabled            int
 		createdAt, updated string
+		lastCheck          sql.NullString
 	)
 	if err := sc.Scan(&d.ID, &d.Name, &d.Note, &access, &d.Username, &d.Password, &defOut,
-		&enabled, &createdAt, &updated); err != nil {
+		&enabled, &createdAt, &updated, &lastCheck); err != nil {
 		return d, err
+	}
+	if lastCheck.Valid && lastCheck.String != "" {
+		var c model.DeviceCheck
+		// A corrupt value is treated as "never checked" rather than
+		// failing every device read.
+		if json.Unmarshal([]byte(lastCheck.String), &c) == nil {
+			d.LastCheck = &c
+		}
 	}
 	d.Access = model.AccessMethod(access)
 	d.DefaultOutbound = model.OutboundRef(defOut)
@@ -633,6 +644,30 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 		return err
 	})
 	return result, err
+}
+
+func (s *Store) setDeviceCheck(ctx context.Context, id int64, c *model.DeviceCheck) error {
+	var val any // nil -> NULL
+	if c != nil {
+		cc := *c
+		cc.CheckedAt = cc.CheckedAt.UTC()
+		b, err := json.Marshal(cc)
+		if err != nil {
+			return err
+		}
+		val = string(b)
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		// updated_at is deliberately untouched: a check is not an edit.
+		res, err := tx.ExecContext(ctx, `UPDATE devices SET last_check=? WHERE id=?`, val, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: device %d", ErrNotFound, id)
+		}
+		return nil
+	})
 }
 
 func (s *Store) replaceRules(ctx context.Context, deviceID int64, rules []model.Rule) ([]model.Rule, error) {

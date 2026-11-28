@@ -167,3 +167,59 @@ where upload/download/total/expire come from the `subscription-userinfo`
 response header (0 when absent; expire is a unix timestamp, 0 = none).
 For `text` input `subscription` is omitted. For `import` with `url` and an
 empty `source`, source defaults to the URL's host.
+
+## Cards, batch & activity (v0.3)
+
+### Version
+
+`GET /api/status` gains `"version": "v0.3.0"` (build version injected with
+`-ldflags "-X main.version=…"`; `"dev"` for local builds). `switchyard -version`
+prints it and exits.
+
+### Persisted check result
+
+`Device.lastCheck` (see `model.DeviceCheck`, `null` = never checked) is saved
+by every completed `POST /api/devices/{id}/check` (ok or not; not for
+404/409/503). The check response itself is unchanged and additionally carries
+`"checkedAt"`.
+
+### Device activity (online status)
+
+`GET /api/devices/activity` →
+```json
+{ "available": true,
+  "devices": { "dev-01": { "online": true, "connections": 3, "upload": 1024, "download": 20480,
+                            "lastSeen": "2026-11-28T11:40:02Z" } } }
+```
+Keyed by **username**. The server polls the sing-box Clash API `/connections`
+every 10 s in the background and attributes each connection to a device by
+the connection metadata's inbound user (verify the exact field name sing-box
+1.14 returns; if sing-box does not expose the user, set `available:false` and
+return an empty map — the UI then hides online state). `online` = has a live
+connection now or `lastSeen` within the last 5 minutes. `upload`/`download`
+are bytes of currently open connections. `lastSeen` is kept in memory only
+(resets on restart). Devices never seen are absent from the map.
+
+### Batch operations
+
+`POST /api/nodes/batch` `{"ids":[1,2], "action":"enable"|"disable"|"delete"}` →
+`{"done":[1], "failed":[{"id":2,"error":"被设备 dev-01 使用，无法删除"}], "apply": …}`
+— one apply for the whole batch (`apply` omitted when nothing changed).
+
+`POST /api/devices/batch` `{"ids":[…], "action":"enable"|"disable"|"delete"|"check"}` →
+same shape; for `check` there is no apply and the response has
+`"results":[{"id":1,"check":{…check response…}}]` (checks run with
+concurrency 4; disabled devices are reported in `failed`).
+
+Both: 400 if `ids` empty/over 500 or action unknown; unknown ids go to `failed`
+with `"不存在"`.
+
+### Admin password CLI
+
+`switchyard admin-password -data DIR [-init]` reads a new admin password from
+stdin (first line, 8–72 bytes), stores its bcrypt hash and exits 0. `-data` is
+required; DIR must exist and contain `switchyard.db` (or be empty), otherwise
+exit 1 unless `-init` is given — it never silently creates a fresh database.
+Exit codes: 0 ok, 1 DB/IO error, 2 usage / bad password. Used by
+install.sh and for recovery when the password is lost. Works while the server
+is running (SQLite WAL).

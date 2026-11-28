@@ -39,6 +39,8 @@ type Options struct {
 	// a mutation is saved ("" = look up "sing-box" in PATH). Should match
 	// the runtime's Options.Binary.
 	SingBox string
+	// Version is the build version reported by GET /api/status ("dev" if empty).
+	Version string
 }
 
 // Server holds the API state. Create it with New and mount Handler().
@@ -49,6 +51,12 @@ type Server struct {
 	secret string
 	log    *slog.Logger
 	sbBin  string // sing-box for candidate checks ("" = none)
+	ver    string
+
+	// act holds device online state fed by RunActivityPoller.
+	act *activityTracker
+	// activityEvery is the poll interval (activityInterval; tests shorten it).
+	activityEvery time.Duration
 
 	// mu serialises every mutation together with the apply that follows it.
 	mu sync.Mutex
@@ -69,17 +77,24 @@ func New(opts Options) *Server {
 	if lg == nil {
 		lg = slog.Default()
 	}
+	ver := opts.Version
+	if ver == "" {
+		ver = "dev"
+	}
 	return &Server{
-		st:       opts.Store,
-		rt:       opts.Runtime,
-		clash:    opts.ClashAPI,
-		secret:   opts.ClashSecret,
-		log:      lg,
-		sbBin:    resolveSingBox(opts.SingBox),
-		sessions: map[string]time.Time{},
-		failures: map[string][]time.Time{},
-		inflight: map[string]int{},
-		now:      time.Now,
+		ver:           ver,
+		act:           newActivityTracker(),
+		activityEvery: activityInterval,
+		st:            opts.Store,
+		rt:            opts.Runtime,
+		clash:         opts.ClashAPI,
+		secret:        opts.ClashSecret,
+		log:           lg,
+		sbBin:         resolveSingBox(opts.SingBox),
+		sessions:      map[string]time.Time{},
+		failures:      map[string][]time.Time{},
+		inflight:      map[string]int{},
+		now:           time.Now,
 	}
 }
 
@@ -105,9 +120,12 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/nodes", s.handleCreateNode)
 	priv("PUT /api/nodes/{id}", s.handleUpdateNode)
 	priv("DELETE /api/nodes/{id}", s.handleDeleteNode)
+	priv("POST /api/nodes/batch", s.handleNodesBatch)
 
 	priv("GET /api/devices", s.handleListDevices)
 	priv("POST /api/devices", s.handleCreateDevice)
+	priv("GET /api/devices/activity", s.handleActivity)
+	priv("POST /api/devices/batch", s.handleDevicesBatch)
 	priv("GET /api/devices/{id}", s.handleGetDevice)
 	priv("PUT /api/devices/{id}", s.handleUpdateDevice)
 	priv("DELETE /api/devices/{id}", s.handleDeleteDevice)

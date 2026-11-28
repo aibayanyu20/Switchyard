@@ -1,4 +1,4 @@
-import type { ApplyResult, LatencyResult, LineError, Node, NodeInput, SubscriptionInfo } from './types'
+import type { ApplyResult, BatchResponse, LatencyResult, LineError, Node, NodeBatchAction, NodeInput, SubscriptionInfo } from './types'
 import { http } from './http'
 
 export interface ParseResponse { nodes: Node[], errors: LineError[] | null, subscription?: SubscriptionInfo }
@@ -16,5 +16,6 @@ export const nodesApi = {
   /** Fetch a subscription URL server-side and import it (source defaults to the URL host). */
   importUrl: (url: string, source: string) =>
     http.post<ParseResponse & { apply: ApplyResult }>('/nodes/import', { url, source }),
+  batch: (ids: number[], action: NodeBatchAction) => http.post<BatchResponse>('/nodes/batch', { ids, action }),
   latency: (ids: number[] = []) => http.post<{ results: LatencyResult[] }>('/nodes/latency', { ids }),
 }

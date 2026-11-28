@@ -83,6 +83,14 @@ func (s *Store) UpdateDevice(ctx context.Context, d model.Device) (model.Device,
 func (s *Store) ReplaceRules(ctx context.Context, deviceID int64, rules []model.Rule) ([]model.Rule, error) {
 	return s.replaceRules(ctx, deviceID, rules)
 }
+
+// SetDeviceCheck stores the latest connection-check result of a device
+// (nil clears it). Returns ErrNotFound for an unknown id. It does not change
+// UpdatedAt; CreateDevice/UpdateDevice never touch the stored check.
+func (s *Store) SetDeviceCheck(ctx context.Context, id int64, c *model.DeviceCheck) error {
+	return s.setDeviceCheck(ctx, id, c)
+}
+
 func (s *Store) DeleteDevice(ctx context.Context, id int64) error { return s.deleteDevice(ctx, id) }
 
 // --- settings ---

@@ -1,8 +1,10 @@
 .git
 .gitignore
+.gitea
 .claude
 bin
 data
+dist
 *.db
 *.db-*
 web/node_modules

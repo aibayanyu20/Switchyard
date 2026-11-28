@@ -1,34 +1,70 @@
 <script setup lang="ts">
-import type { Node } from '@/api/types'
+import type { NodeBatchAction, Node } from '@/api/types'
+import type { ListView } from '@/components/common/ListToolbar.vue'
+import type { NodeFilter } from '@/utils/cards'
 import { ImportOutlined, PlusOutlined, ThunderboltOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { nodesApi } from '@/api'
+import { nodesApi, settingsApi } from '@/api'
+import ListToolbar from '@/components/common/ListToolbar.vue'
 import ImportDrawer from '@/components/nodes/ImportDrawer.vue'
+import NodeCardGrid from '@/components/nodes/NodeCardGrid.vue'
 import NodeEditModal from '@/components/nodes/NodeEditModal.vue'
 import NodeFilters from '@/components/nodes/NodeFilters.vue'
 import NodesEmpty from '@/components/nodes/NodesEmpty.vue'
 import NodeTable from '@/components/nodes/NodeTable.vue'
+import { useClipboard } from '@/composables/useClipboard'
+import { useNow } from '@/composables/useNow'
+import { useDevicesStore } from '@/stores/devices'
 import { useNodesStore } from '@/stores/nodes'
 import { useStatusStore } from '@/stores/status'
+import { notifyBatch } from '@/utils/batch'
+import { matchNodeFilter, nodeUsage } from '@/utils/cards'
 import { feedback } from '@/utils/feedback'
 
 const nodesStore = useNodesStore()
+const devicesStore = useDevicesStore()
 const statusStore = useStatusStore()
 const { nodes, loading, sources, protocols } = storeToRefs(nodesStore)
+const { copy } = useClipboard()
+const now = useNow()
 
+const view = ref<ListView>('card')
+const status = ref<NodeFilter>('all')
 const source = ref<string>()
 const protocol = ref<string>()
 const keyword = ref('')
 const selected = ref<number[]>([])
 const busyId = ref<number | null>(null)
+const batchBusy = ref<NodeBatchAction | null>(null)
 const testing = ref(new Set<number>())
 const importOpen = ref(false)
 const editOpen = ref(false)
 const editing = ref<Node | null>(null)
 
-onMounted(() => void nodesStore.load())
+const filterOptions = [
+  { label: '全部', value: 'all' },
+  { label: '可用', value: 'ok' },
+  { label: '超时', value: 'timeout' },
+  { label: '已停用', value: 'disabled' },
+]
+
+onMounted(() => {
+  void nodesStore.load()
+  // always refresh: "被使用" must reflect the latest device rules
+  void devicesStore.load()
+  void loadRuleSetDetour()
+})
+
+// the server also refuses to delete the node set as 规则集下载出口, so count it as a user
+const ruleSetDetour = ref<string | null>(null)
+async function loadRuleSetDetour() {
+  try {
+    ruleSetDetour.value = (await settingsApi.get()).settings.ruleSetDetour
+  }
+  catch {}
+}
 
 // /nodes?import=1 (linked from the onboarding checklist / pickers) opens the import drawer
 const route = useRoute()
@@ -42,6 +78,7 @@ watch(() => route.query.import, (v) => {
 }, { immediate: true })
 
 const empty = computed(() => nodesStore.loaded && !nodes.value.length)
+const usage = computed(() => nodeUsage(devicesStore.devices, ruleSetDetour.value))
 
 /** after an import, measure latency right away so pickers can recommend the fastest node */
 function onImported(count: number) {
@@ -53,21 +90,26 @@ function onImported(count: number) {
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   return nodes.value.filter(n =>
-    (source.value === undefined || n.source === source.value)
+    matchNodeFilter(n, status.value)
+    && (source.value === undefined || n.source === source.value)
     && (protocol.value === undefined || n.protocol === protocol.value)
     && (!kw || n.name.toLowerCase().includes(kw) || n.server.toLowerCase().includes(kw)),
   )
 })
+const visibleIds = computed(() => filtered.value.map(n => n.id))
 
-// drop selections that disappeared (deleted)
-watch(nodes, (ns) => {
-  const ids = new Set(ns.map(n => n.id))
-  selected.value = selected.value.filter(id => ids.has(id))
+// selection only ever covers visible nodes (filter changes and deletions drop the rest)
+watch(visibleIds, (ids) => {
+  const vis = new Set(ids)
+  if (selected.value.some(id => !vis.has(id)))
+    selected.value = selected.value.filter(id => vis.has(id))
 })
+
+const nameOf = (id: number) => nodes.value.find(n => n.id === id)?.name
 
 async function testLatency(ids: number[]) {
   const target = ids.length ? ids : nodes.value.filter(n => n.enabled).map(n => n.id)
-  testing.value = new Set(target)
+  testing.value = new Set([...testing.value, ...target])
   try {
     const res = await nodesApi.latency(ids)
     nodesStore.applyLatency(res.results ?? [])
@@ -76,7 +118,10 @@ async function testLatency(ids: number[]) {
   }
   catch {}
   finally {
-    testing.value = new Set()
+    const left = new Set(testing.value)
+    for (const id of target)
+      left.delete(id)
+    testing.value = left
   }
 }
 
@@ -102,6 +147,32 @@ async function remove(n: Node) {
   catch {}
 }
 
+const VERB: Record<NodeBatchAction, string> = { enable: '启用', disable: '停用', delete: '删除' }
+
+async function batch(action: NodeBatchAction) {
+  const ids = [...selected.value]
+  if (!ids.length)
+    return
+  batchBusy.value = action
+  try {
+    const res = await nodesApi.batch(ids, action)
+    notifyBatch(res, VERB[action], nameOf)
+    if (action === 'delete') {
+      for (const id of res.done ?? [])
+        nodesStore.remove(id)
+    }
+    else {
+      await nodesStore.load()
+    }
+    selected.value = selected.value.filter(id => (res.failed ?? []).some(f => f.id === id))
+    void statusStore.load()
+  }
+  catch {}
+  finally {
+    batchBusy.value = null
+  }
+}
+
 function openEdit(n: Node | null) {
   editing.value = n
   editOpen.value = true
@@ -116,11 +187,11 @@ function openEdit(n: Node | null) {
     <span class="page-sub">节点 = 你购买或自建的代理服务器，设备通过它访问外网</span>
     <span class="flex-1" />
     <a-space wrap>
-      <a-button :loading="testing.size > 0" @click="testLatency(selected)">
+      <a-button :loading="testing.size > 0 && !selected.length" @click="testLatency([])">
         <template #icon>
           <ThunderboltOutlined />
         </template>
-        {{ selected.length ? `测速所选（${selected.length}）` : '全部测速' }}
+        全部测速
       </a-button>
       <a-button @click="openEdit(null)">
         <template #icon>
@@ -137,23 +208,70 @@ function openEdit(n: Node | null) {
     </a-space>
   </div>
   <NodesEmpty v-if="empty" @import="importOpen = true" @create="openEdit(null)" />
-  <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
-    <div class="p-3 flex flex-wrap items-center gap-2">
-      <NodeFilters v-model:source="source" v-model:protocol="protocol" v-model:keyword="keyword" :sources="sources" :protocols="protocols" />
-      <span class="flex-1" />
-      <span class="text-[12.5px] color-ant-text-tertiary">{{ filtered.length }} / {{ nodes.length }} 个节点</span>
-    </div>
-    <NodeTable
+  <template v-else>
+    <ListToolbar
+      v-model:view="view"
+      v-model:filter="status"
       v-model:selected="selected"
-      :nodes="filtered"
-      :loading="loading"
-      :busy-id="busyId"
-      :testing="testing"
-      @edit="openEdit"
-      @remove="remove"
-      @toggle="toggle"
-    />
-  </a-card>
+      title="节点列表"
+      :count="nodes.length"
+      :filter-options="filterOptions"
+      :visible-ids="visibleIds"
+      storage-key="nodes"
+    >
+      <template #filters>
+        <NodeFilters v-model:source="source" v-model:protocol="protocol" v-model:keyword="keyword" :sources="sources" :protocols="protocols" />
+        <span class="flex-1" />
+        <span class="text-[12.5px] color-ant-text-tertiary">显示 {{ filtered.length }} / {{ nodes.length }}</span>
+      </template>
+      <template #batch>
+        <a-button size="small" :loading="testing.size > 0 && !!selected.length" @click="testLatency(selected)">
+          测速
+        </a-button>
+        <a-button size="small" :loading="batchBusy === 'enable'" @click="batch('enable')">
+          启用
+        </a-button>
+        <a-button size="small" :loading="batchBusy === 'disable'" @click="batch('disable')">
+          停用
+        </a-button>
+        <a-popconfirm :title="`删除所选 ${selected.length} 个节点？`" description="正被设备使用的节点会保留并提示原因。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
+          <a-button size="small" danger :loading="batchBusy === 'delete'">
+            删除
+          </a-button>
+        </a-popconfirm>
+      </template>
+    </ListToolbar>
+    <template v-if="view === 'card'">
+      <a-skeleton v-if="loading && !nodesStore.loaded" active />
+      <a-empty v-else-if="!filtered.length" description="没有符合条件的节点" class="py-10" />
+      <NodeCardGrid
+        v-else
+        v-model:selected="selected"
+        :nodes="filtered"
+        :usage="usage"
+        :testing="testing"
+        :busy-id="busyId"
+        :now="now"
+        @edit="openEdit"
+        @remove="remove"
+        @toggle="toggle"
+        @test="n => testLatency([n.id])"
+        @copy="n => copy(n.shareLink, '分享链接')"
+      />
+    </template>
+    <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
+      <NodeTable
+        v-model:selected="selected"
+        :nodes="filtered"
+        :loading="loading"
+        :busy-id="busyId"
+        :testing="testing"
+        @edit="openEdit"
+        @remove="remove"
+        @toggle="toggle"
+      />
+    </a-card>
+  </template>
   <ImportDrawer v-model:open="importOpen" @imported="onImported" />
   <NodeEditModal v-model:open="editOpen" :node="editing" @saved="statusStore.load()" />
 </template>

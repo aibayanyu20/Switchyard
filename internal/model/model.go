@@ -161,8 +161,23 @@ type Device struct {
 	DefaultOutbound OutboundRef  `json:"defaultOutbound"` // fallback when no rule matches
 	Enabled         bool         `json:"enabled"`         // disabled = its user is removed from the inbound
 	Rules           []Rule       `json:"rules"`           // ordered; first match wins. Populated by store.GetDevice / ListDevices
-	CreatedAt       time.Time    `json:"createdAt"`
-	UpdatedAt       time.Time    `json:"updatedAt"`
+	// LastCheck is the most recent "检测连接" result (nil = never checked).
+	// Written only by store.SetDeviceCheck; UpdateDevice/CreateDevice ignore it.
+	LastCheck *DeviceCheck `json:"lastCheck"`
+	CreatedAt time.Time    `json:"createdAt"`
+	UpdatedAt time.Time    `json:"updatedAt"`
+}
+
+// DeviceCheck is the persisted result of POST /api/devices/{id}/check.
+type DeviceCheck struct {
+	OK        bool        `json:"ok"`
+	ExitIP    string      `json:"exitIp"`
+	Location  string      `json:"location"`
+	Colo      string      `json:"colo"`
+	LatencyMs int         `json:"latencyMs"`
+	Outbound  OutboundRef `json:"outbound"`
+	Error     string      `json:"error"`
+	CheckedAt time.Time   `json:"checkedAt"`
 }
 
 // Rule is one line in a device's rule list.

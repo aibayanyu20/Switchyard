@@ -1,0 +1,194 @@
+# Release: build the web UI once, cross-build linux/amd64 + linux/arm64
+# tarballs (switchyard + sing-box + README.md + install.sh) and checksums.txt.
+#
+#   git tag v1.2.3 && git push origin v1.2.3     -> Gitea release + assets (+ docker image)
+#   git tag v1.2.3-rc.1 …                        -> prerelease, docker image without latest
+#   Actions → release → Run workflow             -> build + upload-artifact only
+#
+# Secrets (仓库 设置 → Actions → 密钥):
+#   RELEASE_TOKEN      optional; access token with write:repository. Defaults to the
+#                      job token (gitea.token), which can create releases in this repo.
+#   REGISTRY_USERNAME  optional; enables the docker job together with REGISTRY_TOKEN
+#   REGISTRY_TOKEN     access token with write:package (the job token cannot push packages)
+# Variables (设置 → Actions → 变量), all optional:
+#   GITHUB_MIRROR      prefix for the sing-box download, e.g. https://ghfast.top/
+#   SING_BOX_IMAGE     mirror of ghcr.io/sagernet/sing-box:v1.14.6 for the docker build
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+env:
+  REGISTRY: git.lingyu.org.cn
+  IMAGE: git.lingyu.org.cn/yanyu/proxy-router
+  SING_BOX_VERSION: 1.14.6
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        run: |
+          if [ "${{ gitea.ref_type }}" = "tag" ]; then
+            version="${{ gitea.ref_name }}"
+          else
+            version="$(git describe --tags --always 2>/dev/null || echo dev)"
+            version="${version}-$(date -u +%Y%m%d)"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Building ${version}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web UI
+        run: make web
+
+      - name: Go tests
+        run: go test -count=1 ./...
+
+      - name: Build release tarballs
+        run: make release VERSION="${{ steps.version.outputs.version }}" GITHUB_MIRROR="${{ vars.GITHUB_MIRROR }}" SING_BOX_VERSION="${{ env.SING_BOX_VERSION }}"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: switchyard-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Release notes
+        if: gitea.ref_type == 'tag'
+        run: |
+          tag="${{ gitea.ref_name }}"
+          prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
+          {
+            echo "## 安装"
+            echo
+            echo '```bash'
+            echo "curl -fsSL ${{ gitea.server_url }}/${{ gitea.repository }}/raw/branch/main/install.sh | sudo bash -s -- --version ${tag}"
+            echo '```'
+            echo
+            echo "升级：同一命令加 \`--upgrade\`。Docker：\`${IMAGE}:${tag#v}\`"
+            echo
+            echo "## 变更"
+            echo
+            if [ -n "$prev" ]; then
+              git log --no-merges --pretty='- %s (%h)' "${prev}..${tag}"
+            else
+              git log --no-merges --pretty='- %s (%h)' "${tag}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Publish Gitea release
+        if: gitea.ref_type == 'tag'
+        env:
+          GITEA_API: ${{ gitea.server_url }}/api/v1
+          GITEA_REPO: ${{ gitea.repository }}
+          GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN || gitea.token }}
+        run: bash scripts/gitea-release.sh "${{ gitea.ref_name }}" dist release-notes.md
+
+  docker:
+    # Only after the tests passed and the Gitea release exists.
+    needs: build
+    if: gitea.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check registry credentials
+        id: check
+        env:
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          if [ -n "$REGISTRY_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "REGISTRY_TOKEN not set: skipping docker image"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      # The job image (node:16-bullseye) has no docker CLI; only the host's
+      # /var/run/docker.sock is mounted.
+      - name: Install Docker CLI
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          if ! command -v docker >/dev/null; then
+            curl -fsSL "https://download.docker.com/linux/static/stable/$(uname -m)/docker-27.5.1.tgz" \
+              | tar -xz -C /usr/local/bin --strip-components=1 docker/docker
+          fi
+          docker version
+
+      - name: Image tags
+        if: steps.check.outputs.enabled == 'true'
+        id: tags
+        run: |
+          tag="${{ gitea.ref_name }}"
+          version="${tag#v}"
+          tags="${IMAGE}:${version}"
+          case "$version" in
+            *-*) ;;  # prerelease: only the exact version
+            *)
+              minor="$(echo "$version" | cut -d. -f1-2)"
+              tags="${tags},${IMAGE}:${minor},${IMAGE}:latest"
+              ;;
+          esac
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          echo "$tags"
+
+      - name: Set up QEMU
+        if: steps.check.outputs.enabled == 'true'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        if: steps.check.outputs.enabled == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to registry
+        if: steps.check.outputs.enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Build and push
+        if: steps.check.outputs.enabled == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            VERSION=${{ gitea.ref_name }}
+            SING_BOX_IMAGE=${{ vars.SING_BOX_IMAGE || format('ghcr.io/sagernet/sing-box:v{0}', env.SING_BOX_VERSION) }}
+          labels: |
+            org.opencontainers.image.source=${{ gitea.server_url }}/${{ gitea.repository }}
+            org.opencontainers.image.revision=${{ gitea.sha }}

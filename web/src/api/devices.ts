@@ -1,4 +1,4 @@
-import type { ApplyResult, Device, DeviceCheckResult, DeviceInput, ExplainResult, Rule } from './types'
+import type { ActivityResponse, ApplyResult, BatchResponse, Device, DeviceBatchAction, DeviceCheckResult, DeviceInput, ExplainResult, Rule } from './types'
 import { http } from './http'
 
 type DeviceResp = { device: Device, apply: ApplyResult }
@@ -13,5 +13,7 @@ export const devicesApi = {
   remove: (id: number) => http.del<{ apply: ApplyResult }>(`/devices/${id}`),
   /** Probe the internet through this device's own credentials. */
   check: (id: number) => http.post<DeviceCheckResult>(`/devices/${id}/check`),
+  activity: () => http.get<ActivityResponse>('/devices/activity', { silent: true }),
+  batch: (ids: number[], action: DeviceBatchAction) => http.post<BatchResponse>('/devices/batch', { ids, action }),
   explain: (id: number, target: string) => http.post<ExplainResult>(`/devices/${id}/explain`, { target }),
 }
