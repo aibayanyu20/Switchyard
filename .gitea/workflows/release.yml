@@ -73,8 +73,12 @@ jobs:
       - name: Build release tarballs
         run: make release VERSION="${{ steps.version.outputs.version }}" GITHUB_MIRROR="${{ vars.GITHUB_MIRROR }}" SING_BOX_VERSION="${{ env.SING_BOX_VERSION }}"
 
+      # Gitea Actions only supports the v3 artifact protocol (v4 fails with
+      # GHESNotSupportedError). The Gitea release below is the real output, so a
+      # failed artifact upload must not block it.
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v3
+        continue-on-error: true
         with:
           name: switchyard-${{ steps.version.outputs.version }}
           path: dist/
