@@ -1,0 +1,202 @@
+// TypeScript mirror of internal/model (model.go), internal/compiler.ExplainResult,
+// internal/linkparse.LineError and the response envelopes in docs/API.md.
+
+/** "direct" | "block" | "node:<id>" */
+export type OutboundRef = 'direct' | 'block' | `node:${number}`
+
+export type AccessMethod = 'socks5' | 'http'
+
+/** sing-box outbound object (without "tag"). */
+export type OutboundObject = Record<string, unknown> & { type?: string }
+
+export interface Node {
+  id: number
+  name: string
+  source: string
+  protocol: string
+  server: string
+  port: number
+  transport: string
+  security: string
+  outbound: OutboundObject
+  shareLink: string
+  enabled: boolean
+  /** null = never tested, -1 = timeout / failed */
+  latencyMs: number | null
+  latencyAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RuleMatch {
+  domain?: string[]
+  domainSuffix?: string[]
+  domainKeyword?: string[]
+  domainRegex?: string[]
+  geosite?: string[]
+  geoip?: string[]
+  ipCidr?: string[]
+  port?: number[]
+  portRange?: string[]
+  network?: '' | 'tcp' | 'udp'
+}
+
+export interface Rule {
+  id: number
+  enabled: boolean
+  match: RuleMatch
+  outbound: OutboundRef
+  note: string
+}
+
+export interface Device {
+  id: number
+  name: string
+  note: string
+  access: AccessMethod
+  username: string
+  password: string
+  defaultOutbound: OutboundRef
+  enabled: boolean
+  rules: Rule[] | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Settings {
+  proxyListen: string
+  proxyPort: number
+  publicHost: string
+  dnsDirect: string
+  geositeUrl: string
+  geoipUrl: string
+  ruleSetDetour: OutboundRef
+  latencyTestUrl: string
+  exitCheckUrl: string
+  subscriptionUa: string
+  logLevel: string
+}
+
+export type ConfigStatus = 'applied' | 'check_failed' | 'start_failed' | 'skipped'
+export type ApplyStatus = ConfigStatus | 'invalid'
+
+export interface ConfigVersion {
+  id: number
+  reason: string
+  status: ConfigStatus
+  error: string
+  config?: string
+  createdAt: string
+}
+
+export interface ApplyResult {
+  ok: boolean
+  versionId: number
+  status: ApplyStatus
+  error: string
+}
+
+export interface LineError {
+  line: number
+  input: string
+  error: string
+}
+
+export interface ExplainResult {
+  host: string
+  port: number
+  isIp: boolean
+  /** 0-based index into device.rules; -1 = default outbound */
+  ruleIndex: number
+  outbound: OutboundRef
+  reason: string
+  uncertain: number[] | null
+}
+
+export interface AuthState {
+  setup: boolean
+  loggedIn: boolean
+}
+
+export interface SingboxStatus {
+  available: boolean
+  version: string
+  running: boolean
+  pid: number
+  startedAt: string | null
+  lastError: string
+}
+
+export interface StatusResponse {
+  singbox: SingboxStatus
+  lastVersion: Omit<ConfigVersion, 'config'> | null
+  counts: { devices: number, devicesEnabled: number, nodes: number, nodesEnabled: number }
+  proxy: { listen: string, port: number, publicHost: string }
+}
+
+export interface LatencyResult {
+  id: number
+  latencyMs: number
+  error?: string
+}
+
+/** Body of POST/PUT /api/nodes */
+export interface NodeInput {
+  name: string
+  source: string
+  outbound: OutboundObject
+  enabled: boolean
+}
+
+/** Body of POST /api/devices (PUT ignores rules) */
+export interface DeviceInput {
+  name: string
+  note: string
+  access: AccessMethod
+  username: string
+  password: string
+  defaultOutbound: OutboundRef
+  enabled: boolean
+  rules?: Rule[]
+}
+
+export interface ApiErrorBody {
+  error: string
+  problems?: string[]
+}
+
+// ---- easy-mode additions (docs/API.md "Easy-mode additions") ----
+
+export interface ServerAddress {
+  ip: string
+  interface: string
+  family: 'ipv4' | 'ipv6'
+  private: boolean
+}
+
+export interface AddressesResponse {
+  addresses: ServerAddress[]
+  hostname: string
+}
+
+export interface DeviceCheckResult {
+  ok: boolean
+  exitIp: string
+  location: string
+  colo: string
+  latencyMs: number
+  target: string
+  outbound: OutboundRef
+  reason: string
+  error: string
+}
+
+export interface SubscriptionInfo {
+  url: string
+  upload: number
+  download: number
+  total: number
+  /** unix seconds, 0 = none */
+  expire: number
+  bytes: number
+}

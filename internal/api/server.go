@@ -1,0 +1,244 @@
+// Package api implements the Switchyard HTTP API (docs/API.md) and serves
+// the embedded web UI.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"switchyard/internal/runtime"
+	"switchyard/internal/store"
+)
+
+const (
+	maxBodyBytes   = 1 << 20        // ordinary JSON bodies
+	maxImportBytes = 1<<20 + 64<<10 // import/parse: 1 MB of text plus JSON overhead
+	maxImportText  = 1 << 20        // limit on the "text" field itself
+	sessionTTL     = 30 * 24 * time.Hour
+	sessionCookie  = "sy_session"
+	latencyWorkers = 8
+	latencyTimeout = 5 * time.Second
+)
+
+// Options configures a Server.
+type Options struct {
+	Store       *store.Store
+	Runtime     *runtime.Manager
+	ClashAPI    string // must match the runtime's Options.ClashAPI
+	ClashSecret string // must match the runtime's Options.Secret
+	Logger      *slog.Logger
+	// SingBox is the sing-box binary used to check candidate configs before
+	// a mutation is saved ("" = look up "sing-box" in PATH). Should match
+	// the runtime's Options.Binary.
+	SingBox string
+}
+
+// Server holds the API state. Create it with New and mount Handler().
+type Server struct {
+	st     *store.Store
+	rt     *runtime.Manager
+	clash  string
+	secret string
+	log    *slog.Logger
+	sbBin  string // sing-box for candidate checks ("" = none)
+
+	// mu serialises every mutation together with the apply that follows it.
+	mu sync.Mutex
+
+	sessMu   sync.Mutex
+	sessions map[string]time.Time // token -> expiry
+
+	thrMu    sync.Mutex
+	failures map[string][]time.Time // client IP -> recent failed logins
+	inflight map[string]int         // client IP -> password checks in progress
+
+	now func() time.Time
+}
+
+// New creates a Server.
+func New(opts Options) *Server {
+	lg := opts.Logger
+	if lg == nil {
+		lg = slog.Default()
+	}
+	return &Server{
+		st:       opts.Store,
+		rt:       opts.Runtime,
+		clash:    opts.ClashAPI,
+		secret:   opts.ClashSecret,
+		log:      lg,
+		sbBin:    resolveSingBox(opts.SingBox),
+		sessions: map[string]time.Time{},
+		failures: map[string][]time.Time{},
+		inflight: map[string]int{},
+		now:      time.Now,
+	}
+}
+
+// Handler returns the root handler (API + static UI).
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	pub := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, h) }
+	priv := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireAuth(h)) }
+
+	pub("GET /api/auth/state", s.handleAuthState)
+	pub("POST /api/auth/setup", s.handleSetup)
+	pub("POST /api/auth/login", s.handleLogin)
+	pub("POST /api/auth/logout", s.handleLogout)
+	priv("POST /api/auth/password", s.handleChangePassword)
+
+	priv("GET /api/status", s.handleStatus)
+
+	priv("GET /api/nodes", s.handleListNodes)
+	priv("POST /api/nodes/parse", s.handleParseNodes)
+	priv("POST /api/nodes/import", s.handleImportNodes)
+	priv("POST /api/nodes/latency", s.handleLatency)
+	priv("POST /api/nodes", s.handleCreateNode)
+	priv("PUT /api/nodes/{id}", s.handleUpdateNode)
+	priv("DELETE /api/nodes/{id}", s.handleDeleteNode)
+
+	priv("GET /api/devices", s.handleListDevices)
+	priv("POST /api/devices", s.handleCreateDevice)
+	priv("GET /api/devices/{id}", s.handleGetDevice)
+	priv("PUT /api/devices/{id}", s.handleUpdateDevice)
+	priv("DELETE /api/devices/{id}", s.handleDeleteDevice)
+	priv("PUT /api/devices/{id}/rules", s.handleReplaceRules)
+	priv("POST /api/devices/{id}/password", s.handleRegenPassword)
+	priv("POST /api/devices/{id}/explain", s.handleExplain)
+
+	priv("GET /api/settings", s.handleGetSettings)
+	priv("PUT /api/settings", s.handlePutSettings)
+	priv("GET /api/config/current", s.handleConfigCurrent)
+	priv("GET /api/config/versions", s.handleListVersions)
+	priv("GET /api/config/versions/{id}", s.handleGetVersion)
+	priv("POST /api/apply", s.handleApply)
+
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "接口不存在")
+	})
+	mux.Handle("/", staticHandler())
+	return s.logRequests(csrfGuard(mux))
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+type errorBody struct {
+	Error    string   `json:"error"`
+	Problems []string `json:"problems,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, errorBody{Error: msg})
+}
+
+func writeProblems(w http.ResponseWriter, msg string, problems []string) {
+	if problems == nil {
+		problems = []string{msg}
+	}
+	writeJSON(w, http.StatusBadRequest, errorBody{Error: msg, Problems: problems})
+}
+
+// writeStoreErr maps store errors to HTTP statuses.
+func (s *Server) writeStoreErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "未找到："+trimSentinel(err, store.ErrNotFound))
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, trimSentinel(err, store.ErrConflict))
+	default:
+		s.log.Error("store error", "err", err)
+		writeError(w, http.StatusInternalServerError, "内部错误："+err.Error())
+	}
+}
+
+func trimSentinel(err, sentinel error) string {
+	msg := err.Error()
+	if m, ok := strings.CutPrefix(msg, sentinel.Error()+": "); ok {
+		return m
+	}
+	return msg
+}
+
+// decodeJSON decodes the request body into v with a size limit. It writes a
+// 400 and returns false on failure.
+func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(v); err != nil {
+		var mbe *http.MaxBytesError
+		switch {
+		case errors.As(err, &mbe):
+			writeError(w, http.StatusRequestEntityTooLarge, "请求体过大")
+		case errors.Is(err, io.EOF):
+			writeError(w, http.StatusBadRequest, "请求体为空")
+		default:
+			writeError(w, http.StatusBadRequest, "JSON 格式错误："+err.Error())
+		}
+		return false
+	}
+	if dec.More() {
+		writeError(w, http.StatusBadRequest, "JSON 格式错误：多余的内容")
+		return false
+	}
+	return true
+}
+
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "无效的 id")
+		return 0, false
+	}
+	return id, true
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if !strings.HasPrefix(r.URL.Path, "/api/") {
+			return
+		}
+		level := slog.LevelDebug
+		if rec.status >= 500 {
+			level = slog.LevelError
+		} else if r.Method != http.MethodGet {
+			level = slog.LevelInfo
+		}
+		s.log.Log(r.Context(), level, "http", "method", r.Method, "path", r.URL.Path,
+			"status", rec.status, "dur", time.Since(start).Round(time.Millisecond))
+	})
+}
+
+// ctxNoCancel is used for work that must finish even if the client goes away.
+func ctxNoCancel(r *http.Request) context.Context { return context.WithoutCancel(r.Context()) }

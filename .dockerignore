@@ -1,0 +1,10 @@
+.git
+.gitignore
+.claude
+bin
+data
+*.db
+*.db-*
+web/node_modules
+web/dist
+**/.DS_Store

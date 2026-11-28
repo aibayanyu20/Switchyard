@@ -1,0 +1,94 @@
+/* Switchyard design tokens (from docs/design.html). antd components get their
+   colors from ConfigProvider tokens; these vars cover custom bits. */
+:root {
+  --sy-bg: #f5f7fa;
+  --sy-surface: #ffffff;
+  --sy-sunken: #eef1f6;
+  --sy-line: #dde3ec;
+  --sy-fg: #18202c;
+  --sy-muted: #5b6678;
+  --sy-faint: #8a94a6;
+  --sy-accent: #2f5bd3;
+  --sy-accent-soft: #e4ebfb;
+  --sy-signal: #c47a12;
+  --sy-signal-soft: #fbf0dd;
+  --sy-ok: #1f8a5b;
+  --sy-warn: #b7791f;
+  --sy-bad: #c2413b;
+  --sy-bad-soft: #fbe5e3;
+  --sy-code-bg: #f0f3f8;
+  --sy-font-body: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --sy-font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+:root[data-theme="dark"] {
+  --sy-bg: #0f141b;
+  --sy-surface: #161d27;
+  --sy-sunken: #1c2430;
+  --sy-line: #263040;
+  --sy-fg: #e4e9f1;
+  --sy-muted: #9aa6b8;
+  --sy-faint: #6c788b;
+  --sy-accent: #7a9cf5;
+  --sy-accent-soft: #1f2b48;
+  --sy-signal: #e5a54a;
+  --sy-signal-soft: #3a2c16;
+  --sy-ok: #4cc38a;
+  --sy-warn: #e0ad50;
+  --sy-bad: #f07a73;
+  --sy-bad-soft: #3d1d1c;
+  --sy-code-bg: #111821;
+}
+
+html, body, #app {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--sy-bg);
+  color: var(--sy-fg);
+  font-family: var(--sy-font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+.mono {
+  font-family: var(--sy-font-mono);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lat-good { color: var(--sy-ok); }
+.lat-fair { color: var(--sy-warn); }
+.lat-bad, .lat-timeout { color: var(--sy-bad); }
+.lat-none { color: var(--sy-faint); }
+
+.code-view {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--sy-code-bg);
+  border: 1px solid var(--sy-line);
+  border-radius: 8px;
+  font-family: var(--sy-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow: auto;
+  max-height: 60vh;
+  color: var(--sy-fg);
+}
+
+/* keep flex/grid children from forcing horizontal page scroll */
+.ant-layout {
+  min-width: 0;
+}
+.ant-card-head-wrapper {
+  flex-wrap: wrap;
+  column-gap: 8px;
+}
+.ant-card-head-title {
+  white-space: normal !important;
+}
+.ant-card-extra {
+  margin-inline-start: auto;
+}

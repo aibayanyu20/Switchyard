@@ -1,0 +1,688 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+var errUnavailable = errors.New("sing-box binary not available")
+
+const (
+	configName      = "config.json"
+	checkConfigName = "config.check.json"
+	pidFileName     = "sing-box.pid"
+	checkTimeout    = 30 * time.Second
+	reprobeDelay    = 150 * time.Millisecond
+	maxCheckOutput  = 4096
+	startErrLines   = 40
+	readyTimeout    = 3 * time.Second
+	stopGrace       = 5 * time.Second
+	maxBackoff      = 30 * time.Second
+	stableRun       = 30 * time.Second
+)
+
+// impl holds the Manager state.
+//
+// opMu serialises long operations (Apply/Start/Stop/auto-restart).
+// stMu guards the small state fields and is never held across blocking
+// calls, so Status() stays responsive.
+type impl struct {
+	opts Options
+	log  *ringLog
+
+	availMu sync.Mutex
+	binary  string
+	version string
+
+	opMu sync.Mutex
+
+	stMu      sync.Mutex
+	proc      *proc
+	gen       uint64 // incremented on every deliberate start/stop
+	stopped   bool   // Stop was called; suppresses auto-restart
+	failures  int    // consecutive unexpected exits
+	lastError string
+
+	readyTimeout time.Duration // overridable in tests
+}
+
+type proc struct {
+	cmd       *exec.Cmd
+	pid       int
+	startedAt time.Time
+	gen       uint64
+	done      chan struct{} // closed when the process has exited
+	expected  bool          // guarded by stMu: exit was requested by us
+	waitErr   error         // valid after done is closed
+}
+
+func newManager(opts Options) *Manager {
+	m := &Manager{}
+	m.opts = opts
+	m.log = newRingLog(400, opts.LogWriter)
+	m.readyTimeout = readyTimeout
+	return m
+}
+
+func (m *Manager) configPath() string { return filepath.Join(m.opts.WorkDir, configName) }
+
+// ---------------------------------------------------------------------------
+// Binary discovery
+// ---------------------------------------------------------------------------
+
+func (m *Manager) available() (bool, string) {
+	m.availMu.Lock()
+	defer m.availMu.Unlock()
+	if m.binary != "" {
+		return true, m.version
+	}
+	bin := m.opts.Binary
+	if bin == "" {
+		p, err := exec.LookPath("sing-box")
+		if err != nil {
+			return false, ""
+		}
+		bin = p
+	} else if _, err := exec.LookPath(bin); err != nil {
+		return false, ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "version").Output()
+	if err != nil {
+		return false, ""
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	m.binary = bin
+	m.version = strings.TrimSpace(line)
+	return true, m.version
+}
+
+func (m *Manager) bin() (string, bool) {
+	ok, _ := m.available()
+	if !ok {
+		return "", false
+	}
+	m.availMu.Lock()
+	defer m.availMu.Unlock()
+	return m.binary, true
+}
+
+// ---------------------------------------------------------------------------
+// Public operations
+// ---------------------------------------------------------------------------
+
+func (m *Manager) apply(ctx context.Context, config []byte) error {
+	bin, ok := m.bin()
+	if !ok {
+		return errUnavailable
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	// The caller's ctx is typically an HTTP request. Once we start, a
+	// dropped client must not abort check/restart half-way (which would
+	// misreport a valid config or roll back a good one), so the work runs
+	// on a detached context with its own timeouts. A ctx that is already
+	// done before we start is honoured.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+
+	if err := os.MkdirAll(m.opts.WorkDir, 0o755); err != nil {
+		return m.fail(err)
+	}
+	if err := m.check(ctx, bin, config); err != nil {
+		return m.fail(err)
+	}
+
+	m.stMu.Lock()
+	wasRunning := m.proc != nil && !isDone(m.proc.done) && !m.stopped
+	m.stMu.Unlock()
+
+	path := m.configPath()
+	prev, err := os.ReadFile(path)
+	hadPrev := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return m.fail(err)
+	}
+	if err := writeAtomic(path, config); err != nil {
+		return m.fail(err)
+	}
+
+	m.stopProcess()
+	mark := m.log.mark()
+	p, err := m.startProcess(bin)
+	if err == nil {
+		err = m.waitReady(ctx, p)
+	}
+	if err == nil {
+		m.stMu.Lock()
+		m.stopped = false
+		m.failures = 0
+		m.lastError = ""
+		m.stMu.Unlock()
+		return nil
+	}
+
+	// Roll back.
+	out := strings.Join(m.log.since(mark, startErrLines), "\n")
+	if out == "" {
+		out = err.Error()
+	} else {
+		out = err.Error() + "\n" + out
+	}
+	m.stopProcess()
+	if hadPrev {
+		_ = writeAtomic(path, prev)
+		// Only bring the previous config back if it was actually running
+		// (and not deliberately stopped) before this Apply.
+		if wasRunning {
+			if rp, rerr := m.startProcess(bin); rerr == nil {
+				_ = m.waitReady(ctx, rp)
+			}
+		} else {
+			m.stMu.Lock()
+			m.stopped = true
+			m.stMu.Unlock()
+		}
+	} else {
+		_ = os.Remove(path)
+	}
+	return m.fail(&StartError{Output: out})
+}
+
+func (m *Manager) start(ctx context.Context) error {
+	bin, ok := m.bin()
+	if !ok {
+		return errUnavailable
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx)
+	if _, err := os.Stat(m.configPath()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	m.stopProcess()
+	m.stMu.Lock()
+	m.stopped = false
+	m.failures = 0
+	m.stMu.Unlock()
+	mark := m.log.mark()
+	p, err := m.startProcess(bin)
+	if err == nil {
+		err = m.waitReady(ctx, p)
+	}
+	if err != nil {
+		// Leave the auto-restart watcher to retry if the process died.
+		out := strings.Join(m.log.since(mark, startErrLines), "\n")
+		if out != "" {
+			out = err.Error() + "\n" + out
+		} else {
+			out = err.Error()
+		}
+		return m.fail(&StartError{Output: out})
+	}
+	m.stMu.Lock()
+	m.lastError = ""
+	m.stMu.Unlock()
+	return nil
+}
+
+func (m *Manager) stop() error {
+	m.stMu.Lock()
+	m.stopped = true
+	m.stMu.Unlock()
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.stMu.Lock()
+	m.stopped = true
+	m.stMu.Unlock()
+	m.stopProcess()
+	return nil
+}
+
+func (m *Manager) status() Status {
+	ok, ver := m.available()
+	m.stMu.Lock()
+	defer m.stMu.Unlock()
+	s := Status{Available: ok, Version: ver, LastError: m.lastError}
+	if p := m.proc; p != nil && !isDone(p.done) {
+		s.Running = true
+		s.PID = p.pid
+		s.StartedAt = p.startedAt
+	}
+	return s
+}
+
+func (m *Manager) delay(ctx context.Context, tag, testURL string, timeout time.Duration) (int, error) {
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ms := timeout.Milliseconds()
+	if ms > 32767 { // sing-box parses timeout as int16
+		ms = 32767
+		timeout = time.Duration(ms) * time.Millisecond
+	}
+	u := fmt.Sprintf("http://%s/proxies/%s/delay?timeout=%d&url=%s",
+		m.opts.ClashAPI, url.PathEscape(tag), ms, url.QueryEscape(testURL))
+	ctx, cancel := context.WithTimeout(ctx, timeout+2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0, err
+	}
+	m.auth(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var r struct {
+		Delay   int    `json:"delay"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &r)
+	if resp.StatusCode != http.StatusOK {
+		msg := r.Message
+		if msg == "" {
+			msg = strings.TrimSpace(string(body))
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return 0, fmt.Errorf("delay test %q: %s", tag, msg)
+	}
+	if r.Delay <= 0 {
+		// sing-box reports whole milliseconds; a sub-millisecond loopback
+		// test yields 0, which callers would mistake for "no result".
+		return 1, nil
+	}
+	return r.Delay, nil
+}
+
+// ---------------------------------------------------------------------------
+// Internals
+// ---------------------------------------------------------------------------
+
+func (m *Manager) fail(err error) error {
+	m.stMu.Lock()
+	m.lastError = err.Error()
+	m.stMu.Unlock()
+	return err
+}
+
+func (m *Manager) auth(req *http.Request) {
+	if m.opts.Secret != "" {
+		req.Header.Set("Authorization", "Bearer "+m.opts.Secret)
+	}
+}
+
+func (m *Manager) check(ctx context.Context, bin string, config []byte) error {
+	file := filepath.Join(m.opts.WorkDir, checkConfigName)
+	if err := os.WriteFile(file, config, 0o600); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--disable-color", "check", "-c", file, "-D", m.opts.WorkDir)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("sing-box check did not finish within %s", checkTimeout)
+	}
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return fmt.Errorf("run sing-box check: %w", err)
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		s = err.Error()
+	}
+	if len(s) > maxCheckOutput {
+		s = s[:maxCheckOutput]
+	}
+	return &CheckError{Output: s}
+}
+
+// startProcess launches sing-box with config.json. Caller holds opMu.
+//
+// Before launching it kills a sing-box orphan left in WorkDir by a previous
+// switchyard instance (recorded in the pidfile) and makes sure the Clash API
+// port is free; otherwise a foreign process would answer the readiness probe
+// in place of our child.
+func (m *Manager) startProcess(bin string) (*proc, error) {
+	m.killOrphan()
+	if err := m.checkClashPortFree(); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(bin, "--disable-color", "run", "-c", m.configPath(), "-D", m.opts.WorkDir)
+	cmd.Stdout = m.log
+	cmd.Stderr = m.log
+	cmd.WaitDelay = time.Second
+	setProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start sing-box: %w", err)
+	}
+	m.stMu.Lock()
+	m.gen++
+	p := &proc{cmd: cmd, pid: cmd.Process.Pid, startedAt: time.Now(), gen: m.gen, done: make(chan struct{})}
+	m.proc = p
+	m.stMu.Unlock()
+	_ = os.WriteFile(m.pidPath(), []byte(strconv.Itoa(p.pid)), 0o600)
+	go m.watch(bin, p)
+	return p, nil
+}
+
+func (m *Manager) pidPath() string { return filepath.Join(m.opts.WorkDir, pidFileName) }
+
+// killOrphan terminates a sing-box left running from our WorkDir by an
+// earlier switchyard process (e.g. after a crash or SIGKILL). The pid is
+// only signalled if it is not our own child and its command line names our
+// config path, so a recycled pid is never touched.
+func (m *Manager) killOrphan() {
+	b, err := os.ReadFile(m.pidPath())
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		_ = os.Remove(m.pidPath())
+		return
+	}
+	m.stMu.Lock()
+	own := m.proc != nil && m.proc.pid == pid && !isDone(m.proc.done)
+	m.stMu.Unlock()
+	if own {
+		return
+	}
+	if processMatches(pid, m.configPath()) {
+		killPID(pid, stopGrace)
+	}
+	_ = os.Remove(m.pidPath())
+}
+
+// checkClashPortFree fails with a StartError if something already listens on
+// the Clash API address.
+func (m *Manager) checkClashPortFree() error {
+	if m.opts.ClashAPI == "" {
+		return nil
+	}
+	var l net.Listener
+	var err error
+	// The previous child may take a moment to release the socket.
+	for i := 0; i < 10; i++ {
+		l, err = net.Listen("tcp", m.opts.ClashAPI)
+		if err == nil {
+			l.Close()
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return &StartError{Output: fmt.Sprintf("clash api port %s in use (another sing-box or service is listening): %v", m.opts.ClashAPI, err)}
+}
+
+// stopProcess terminates the current child, if any. Caller holds opMu.
+func (m *Manager) stopProcess() {
+	m.stMu.Lock()
+	m.gen++
+	p := m.proc
+	if p != nil {
+		p.expected = true
+	}
+	m.stMu.Unlock()
+	if p == nil || isDone(p.done) {
+		return
+	}
+	_ = signalTerm(p.cmd)
+	select {
+	case <-p.done:
+	case <-time.After(stopGrace):
+		_ = signalKill(p.cmd)
+		<-p.done
+	}
+}
+
+func (m *Manager) watch(bin string, p *proc) {
+	p.waitErr = p.cmd.Wait()
+	if m.pidPathMatches(p.pid) {
+		_ = os.Remove(m.pidPath())
+	}
+	close(p.done)
+
+	m.stMu.Lock()
+	if p.expected || m.stopped || m.gen != p.gen {
+		m.stMu.Unlock()
+		return
+	}
+	if time.Since(p.startedAt) >= stableRun {
+		m.failures = 0
+	}
+	m.failures++
+	backoff := time.Second << min(m.failures-1, 5)
+	if backoff > maxBackoff {
+		backoff = maxBackoff
+	}
+	m.lastError = fmt.Sprintf("sing-box exited unexpectedly (%v); restarting in %s", p.waitErr, backoff)
+	gen := p.gen
+	m.stMu.Unlock()
+
+	for {
+		time.Sleep(backoff)
+
+		m.opMu.Lock()
+		m.stMu.Lock()
+		abort := m.stopped || m.gen != gen
+		m.stMu.Unlock()
+		if abort {
+			m.opMu.Unlock()
+			return
+		}
+		_, err := m.startProcess(bin)
+		if err == nil {
+			m.opMu.Unlock()
+			return // the new process has its own watcher
+		}
+		m.stMu.Lock()
+		m.failures++
+		backoff = min(time.Second<<min(m.failures-1, 5), maxBackoff)
+		m.lastError = fmt.Sprintf("restart failed (%v); retrying in %s", err, backoff)
+		m.stMu.Unlock()
+		m.opMu.Unlock()
+	}
+}
+
+func (m *Manager) pidPathMatches(pid int) bool {
+	b, err := os.ReadFile(m.pidPath())
+	return err == nil && strings.TrimSpace(string(b)) == strconv.Itoa(pid)
+}
+
+// waitReady polls the Clash API until it answers, the process exits, or the
+// timeout elapses.
+func (m *Manager) waitReady(ctx context.Context, p *proc) error {
+	deadline := time.Now().Add(m.readyTimeout)
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	for {
+		if isDone(p.done) {
+			return fmt.Errorf("sing-box exited: %v", p.waitErr)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+m.opts.ClashAPI+"/version", nil)
+		m.auth(req)
+		if resp, err := client.Do(req); err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				// Make sure it is our child answering, not a foreign
+				// process that will make ours fail to bind and exit.
+				select {
+				case <-p.done:
+					return fmt.Errorf("sing-box exited: %v", p.waitErr)
+				case <-time.After(reprobeDelay):
+				}
+				if m.probe(ctx, client) && !isDone(p.done) {
+					return nil
+				}
+				if isDone(p.done) {
+					return fmt.Errorf("sing-box exited: %v", p.waitErr)
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("clash api at %s did not answer within %s", m.opts.ClashAPI, m.readyTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.done:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (m *Manager) probe(ctx context.Context, client *http.Client) bool {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+m.opts.ClashAPI+"/version", nil)
+	m.auth(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func isDone(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+func writeAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ---------------------------------------------------------------------------
+// Output ring buffer
+// ---------------------------------------------------------------------------
+
+type ringLog struct {
+	mu      sync.Mutex
+	fwd     io.Writer
+	lines   []string
+	size    int
+	seq     uint64 // total complete lines ever written
+	partial []byte
+}
+
+func newRingLog(size int, fwd interface{ Write([]byte) (int, error) }) *ringLog {
+	r := &ringLog{size: size}
+	if fwd != nil {
+		r.fwd = fwd
+	}
+	return r
+}
+
+func (r *ringLog) Write(b []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fwd != nil {
+		_, _ = r.fwd.Write(b)
+	}
+	data := append(r.partial, b...)
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break
+		}
+		r.push(strings.TrimRight(string(data[:i]), "\r"))
+		data = data[i+1:]
+	}
+	if len(data) > 8192 { // flush very long unterminated lines
+		r.push(string(data))
+		data = nil
+	}
+	r.partial = append([]byte(nil), data...)
+	return len(b), nil
+}
+
+func (r *ringLog) push(line string) {
+	if len(r.lines) < r.size {
+		r.lines = append(r.lines, line)
+	} else {
+		copy(r.lines, r.lines[1:])
+		r.lines[len(r.lines)-1] = line
+	}
+	r.seq++
+}
+
+func (r *ringLog) mark() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.seq
+}
+
+// since returns up to n of the most recent lines written after mark,
+// including any pending partial line.
+func (r *ringLog) since(mark uint64, n int) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	avail := int(r.seq - mark)
+	if avail > len(r.lines) {
+		avail = len(r.lines)
+	}
+	out := append([]string(nil), r.lines[len(r.lines)-avail:]...)
+	if len(r.partial) > 0 {
+		out = append(out, string(r.partial))
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out
+}

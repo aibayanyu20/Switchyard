@@ -1,0 +1,514 @@
+package compiler
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"switchyard/internal/linkparse"
+	"switchyard/internal/model"
+)
+
+const (
+	inboundTag    = "in-proxy"
+	dnsDirectTag  = "dns-direct"
+	dnsLocalTag   = "dns-local"
+	defaultDNS    = "223.5.5.5"
+	defaultLogLvl = "warn"
+)
+
+func validationErrorString(e *ValidationError) string {
+	if e == nil || len(e.Problems) == 0 {
+		return "配置校验失败"
+	}
+	return strings.Join(e.Problems, "; ")
+}
+
+func outboundTag(r model.OutboundRef) string {
+	if id, ok := r.NodeID(); ok {
+		return "node-" + strconv.FormatInt(id, 10)
+	}
+	return string(r)
+}
+
+// ---------------------------------------------------------------------------
+// sing-box JSON shapes (field order here = output order)
+// ---------------------------------------------------------------------------
+
+type sbConfig struct {
+	Log          sbLog             `json:"log"`
+	DNS          sbDNS             `json:"dns"`
+	Inbounds     []sbInbound       `json:"inbounds"`
+	Outbounds    []json.RawMessage `json:"outbounds"`
+	Route        sbRoute           `json:"route"`
+	Experimental *sbExperimental   `json:"experimental,omitempty"`
+}
+
+type sbLog struct {
+	Level     string `json:"level"`
+	Timestamp bool   `json:"timestamp"`
+}
+
+type sbDNS struct {
+	Servers []sbDNSServer `json:"servers"`
+	Final   string        `json:"final"`
+}
+
+type sbDNSServer struct {
+	Type           string `json:"type"`
+	Tag            string `json:"tag"`
+	Server         string `json:"server,omitempty"`
+	ServerPort     int    `json:"server_port,omitempty"`
+	Path           string `json:"path,omitempty"`
+	DomainResolver string `json:"domain_resolver,omitempty"`
+}
+
+type sbInbound struct {
+	Type       string   `json:"type"`
+	Tag        string   `json:"tag"`
+	Listen     string   `json:"listen"`
+	ListenPort int      `json:"listen_port"`
+	Users      []sbUser `json:"users"`
+}
+
+type sbUser struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type sbRoute struct {
+	Rules                 []sbRule    `json:"rules"`
+	RuleSet               []sbRuleSet `json:"rule_set,omitempty"`
+	Final                 string      `json:"final,omitempty"`
+	DefaultDomainResolver string      `json:"default_domain_resolver"`
+}
+
+type sbRule struct {
+	Inbound       []string `json:"inbound,omitempty"`
+	AuthUser      []string `json:"auth_user,omitempty"`
+	Domain        []string `json:"domain,omitempty"`
+	DomainSuffix  []string `json:"domain_suffix,omitempty"`
+	DomainKeyword []string `json:"domain_keyword,omitempty"`
+	DomainRegex   []string `json:"domain_regex,omitempty"`
+	IPCIDR        []string `json:"ip_cidr,omitempty"`
+	RuleSet       []string `json:"rule_set,omitempty"`
+	Port          []int    `json:"port,omitempty"`
+	PortRange     []string `json:"port_range,omitempty"`
+	Network       string   `json:"network,omitempty"`
+	Action        string   `json:"action"`
+	Outbound      string   `json:"outbound,omitempty"`
+}
+
+type sbRuleSet struct {
+	Type           string `json:"type"`
+	Tag            string `json:"tag"`
+	Format         string `json:"format"`
+	URL            string `json:"url"`
+	DownloadDetour string `json:"download_detour"`
+	UpdateInterval string `json:"update_interval"`
+}
+
+type sbExperimental struct {
+	ClashAPI  *sbClashAPI `json:"clash_api,omitempty"`
+	CacheFile sbCacheFile `json:"cache_file"`
+}
+
+type sbClashAPI struct {
+	ExternalController string `json:"external_controller"`
+	Secret             string `json:"secret"`
+}
+
+type sbCacheFile struct {
+	Enabled bool   `json:"enabled"`
+	Path    string `json:"path"`
+}
+
+// ---------------------------------------------------------------------------
+// Compile
+// ---------------------------------------------------------------------------
+
+func compile(in Input) ([]byte, error) {
+	v := &validator{}
+	devices := enabledDevicesSorted(in.Devices)
+	nodesByID := make(map[int64]model.Node, len(in.Nodes))
+	for _, n := range in.Nodes {
+		nodesByID[n.ID] = n
+	}
+
+	s := in.Settings
+	v.validateSettings(s, nodesByID)
+	v.validateDevices(in.Devices, devices, nodesByID)
+
+	dnsServers, err := buildDNS(s.DNSDirect)
+	if err != nil {
+		v.add("DNS 服务器 %q 无效: %v", s.DNSDirect, err)
+	}
+
+	// Which nodes to emit: every enabled node, plus disabled ones referenced
+	// by an enabled device (or by the rule-set detour).
+	referenced := map[int64]bool{}
+	markRef := func(r model.OutboundRef) {
+		if id, ok := r.NodeID(); ok {
+			referenced[id] = true
+		}
+	}
+	markRef(s.RuleSetDetour)
+	for _, d := range devices {
+		markRef(d.DefaultOutbound)
+		for _, r := range d.Rules {
+			if r.Enabled {
+				markRef(r.Outbound)
+			}
+		}
+	}
+	nodes := slices.Clone(in.Nodes)
+	slices.SortFunc(nodes, func(a, b model.Node) int { return cmpInt64(a.ID, b.ID) })
+	outbounds := []json.RawMessage{json.RawMessage(`{"type":"direct","tag":"direct"}`)}
+	for _, n := range nodes {
+		if !n.Enabled && !referenced[n.ID] {
+			continue
+		}
+		raw, err := nodeOutbound(n)
+		if err != nil {
+			v.add("节点 #%d %s: %v", n.ID, n.Name, err)
+			continue
+		}
+		outbounds = append(outbounds, raw)
+	}
+
+	// Rule-sets referenced by enabled rules of enabled devices.
+	var geosites, geoips []string
+	for _, d := range devices {
+		for _, r := range d.Rules {
+			if !r.Enabled {
+				continue
+			}
+			geosites = append(geosites, r.Match.Geosite...)
+			geoips = append(geoips, r.Match.GeoIP...)
+		}
+	}
+	geosites, geoips = uniqSorted(geosites), uniqSorted(geoips)
+	if len(geosites) > 0 && !strings.Contains(s.GeositeURL, "{name}") {
+		v.add("设置: geosite 下载地址 %q 必须包含 {name}", s.GeositeURL)
+	}
+	if len(geoips) > 0 && !strings.Contains(s.GeoIPURL, "{name}") {
+		v.add("设置: geoip 下载地址 %q 必须包含 {name}", s.GeoIPURL)
+	}
+
+	if len(v.problems) > 0 {
+		return nil, &ValidationError{Problems: v.problems}
+	}
+
+	detour := outboundTag(s.RuleSetDetour)
+	if s.RuleSetDetour == "" {
+		detour = "direct"
+	}
+	var ruleSets []sbRuleSet
+	for _, name := range geosites {
+		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geosite-" + name, Format: "binary",
+			URL: strings.ReplaceAll(s.GeositeURL, "{name}", name), DownloadDetour: detour, UpdateInterval: "1d"})
+	}
+	for _, name := range geoips {
+		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geoip-" + name, Format: "binary",
+			URL: strings.ReplaceAll(s.GeoIPURL, "{name}", name), DownloadDetour: detour, UpdateInterval: "1d"})
+	}
+
+	cfg := sbConfig{
+		Log:       sbLog{Level: logLevel(s.LogLevel), Timestamp: true},
+		DNS:       sbDNS{Servers: dnsServers, Final: dnsDirectTag},
+		Inbounds:  []sbInbound{},
+		Outbounds: outbounds,
+		Route: sbRoute{
+			Rules:                 []sbRule{},
+			RuleSet:               ruleSets,
+			DefaultDomainResolver: dnsDirectTag,
+		},
+	}
+
+	// SECURITY: a mixed inbound with no users is an open proxy. With zero
+	// enabled devices there is no inbound at all.
+	if len(devices) > 0 {
+		users := make([]sbUser, 0, len(devices))
+		for _, d := range devices {
+			users = append(users, sbUser{Username: d.Username, Password: d.Password})
+		}
+		cfg.Inbounds = append(cfg.Inbounds, sbInbound{Type: "mixed", Tag: inboundTag,
+			Listen: s.ProxyListen, ListenPort: s.ProxyPort, Users: users})
+
+		rules := []sbRule{
+			// SECURITY: devices must not reach the router host's own
+			// loopback services (admin API, Clash API, anything bound to
+			// localhost) or the proxy listen address itself.
+			{Inbound: []string{inboundTag}, Domain: []string{"localhost"}, DomainSuffix: []string{".localhost"},
+				IPCIDR: selfCIDRs(s.ProxyListen, in.ClashAPIListen), Action: "reject"},
+			// Sniff only IP destinations. For a domain destination (SOCKS5h /
+			// HTTP CONNECT host) routing must use the requested name, not a
+			// sniffed Host / SNI that the client controls. With no resolve
+			// action, ip_cidr never matches a domain destination.
+			{Inbound: []string{inboundTag}, IPCIDR: []string{"0.0.0.0/0", "::/0"}, Action: "sniff"},
+		}
+		for _, d := range devices {
+			for _, r := range d.Rules {
+				if !r.Enabled {
+					continue
+				}
+				rules = append(rules, buildRule(d.Username, r))
+			}
+			fb := sbRule{AuthUser: []string{d.Username}}
+			setAction(&fb, d.DefaultOutbound)
+			rules = append(rules, fb)
+		}
+		rules = append(rules, sbRule{Inbound: []string{inboundTag}, Action: "reject"})
+		cfg.Route.Rules = rules
+	}
+
+	if in.ClashAPIListen != "" || in.ClashAPISecret != "" {
+		cfg.Experimental = &sbExperimental{
+			ClashAPI:  &sbClashAPI{ExternalController: in.ClashAPIListen, Secret: in.ClashAPISecret},
+			CacheFile: sbCacheFile{Enabled: true, Path: "cache.db"},
+		}
+	} else {
+		cfg.Experimental = &sbExperimental{CacheFile: sbCacheFile{Enabled: true, Path: "cache.db"}}
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(cfg); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func buildRule(username string, r model.Rule) sbRule {
+	m := r.Match
+	out := sbRule{
+		AuthUser:      []string{username},
+		Domain:        lowerAll(m.Domain),
+		DomainSuffix:  lowerAll(m.DomainSuffix),
+		DomainKeyword: lowerAll(m.DomainKeyword),
+		DomainRegex:   m.DomainRegex,
+		IPCIDR:        m.IPCIDR,
+		Port:          m.Port,
+		PortRange:     m.PortRange,
+		Network:       m.Network,
+	}
+	for _, g := range m.Geosite {
+		out.RuleSet = append(out.RuleSet, "geosite-"+g)
+	}
+	for _, g := range m.GeoIP {
+		out.RuleSet = append(out.RuleSet, "geoip-"+g)
+	}
+	setAction(&out, r.Outbound)
+	return out
+}
+
+// lowerAll lowercases domain matcher values: sing-box lowercases the
+// destination host but compares rule values verbatim, so an uppercase value
+// would silently never match.
+func lowerAll(list []string) []string {
+	if list == nil {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, s := range list {
+		out[i] = strings.ToLower(s)
+	}
+	return out
+}
+
+func setAction(r *sbRule, ref model.OutboundRef) {
+	if ref == model.OutboundBlock {
+		r.Action = "reject"
+		return
+	}
+	r.Action = "route"
+	r.Outbound = outboundTag(ref)
+}
+
+// selfCIDRs lists the destinations that point back at the router host:
+// loopback, plus the proxy listen IP and the Clash API IP when they are a
+// specific (non-unspecified) address.
+func selfCIDRs(listen, clashAPI string) []string {
+	out := []string{"127.0.0.0/8", "::1/128"}
+	add := func(host string) {
+		a, err := netip.ParseAddr(strings.Trim(host, "[]"))
+		if err != nil {
+			return
+		}
+		a = a.Unmap()
+		if a.IsUnspecified() || a.IsLoopback() {
+			return
+		}
+		p := netip.PrefixFrom(a, a.BitLen()).String()
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	add(listen)
+	if h, _, err := net.SplitHostPort(clashAPI); err == nil {
+		add(h)
+	}
+	return out
+}
+
+func nodeOutbound(n model.Node) (json.RawMessage, error) {
+	if err := linkparse.CheckOutbound(n.Outbound); err != nil {
+		return nil, err
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(n.Outbound, &obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("outbound 不是 JSON 对象")
+	}
+	var typ string
+	if err := json.Unmarshal(obj["type"], &typ); err != nil || typ == "" {
+		return nil, fmt.Errorf("outbound 缺少 \"type\"")
+	}
+	tag, _ := json.Marshal(outboundTag(model.NodeRef(n.ID)))
+	obj["tag"] = tag
+	// Put type and tag first for readability; the rest sorted by key.
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		if k != "type" && k != "tag" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	var b bytes.Buffer
+	b.WriteString(`{"type":`)
+	b.Write(obj["type"])
+	b.WriteString(`,"tag":`)
+	b.Write(tag)
+	for _, k := range keys {
+		kb, _ := json.Marshal(k)
+		b.WriteByte(',')
+		b.Write(kb)
+		b.WriteByte(':')
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, obj[k]); err != nil {
+			return nil, fmt.Errorf("outbound 字段 %q 无效", k)
+		}
+		b.Write(compact.Bytes())
+	}
+	b.WriteByte('}')
+	return b.Bytes(), nil
+}
+
+// buildDNS turns Settings.DNSDirect into typed sing-box DNS servers.
+func buildDNS(spec string) ([]sbDNSServer, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		spec = defaultDNS
+	}
+	srv := sbDNSServer{Tag: dnsDirectTag}
+	var host, port string
+	if !strings.Contains(spec, "://") {
+		srv.Type = "udp"
+		host, port = splitHostPortLoose(spec)
+	} else {
+		u, err := url.Parse(spec)
+		if err != nil {
+			return nil, err
+		}
+		switch u.Scheme {
+		case "udp", "tcp", "tls", "quic", "https", "h3":
+		default:
+			return nil, fmt.Errorf("不支持的协议 %q（支持 udp/tcp/tls/quic/https/h3）", u.Scheme)
+		}
+		srv.Type = u.Scheme
+		host, port = u.Hostname(), u.Port()
+		if u.Scheme == "https" || u.Scheme == "h3" {
+			if u.Path != "" && u.Path != "/dns-query" {
+				srv.Path = u.Path
+			}
+		} else if u.Path != "" && u.Path != "/" {
+			return nil, fmt.Errorf("%s 地址不能带路径", u.Scheme)
+		}
+	}
+	if host == "" {
+		return nil, fmt.Errorf("缺少主机")
+	}
+	srv.Server = host
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("端口 %q 无效", port)
+		}
+		srv.ServerPort = p
+	}
+	servers := []sbDNSServer{srv}
+	if net.ParseIP(host) == nil {
+		if !validHostname(host) {
+			return nil, fmt.Errorf("主机 %q 无效", host)
+		}
+		// A DNS server addressed by name needs a bootstrap resolver.
+		servers[0].DomainResolver = dnsLocalTag
+		servers = append(servers, sbDNSServer{Type: "local", Tag: dnsLocalTag})
+	}
+	return servers, nil
+}
+
+func splitHostPortLoose(s string) (host, port string) {
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		return h, p
+	}
+	return strings.Trim(s, "[]"), ""
+}
+
+func validHostname(h string) bool {
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func logLevel(l string) string {
+	if l == "" {
+		return defaultLogLvl
+	}
+	return l
+}
+
+func enabledDevicesSorted(all []model.Device) []model.Device {
+	var out []model.Device
+	for _, d := range all {
+		if d.Enabled {
+			out = append(out, d)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b model.Device) int { return cmpInt64(a.ID, b.ID) })
+	return out
+}
+
+func uniqSorted(s []string) []string {
+	s = slices.Clone(s)
+	slices.Sort(s)
+	return slices.Compact(s)
+}
+
+func cmpInt64(a, b int64) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}

@@ -1,0 +1,396 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"unicode/utf8"
+
+	"switchyard/internal/compiler"
+	"switchyard/internal/linkparse"
+	"switchyard/internal/model"
+)
+
+const maxNodeName = 128
+
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
+	nodes, err := s.st.ListNodes(r.Context())
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nonNilNodes(nodes)})
+}
+
+func nonNilNodes(n []model.Node) []model.Node {
+	if n == nil {
+		return []model.Node{}
+	}
+	return n
+}
+
+func nonNilLineErrs(e []linkparse.LineError) []linkparse.LineError {
+	if e == nil {
+		return []linkparse.LineError{}
+	}
+	return e
+}
+
+type importBody struct {
+	Text   string `json:"text"`
+	Source string `json:"source"`
+}
+
+func decodeImport(w http.ResponseWriter, r *http.Request) (importBody, bool) {
+	var b importBody
+	if !decodeJSON(w, r, maxImportBytes, &b) {
+		return b, false
+	}
+	if len(b.Text) > maxImportText {
+		writeError(w, http.StatusRequestEntityTooLarge, "导入内容超过 1 MB")
+		return b, false
+	}
+	if strings.TrimSpace(b.Text) == "" {
+		writeProblems(w, "导入内容为空", nil)
+		return b, false
+	}
+	b.Source = strings.TrimSpace(b.Source)
+	return b, true
+}
+
+func (s *Server) handleParseNodes(w http.ResponseWriter, r *http.Request) {
+	b, ok := decodeImport(w, r)
+	if !ok {
+		return
+	}
+	nodes, errs := linkparse.Parse(b.Text)
+	for i := range nodes {
+		nodes[i].Source = b.Source
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nonNilNodes(nodes), "errors": nonNilLineErrs(errs)})
+}
+
+func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
+	b, ok := decodeImport(w, r)
+	if !ok {
+		return
+	}
+	nodes, errs := linkparse.Parse(b.Text)
+	if len(nodes) == 0 {
+		problems := make([]string, 0, len(errs))
+		for _, e := range errs {
+			problems = append(problems, fmt.Sprintf("第 %d 行: %s", e.Line, e.Error))
+		}
+		if len(problems) == 0 {
+			problems = nil
+		}
+		writeProblems(w, "没有解析到任何节点", problems)
+		return
+	}
+	for i := range nodes {
+		nodes[i].Source = b.Source
+		nodes[i].Enabled = true
+		nodes[i].Name = truncRunes(strings.TrimSpace(nodes[i].Name), maxNodeName)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := ctxNoCancel(r)
+	nodes, rejected, problems, err := s.vetImport(ctx, nodes)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if problems != nil {
+		writeProblems(w, "导入的节点未通过校验", problems)
+		return
+	}
+	errs = append(errs, rejected...)
+	if len(nodes) == 0 {
+		ps := make([]string, 0, len(rejected))
+		for _, e := range rejected {
+			ps = append(ps, e.Input+": "+e.Error)
+		}
+		writeProblems(w, "没有可导入的节点", ps)
+		return
+	}
+	saved, err := s.st.CreateNodes(ctx, nodes)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	src := b.Source
+	if src == "" {
+		src = "手动"
+	}
+	apply := s.applyLocked(ctx, fmt.Sprintf("导入 %d 个节点（%s）", len(saved), src))
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": nonNilNodes(saved), "errors": nonNilLineErrs(errs), "apply": apply})
+}
+
+type nodeBody struct {
+	Name     string          `json:"name"`
+	Source   string          `json:"source"`
+	Outbound json.RawMessage `json:"outbound"`
+	Enabled  *bool           `json:"enabled"`
+}
+
+// normalizeOutbound checks the outbound is a JSON object with a string
+// "type" and strips any "tag".
+func normalizeOutbound(raw json.RawMessage) (json.RawMessage, []string) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, []string{"outbound 必须是 JSON 对象"}
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return nil, []string{"outbound 不是合法 JSON 对象：" + err.Error()}
+	}
+	var typ string
+	if err := json.Unmarshal(obj["type"], &typ); err != nil || strings.TrimSpace(typ) == "" {
+		return nil, []string{`outbound 缺少字符串字段 "type"`}
+	}
+	if _, has := obj["tag"]; has {
+		delete(obj, "tag")
+		out, err := json.Marshal(obj)
+		if err != nil {
+			return nil, []string{err.Error()}
+		}
+		return out, nil
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, trimmed); err != nil {
+		return nil, []string{err.Error()}
+	}
+	return buf.Bytes(), nil
+}
+
+// buildNode validates the body and returns a node (ID = id) or problems.
+func (s *Server) buildNode(ctx context.Context, b nodeBody, id int64) (model.Node, []string, error) {
+	n := model.Node{ID: id, Source: strings.TrimSpace(b.Source), Enabled: true}
+	if b.Enabled != nil {
+		n.Enabled = *b.Enabled
+	}
+	out, problems := normalizeOutbound(b.Outbound)
+	if problems != nil {
+		return n, problems, nil
+	}
+	if p := forbiddenFieldProblems(out); p != nil {
+		return n, p, nil
+	}
+	n.Outbound = out
+	if err := n.SummarizeOutbound(); err != nil {
+		return n, []string{err.Error()}, nil
+	}
+	n.Name = strings.TrimSpace(b.Name)
+	if n.Name == "" {
+		n.Name = fmt.Sprintf("%s-%s:%d", n.Protocol, n.Server, n.Port)
+	}
+	if utf8.RuneCountInString(n.Name) > maxNodeName {
+		problems = append(problems, fmt.Sprintf("节点名称最多 %d 个字符", maxNodeName))
+	}
+	if utf8.RuneCountInString(n.Source) > maxNodeName {
+		problems = append(problems, fmt.Sprintf("来源最多 %d 个字符", maxNodeName))
+	}
+	if problems != nil {
+		return n, problems, nil
+	}
+
+	// Compile a candidate: settings + all nodes with this one (forced
+	// enabled so it is emitted) and no devices.
+	in, err := s.snapshot(ctx)
+	if err != nil {
+		return n, nil, err
+	}
+	cand := n
+	cand.Enabled = true
+	var maxID int64
+	nodes := make([]model.Node, 0, len(in.Nodes)+1)
+	for _, x := range in.Nodes {
+		maxID = max(maxID, x.ID)
+		if x.ID != id {
+			nodes = append(nodes, x)
+		}
+	}
+	if cand.ID == 0 {
+		cand.ID = maxID + 1
+	}
+	in.Nodes = append(nodes, cand)
+	in.Devices = nil
+	return n, s.fullCheck(ctx, in), nil
+}
+
+func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
+	var b nodeBody
+	if !decodeJSON(w, r, maxBodyBytes, &b) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := ctxNoCancel(r)
+	n, problems, err := s.buildNode(ctx, b, 0)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if problems != nil {
+		writeProblems(w, "节点校验失败", problems)
+		return
+	}
+	saved, err := s.st.CreateNodes(ctx, []model.Node{n})
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	apply := s.applyLocked(ctx, "新增节点 "+saved[0].Name)
+	writeJSON(w, http.StatusOK, map[string]any{"node": saved[0], "apply": apply})
+}
+
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var b nodeBody
+	if !decodeJSON(w, r, maxBodyBytes, &b) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := ctxNoCancel(r)
+	if _, err := s.st.GetNode(ctx, id); err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	n, problems, err := s.buildNode(ctx, b, id)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if problems != nil {
+		writeProblems(w, "节点校验失败", problems)
+		return
+	}
+	saved, err := s.st.UpdateNode(ctx, n)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	apply := s.applyLocked(ctx, "修改节点 "+saved.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"node": saved, "apply": apply})
+}
+
+func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := ctxNoCancel(r)
+	n, err := s.st.GetNode(ctx, id)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if err := s.st.DeleteNode(ctx, id); err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	apply := s.applyLocked(ctx, "删除节点 "+n.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"apply": apply})
+}
+
+type latencyResult struct {
+	ID        int64  `json:"id"`
+	LatencyMs int    `json:"latencyMs"`
+	Error     string `json:"error,omitempty"`
+}
+
+func (s *Server) handleLatency(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		IDs []int64 `json:"ids"`
+	}
+	if r.ContentLength != 0 {
+		if !decodeJSON(w, r, maxBodyBytes, &b) {
+			return
+		}
+	}
+	if !s.rt.Status().Running {
+		writeError(w, http.StatusServiceUnavailable, "sing-box 未运行")
+		return
+	}
+	ctx := r.Context()
+	nodes, err := s.st.ListNodes(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	var ids []int64
+	if len(b.IDs) == 0 {
+		for _, n := range nodes {
+			if n.Enabled {
+				ids = append(ids, n.ID)
+			}
+		}
+	} else {
+		known := map[int64]bool{}
+		for _, n := range nodes {
+			known[n.ID] = true
+		}
+		seen := map[int64]bool{}
+		for _, id := range b.IDs {
+			if !known[id] {
+				writeError(w, http.StatusNotFound, fmt.Sprintf("未找到：节点 %d", id))
+				return
+			}
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+
+	results := make([]latencyResult, len(ids))
+	sem := make(chan struct{}, latencyWorkers)
+	var wg sync.WaitGroup
+	bg := context.WithoutCancel(ctx)
+	for i, id := range ids {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			ms, err := s.rt.Delay(ctx, compiler.OutboundTag(model.NodeRef(id)), st.LatencyTestURL, latencyTimeout)
+			res := latencyResult{ID: id, LatencyMs: ms}
+			if err != nil {
+				res.LatencyMs = -1
+				res.Error = err.Error()
+			}
+			if ctx.Err() == nil || err == nil {
+				if serr := s.st.SetNodeLatency(bg, id, res.LatencyMs); serr != nil {
+					s.log.Warn("store latency", "node", id, "err", serr)
+				}
+			}
+			results[i] = res
+		}()
+	}
+	wg.Wait()
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func truncRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n])
+}

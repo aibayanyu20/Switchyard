@@ -42,7 +42,14 @@ func OutboundTag(r model.OutboundRef) string { return outboundTag(r) }
 //
 // Geosite / GeoIP matchers cannot be evaluated offline: a rule that would
 // otherwise depend on them sets Uncertain=true and evaluation continues as if
-// it did NOT match, collecting it in result.Uncertain.
+// it did NOT match, collecting it in result.Uncertain. For an IP target, a
+// rule whose domain/geosite matchers would otherwise not match is also
+// Uncertain, since the compiled config sniffs HTTP Host / TLS SNI first.
+// A disabled device yields RuleIndex -1 and Outbound "block" (its
+// connections fail authentication). A loopback target (localhost,
+// *.localhost, 127.0.0.0/8, ::1) also yields RuleIndex -1 and "block": the
+// compiled config rejects it before any device rule. (The proxy listen IP and
+// Clash API IP are rejected too, but Explain does not see Settings.)
 func Explain(d model.Device, target string) ExplainResult { return explain(d, target) }
 
 type ExplainResult struct {
@@ -52,5 +59,5 @@ type ExplainResult struct {
 	RuleIndex int               `json:"ruleIndex"` // 0-based index into d.Rules; -1 = fell through to default
 	Outbound  model.OutboundRef `json:"outbound"`
 	Reason    string            `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
-	Uncertain []int             `json:"uncertain"` // indices of earlier rules skipped because they use geosite/geoip
+	Uncertain []int             `json:"uncertain"` // indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
 }

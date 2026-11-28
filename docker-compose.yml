@@ -1,0 +1,16 @@
+services:
+  switchyard:
+    build: .
+    image: switchyard:latest
+    container_name: switchyard
+    restart: unless-stopped
+    # host networking: the proxy port (default 1080) and the UI (8880) are
+    # reachable on the host's own addresses without extra port mappings.
+    network_mode: host
+    volumes:
+      - ./data:/data
+    environment:
+      # Used only on first start, when no admin password is stored yet.
+      SWITCHYARD_ADMIN_PASSWORD: ${SWITCHYARD_ADMIN_PASSWORD:-}
+      TZ: Asia/Shanghai
+    command: ["-data", "/data", "-sing-box", "/usr/local/bin/sing-box", "-listen", "0.0.0.0:8880"]

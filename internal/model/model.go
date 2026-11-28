@@ -227,6 +227,15 @@ type Settings struct {
 	// URL used for latency tests.
 	LatencyTestURL string `json:"latencyTestUrl"` // default https://www.gstatic.com/generate_204
 
+	// URL fetched through a device's own credentials by "检测连接" to learn
+	// the exit IP. Must return Cloudflare-trace style "key=value" lines
+	// (ip=, loc=, colo=) or a plain IP as the whole body.
+	ExitCheckURL string `json:"exitCheckUrl"` // default https://www.cloudflare.com/cdn-cgi/trace
+
+	// User-Agent sent when fetching a subscription URL. Many providers pick
+	// the response format from it; "clash.meta" yields Clash YAML.
+	SubscriptionUA string `json:"subscriptionUa"` // default "clash.meta"
+
 	LogLevel string `json:"logLevel"` // sing-box log level, default "warn"
 }
 
@@ -241,6 +250,8 @@ func DefaultSettings() Settings {
 		GeoIPURL:       "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-{name}.srs",
 		RuleSetDetour:  OutboundDirect,
 		LatencyTestURL: "https://www.gstatic.com/generate_204",
+		ExitCheckURL:   "https://www.cloudflare.com/cdn-cgi/trace",
+		SubscriptionUA: "clash.meta",
 		LogLevel:       "warn",
 	}
 }

@@ -394,7 +394,7 @@ pre.code{background:var(--code-bg);border:1px solid var(--line);border-radius:10
         <tr><td><b>节点组</b></td><td>类型（手动选择 / 自动测速 / 故障转移）、成员或筛选条件</td><td>成员可以写正则筛选，例如 <code>^美国</code>，订阅更新后自动跟进</td></tr>
         <tr><td><b>设备</b></td><td>名称、接入方式、身份（账号 / IP / MAC / peer）、默认出口、规则模板</td><td>界面的中心对象</td></tr>
         <tr><td><b>规则模板</b></td><td>有序规则列表</td><td>多台设备共用，比如“国内直连”“去广告”；设备可以继承一个模板，再加自己的规则</td></tr>
-        <tr><td><b>规则</b></td><td>匹配条件（域名后缀 / 关键词 / geosite / geoip / IP 段 / 端口 / 协议）、出口</td><td>同一条规则内条件取“与”，规则之间按顺序首个命中</td></tr>
+        <tr><td><b>规则</b></td><td>匹配条件（域名后缀 / 关键词 / geosite / geoip / IP 段 / 端口 / 协议）、出口</td><td>同一条规则内：目标类条件（域名 / geosite / geoip / IP 段）之间取“或”，再与端口、协议取“与”；规则之间按顺序首个命中。IP 段和 geoip 只对目标是 IP 的连接生效</td></tr>
       </tbody>
     </table></div>
     <h3>每台设备的匹配顺序</h3>

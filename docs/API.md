@@ -8,6 +8,11 @@ names and shapes come from `internal/model` (camelCase JSON tags).
 - **Auth**: every endpoint except `POST /api/auth/login`, `GET /api/auth/state`
   and `POST /api/auth/setup` needs the `sy_session` cookie (HttpOnly, SameSite=Lax,
   Path=/, 30-day expiry). Missing/invalid → `401 {"error":"未登录"}`.
+- **CSRF**: every non-GET/HEAD/OPTIONS `/api` request (login and setup
+  included) must send a body as `Content-Type: application/json` (no
+  Content-Type → body must be empty), and when present `Origin` must match
+  `Host` (or `X-Forwarded-Host`) and `Sec-Fetch-Site` must be `same-origin` or
+  `none`. Otherwise `415` / `403`.
 - **Errors**: non-2xx responses are `{"error": "<human message>", "problems": ["..."]}`.
   `problems` is present only for validation errors (400). Status codes: 400
   validation, 401 auth, 404 not found, 409 conflict (duplicate / in use), 500 other.
@@ -58,7 +63,7 @@ The admin password may also be preset with env `SWITCHYARD_ADMIN_PASSWORD`
 | `GET /api/nodes` | – | `{"nodes": [Node]}` |
 | `POST /api/nodes/parse` | `{"text"}` | `{"nodes": [Node], "errors": [LineError]}` — preview only, nothing saved |
 | `POST /api/nodes/import` | `{"text", "source"}` | `{"nodes": [Node], "errors": [LineError], "apply"}` — saves every parsed node with `source` |
-| `POST /api/nodes` | `{"name","source","outbound","enabled"}` | `{"node": Node, "apply"}` — manual node; `outbound` is a sing-box outbound object (no tag) |
+| `POST /api/nodes` | `{"name","source","outbound","enabled"}` | `{"node": Node, "apply"}` — manual node; `outbound` is a sing-box outbound object (no tag). Allowlisted types only (socks, http, shadowsocks, vmess, trojan, naive, hysteria, vless, tuic, hysteria2, anytls, ssh) with their protocol fields plus safe dial fields; `tor`, `detour`, `domain_resolver`, `netns` and any `*_path` field (local file) are rejected |
 | `PUT /api/nodes/{id}` | same as POST | `{"node": Node, "apply"}` |
 | `DELETE /api/nodes/{id}` | – | `{"apply"}`; 409 with message naming devices if referenced |
 | `POST /api/nodes/latency` | `{"ids": [1,2]}` (empty/missing = all enabled) | `{"results": [{"id":1,"latencyMs":58}, {"id":2,"latencyMs":-1,"error":"timeout"}]}` — tests run concurrently (max 8), 5 s timeout each, results stored on the node. 503 `{"error":"sing-box 未运行"}` if not running |
@@ -103,3 +108,62 @@ network in {"", "tcp", "udp"}, geosite/geoip names `^[a-z0-9!@._-]+$`.
 
 Everything not under `/api/` is served from the embedded Vue build
 (`internal/webui/dist`); unknown paths fall back to `index.html` (SPA history mode).
+
+## Easy-mode additions (v0.2)
+
+These endpoints back the guided UI (onboarding checklist, add-device wizard,
+connection check, subscription URL import).
+
+### Server addresses
+
+`GET /api/system/addresses` →
+```json
+{ "addresses": [ { "ip": "192.168.10.2", "interface": "eth0", "family": "ipv4", "private": true } ],
+  "hostname": "vps-1" }
+```
+Non-loopback, non-link-local unicast addresses of up interfaces, IPv4 first,
+private before public. Used to offer one-click `publicHost` choices.
+
+### Device connection check
+
+`POST /api/devices/{id}/check` (no body) →
+```json
+{
+  "ok": true,
+  "exitIp": "203.0.113.7",
+  "location": "US",          // Cloudflare "loc", "" if unknown
+  "colo": "LAX",             // Cloudflare "colo", "" if unknown
+  "latencyMs": 412,          // total time of the probe request
+  "target": "www.cloudflare.com",
+  "outbound": "node:3",      // what compiler.Explain says this device uses for target
+  "reason": "无规则命中，使用默认出口",
+  "error": ""                // human message when ok=false
+}
+```
+The server makes an HTTPS request to `Settings.exitCheckUrl` **through its own
+proxy inbound using this device's username/password** (HTTP proxy CONNECT to
+the mixed port on loopback, or on `proxyListen` when that is a specific
+non-wildcard IP), 10 s timeout, body ≤ 64 KB. It parses `ip=`/`loc=`/`colo=`
+lines, or a bare IP body. Errors: `404` unknown device; `409` device disabled
+(`{"error":"设备已停用"}`); `503` sing-box not running. A failed probe (proxy
+407, upstream unreachable, block rule…) is still `200` with `ok:false` and a
+Chinese `error` explaining the likely cause (e.g. `出口为"拦截"`,
+`节点连接失败: …`).
+
+### Subscription URL import
+
+`POST /api/nodes/parse` and `POST /api/nodes/import` additionally accept
+`{"url": "https://…", ...}` **instead of** `text` (exactly one of the two;
+400 otherwise). The server fetches the URL directly (not through a node):
+http/https only, `User-Agent: Settings.subscriptionUa`, 20 s timeout, ≤ 5
+redirects, body ≤ 5 MB (413 beyond), then parses it exactly like `text`.
+Fetch failures → `502 {"error":"订阅下载失败: …"}`.
+
+Both responses then also include
+```json
+"subscription": { "url": "https://…", "upload": 1, "download": 2, "total": 3, "expire": 1767225600, "bytes": 12345 }
+```
+where upload/download/total/expire come from the `subscription-userinfo`
+response header (0 when absent; expire is a unix timestamp, 0 = none).
+For `text` input `subscription` is omitted. For `import` with `url` and an
+empty `source`, source defaults to the URL's host.
