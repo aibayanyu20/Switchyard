@@ -1,0 +1,5 @@
+# pnpm settings (read by pnpm >= 10; pnpm 11+ ignores the "pnpm" field in package.json).
+# @babel/runtime 7.29.16 was published < 1 day before v0.3.0 and trips pnpm's
+# minimumReleaseAge supply-chain check; stay on the previous release.
+overrides:
+  '@babel/runtime': 7.29.15

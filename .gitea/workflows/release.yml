@@ -53,9 +53,9 @@ jobs:
           cache: true
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v4  # version from web/package.json packageManager
         with:
-          version: 10
+          package_json_file: web/package.json
 
       - name: Set up Node
         uses: actions/setup-node@v4

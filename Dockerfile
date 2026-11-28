@@ -25,11 +25,11 @@ ARG SING_BOX_IMAGE=ghcr.io/sagernet/sing-box:v1.14.6
 
 # ---- web UI (built once on the build platform) ----
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS web
-ARG PNPM_VERSION=10.25.0
+ARG PNPM_VERSION=10.34.9
 ARG NPM_REGISTRY=https://registry.npmjs.org/
 WORKDIR /src/web
 RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
-COPY web/package.json web/pnpm-lock.yaml ./
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm config set registry ${NPM_REGISTRY} && pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
