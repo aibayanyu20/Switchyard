@@ -103,7 +103,9 @@ EOF
 }
 
 need_arg() {
-	[ "$#" -ge 2 ] && [ -n "$2" ] || die "选项 $1 需要一个参数"
+	if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+		die "选项 $1 需要一个参数"
+	fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -412,7 +414,9 @@ resolve_settings() {
 	case "$PORT" in
 	'' | *[!0-9]*) die "端口必须是数字: $PORT" ;;
 	esac
-	[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "端口超出范围: $PORT"
+	if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+		die "端口超出范围: $PORT"
+	fi
 	case "$LISTEN" in
 	*[[:space:]]* | */*) die "监听地址无效: $LISTEN" ;;
 	esac

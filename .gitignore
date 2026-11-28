@@ -2,8 +2,8 @@
 /bin/
 /web/node_modules/
 /web/dist/
-!/internal/webui/dist/.keep
 /internal/webui/dist/*
+!/internal/webui/dist/.keep
 *.db
 .DS_Store
 /dist/
