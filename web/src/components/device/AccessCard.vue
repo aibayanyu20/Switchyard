@@ -27,6 +27,9 @@ const shown = computed(() => {
   const mask = (x: string) => x.replace('%00', MASK)
   return { endpoint: s.endpoint, socks: mask(s.socks), http: mask(s.http), exportCmd: mask(s.exportCmd), curlCmd: mask(s.curlCmd) }
 })
+function scrollToGuide() {
+  document.getElementById('connect')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 const primary = computed(() => props.device.access === 'http' ? 'http' : 'socks')
 </script>
 
@@ -53,7 +56,7 @@ const primary = computed(() => props.device.access === 'http' ? 'http' : 'socks'
     </template>
     <a-alert v-if="noPublicHost" type="warning" show-icon class="mb-3">
       <template #title>
-        未设置对外地址，连接串暂用 {{ host }}。请在 <RouterLink to="/system">系统</RouterLink> 中填写设备可访问的地址。
+        还没设置服务器地址，连接串暂用 {{ host }}，VM 可能连不上。<RouterLink to="/system">去设置</RouterLink>
       </template>
     </a-alert>
     <div class="grid gap-2">
@@ -75,5 +78,8 @@ const primary = computed(() => props.device.access === 'http' ? 'http' : 'socks'
     <div class="text-[12px] color-ant-text-tertiary mt-3">
       SOCKS5 与 HTTP 共用同一端口；socks5h 表示由代理端解析域名，分流规则才能按域名匹配。
     </div>
+    <a-button type="link" size="small" class="px-0! mt-1" @click="scrollToGuide">
+      不知道怎么用？看分系统的详细接入教程 ↓
+    </a-button>
   </a-card>
 </template>

@@ -49,8 +49,15 @@ function submit() {
 </script>
 
 <template>
-  <a-modal v-model:open="open" :title="rule ? '编辑规则' : '添加规则'" :width="680" ok-text="确定" destroy-on-hidden @ok="submit">
-    <a-alert type="info" show-icon class="mb-4" title="同类条件取或，目标与端口取与；IP 段 / geoip 仅在目标为 IP 时生效。" />
+  <a-modal v-model:open="open" :title="rule ? '高级编辑' : '高级添加'" :width="680" ok-text="确定" destroy-on-hidden @ok="submit">
+    <a-alert type="info" show-icon class="mb-4">
+      <template #title>
+        同一栏里写多个值，命中任意一个就算；「目标」和「端口」都填了时，要同时满足。
+      </template>
+      <template #description>
+        geosite = 网站分类（如 cn 国内网站、netflix、category-ads-all 广告）；geoip = IP 归属地（如 cn 国内 IP、private 内网）。IP 段和 geoip 只在访问的是 IP 地址时才判断。
+      </template>
+    </a-alert>
     <a-form layout="vertical">
       <div class="text-[12.5px] font-500 color-ant-text-secondary mb-2">
         目标（任一命中即可）

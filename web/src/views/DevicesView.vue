@@ -1,22 +1,31 @@
 <script setup lang="ts">
 import type { Device } from '@/api/types'
 import { PlusOutlined } from '@antdv-next/icons'
-import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { devicesApi } from '@/api'
-import DeviceFormModal from '@/components/devices/DeviceFormModal.vue'
+import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
+import DevicesEmpty from '@/components/devices/DevicesEmpty.vue'
 import DeviceTable from '@/components/devices/DeviceTable.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useStatusStore } from '@/stores/status'
 import { deviceInput } from '@/utils/device'
 
-const router = useRouter()
 const statusStore = useStatusStore()
 const list = useAsync(async () => (await devicesApi.list()).devices ?? [])
 const createOpen = ref(false)
 const busyId = ref<number | null>(null)
 
-onMounted(() => void list.run())
+const route = useRoute()
+const router = useRouter()
+onMounted(() => {
+  void list.run()
+  // /devices?add=1 opens the wizard directly (used by links from other pages)
+  if (route.query.add) {
+    createOpen.value = true
+    void router.replace({ query: { ...route.query, add: undefined } })
+  }
+})
 
 function replace(d: Device) {
   const arr = list.data.value ?? []
@@ -45,9 +54,12 @@ async function remove(d: Device) {
   catch {}
 }
 
+const isEmpty = computed(() => !list.loading.value && list.data.value !== undefined && list.data.value.length === 0)
+
+/** the wizard stays open on its last step (connection guide); just refresh the list behind it */
 function onCreated(d: Device) {
+  list.data.value = [...(list.data.value ?? []).filter(x => x.id !== d.id), d]
   void statusStore.load()
-  void router.push({ name: 'device', params: { id: d.id } })
 }
 </script>
 
@@ -65,8 +77,11 @@ function onCreated(d: Device) {
       添加设备
     </a-button>
   </div>
-  <a-card variant="borderless" :styles="{ body: { padding: 0 } }">
+  <a-card v-if="isEmpty" variant="borderless">
+    <DevicesEmpty @add="createOpen = true" />
+  </a-card>
+  <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
     <DeviceTable :devices="list.data.value ?? []" :loading="list.loading.value" :busy-id="busyId" @toggle="toggle" @remove="remove" />
   </a-card>
-  <DeviceFormModal v-model:open="createOpen" @saved="onCreated" />
+  <AddDeviceWizard v-model:open="createOpen" @created="onCreated" />
 </template>

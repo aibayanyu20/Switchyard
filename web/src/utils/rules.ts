@@ -131,3 +131,175 @@ export function draftToMatch(d: RuleDraft): DraftCheck {
 export function cloneRules(rules: Rule[]): Rule[] {
   return JSON.parse(JSON.stringify(rules)) as Rule[]
 }
+
+// ---------------------------------------------------------------------------
+// Plain-Chinese descriptions for novices
+// ---------------------------------------------------------------------------
+
+/** Friendly names for common geosite categories. */
+export const GEOSITE_NAMES: Readonly<Record<string, string>> = {
+  'cn': '国内网站',
+  'geolocation-cn': '国内网站',
+  'geolocation-!cn': '国外网站',
+  'category-ads-all': '广告',
+  'category-ads': '广告',
+  'private': '内网域名',
+  'google': 'Google',
+  'github': 'GitHub',
+  'netflix': 'Netflix',
+  'youtube': 'YouTube',
+  'telegram': 'Telegram',
+  'disney': 'Disney+',
+  'spotify': 'Spotify',
+  'hbo': 'HBO',
+  'openai': 'OpenAI',
+  'anthropic': 'Anthropic',
+  'twitter': 'Twitter / X',
+  'facebook': 'Facebook',
+  'instagram': 'Instagram',
+  'tiktok': 'TikTok',
+  'apple': 'Apple',
+  'microsoft': 'Microsoft',
+  'steam': 'Steam',
+  'bilibili': '哔哩哔哩',
+  'category-games': '游戏',
+}
+
+/** Friendly names for common geoip codes. */
+export const GEOIP_NAMES: Readonly<Record<string, string>> = {
+  cn: '国内 IP',
+  private: '内网 IP',
+  telegram: 'Telegram IP',
+  us: '美国 IP',
+  hk: '香港 IP',
+  tw: '台湾 IP',
+  jp: '日本 IP',
+  sg: '新加坡 IP',
+  kr: '韩国 IP',
+}
+
+export function geositeName(v: string): string {
+  return GEOSITE_NAMES[v] ?? `${v} 类网站`
+}
+
+export function geoipName(v: string): string {
+  return GEOIP_NAMES[v] ?? `${v.toUpperCase()} 地区 IP`
+}
+
+const PRIVATE_V4: Array<[number, number]> = [
+  [0x0A000000, 8], // 10/8
+  [0xAC100000, 12], // 172.16/12
+  [0xC0A80000, 16], // 192.168/16
+  [0x64400000, 10], // 100.64/10
+  [0xA9FE0000, 16], // 169.254/16
+  [0x7F000000, 8], // 127/8
+]
+
+/** Whether a CIDR lies entirely inside a private / LAN range. */
+export function isPrivateCidr(cidr: string): boolean {
+  const [ip = '', bitsStr] = cidr.split('/')
+  const v = ip.toLowerCase()
+  if (v.includes(':'))
+    return /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || v === '::1'
+  const parts = v.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(p => !Number.isInteger(p) || p < 0 || p > 255))
+    return false
+  const n = ((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0
+  const bits = bitsStr === undefined ? 32 : Number(bitsStr)
+  return PRIVATE_V4.some(([net, len]) => {
+    if (bits < len)
+      return false
+    const mask = len === 0 ? 0 : (0xFFFFFFFF << (32 - len)) >>> 0
+    return ((n & mask) >>> 0) === net
+  })
+}
+
+function cidrText(c: string): string {
+  return c.replace(/\/(32|128)$/, '')
+}
+
+function portRangeText(r: string): string {
+  const [a, b] = r.split(':')
+  if (!a)
+    return `${b} 及以下端口`
+  if (!b)
+    return `${a} 及以上端口`
+  return `${a}–${b}`
+}
+
+/** Joins two text pieces with a space only at a CJK/Latin boundary (中文排版习惯). */
+function cat(a: string, b: string): string {
+  if (!a || !b)
+    return a + b
+  const latin = /[\x21-\x7E]/
+  return latin.test(a.at(-1)!) || latin.test(b[0]!) ? `${a} ${b}` : a + b
+}
+
+/** "openai.com 等 3 个网站" / "国内网站、国内 IP" / "" when the rule has no destination. */
+export function describeTargets(m: RuleMatch): string {
+  const names: string[] = []
+  let siteOnly = true
+  for (const g of m.geosite ?? [])
+    names.push(geositeName(g))
+  for (const d of m.domain ?? [])
+    names.push(d)
+  for (const d of m.domainSuffix ?? [])
+    names.push(d)
+  for (const k of m.domainKeyword ?? [])
+    names.push(`含“${k}”的网站`)
+  for (const r of m.domainRegex ?? [])
+    names.push(`符合 ${r} 的网站`)
+  const ipNames: string[] = []
+  for (const g of m.geoip ?? [])
+    ipNames.push(geoipName(g))
+  const cidrs = m.ipCidr ?? []
+  const priv = cidrs.filter(isPrivateCidr)
+  const pub = cidrs.filter(c => !isPrivateCidr(c))
+  if (priv.length)
+    ipNames.push('内网地址')
+  if (pub.length > 2)
+    ipNames.push(`${pub.length} 个 IP 段`)
+  else ipNames.push(...pub.map(cidrText))
+  if (ipNames.length)
+    siteOnly = false
+  // lead with the most meaningful bits: private ranges first for LAN rules
+  const all = priv.length ? [...ipNames, ...names] : [...names, ...ipNames]
+  if (all.length <= 2)
+    return all.join('、')
+  return cat(all[0]!, `等 ${all.length} 个${siteOnly ? '网站' : '目标'}`)
+}
+
+export function describePorts(m: RuleMatch): string {
+  const ps = [...(m.port ?? []).map(String), ...(m.portRange ?? []).map(portRangeText)]
+  if (!ps.length)
+    return ''
+  const shown = ps.length > 4 ? `${ps.slice(0, 3).join('、')} 等 ${ps.length} 个` : ps.join('、')
+  return `端口 ${shown}`
+}
+
+/** "访问 openai.com 等 3 个网站时" */
+export function describeCondition(m: RuleMatch): string {
+  const t = describeTargets(m)
+  const p = describePorts(m)
+  const net = m.network ? `（仅 ${m.network.toUpperCase()}）` : ''
+  if (t && p)
+    return `${cat(cat(cat('访问', t), `的${p}`), '时')}${net}`
+  if (t)
+    return `${cat(cat('访问', t), '时')}${net}`
+  if (p)
+    return `${cat(`连接${p}`, '时')}${net}`
+  return net ? `所有 ${m.network!.toUpperCase()} 连接` : '任何连接'
+}
+
+/** "走 美国-洛杉矶-01" / "直接连接（不走代理）" / "拦截（禁止访问）" */
+export function describeOutbound(ref: string, label: (ref: string) => string): string {
+  if (ref === 'direct')
+    return '直接连接（不走代理）'
+  if (ref === 'block')
+    return '拦截（禁止访问）'
+  return `走 ${label(ref)}`
+}
+
+export function describeRule(r: Pick<Rule, 'match' | 'outbound'>, label: (ref: string) => string): string {
+  return `${describeCondition(r.match)} → ${describeOutbound(r.outbound, label)}`
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -42,44 +43,108 @@ func nonNilLineErrs(e []linkparse.LineError) []linkparse.LineError {
 
 type importBody struct {
 	Text   string `json:"text"`
+	URL    string `json:"url"`
 	Source string `json:"source"`
 }
 
-func decodeImport(w http.ResponseWriter, r *http.Request) (importBody, bool) {
+// importInput is a decoded parse/import request with the text to parse.
+// sub is non-nil when the text was fetched from a subscription URL.
+type importInput struct {
+	text   string
+	source string
+	sub    *subscriptionInfo
+}
+
+// decodeImport reads {"text"} or {"url"} (exactly one). For a URL it
+// downloads the subscription; callers must not hold s.mu.
+func (s *Server) decodeImport(w http.ResponseWriter, r *http.Request) (importInput, bool) {
 	var b importBody
+	var in importInput
 	if !decodeJSON(w, r, maxImportBytes, &b) {
-		return b, false
+		return in, false
 	}
-	if len(b.Text) > maxImportText {
-		writeError(w, http.StatusRequestEntityTooLarge, "导入内容超过 1 MB")
-		return b, false
-	}
-	if strings.TrimSpace(b.Text) == "" {
+	in.source = strings.TrimSpace(b.Source)
+	hasText, hasURL := strings.TrimSpace(b.Text) != "", strings.TrimSpace(b.URL) != ""
+	switch {
+	case hasText && hasURL:
+		writeProblems(w, "text 和 url 只能填一个", nil)
+		return in, false
+	case !hasText && !hasURL:
 		writeProblems(w, "导入内容为空", nil)
-		return b, false
+		return in, false
+	case hasText:
+		if len(b.Text) > maxImportText {
+			writeError(w, http.StatusRequestEntityTooLarge, "导入内容超过 1 MB")
+			return in, false
+		}
+		in.text = b.Text
+		return in, true
 	}
-	b.Source = strings.TrimSpace(b.Source)
-	return b, true
+	if len(b.URL) > maxSubURLLen {
+		writeProblems(w, "订阅地址过长", nil)
+		return in, false
+	}
+	u, err := validSubURL(b.URL)
+	if err != nil {
+		writeProblems(w, err.Error(), nil)
+		return in, false
+	}
+	st, err := s.st.GetSettings(r.Context())
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return in, false
+	}
+	ua := st.SubscriptionUA
+	if ua == "" {
+		ua = model.DefaultSettings().SubscriptionUA
+	}
+	text, info, err := fetchSubscription(r.Context(), u, ua)
+	if err != nil {
+		var fe *fetchError
+		if errors.As(err, &fe) {
+			writeError(w, fe.status, fe.msg)
+		} else {
+			writeError(w, http.StatusBadGateway, "订阅下载失败: "+err.Error())
+		}
+		return in, false
+	}
+	if strings.TrimSpace(text) == "" {
+		writeProblems(w, "订阅内容为空", nil)
+		return in, false
+	}
+	in.text, in.sub = text, &info
+	if in.source == "" {
+		in.source = truncRunes(u.Hostname(), maxNodeName)
+	}
+	return in, true
+}
+
+// withSub adds the "subscription" object to a response when present.
+func withSub(m map[string]any, sub *subscriptionInfo) map[string]any {
+	if sub != nil {
+		m["subscription"] = sub
+	}
+	return m
 }
 
 func (s *Server) handleParseNodes(w http.ResponseWriter, r *http.Request) {
-	b, ok := decodeImport(w, r)
+	b, ok := s.decodeImport(w, r)
 	if !ok {
 		return
 	}
-	nodes, errs := linkparse.Parse(b.Text)
+	nodes, errs := linkparse.Parse(b.text)
 	for i := range nodes {
-		nodes[i].Source = b.Source
+		nodes[i].Source = b.source
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": nonNilNodes(nodes), "errors": nonNilLineErrs(errs)})
+	writeJSON(w, http.StatusOK, withSub(map[string]any{"nodes": nonNilNodes(nodes), "errors": nonNilLineErrs(errs)}, b.sub))
 }
 
 func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
-	b, ok := decodeImport(w, r)
+	b, ok := s.decodeImport(w, r)
 	if !ok {
 		return
 	}
-	nodes, errs := linkparse.Parse(b.Text)
+	nodes, errs := linkparse.Parse(b.text)
 	if len(nodes) == 0 {
 		problems := make([]string, 0, len(errs))
 		for _, e := range errs {
@@ -92,7 +157,7 @@ func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i := range nodes {
-		nodes[i].Source = b.Source
+		nodes[i].Source = b.source
 		nodes[i].Enabled = true
 		nodes[i].Name = truncRunes(strings.TrimSpace(nodes[i].Name), maxNodeName)
 	}
@@ -123,12 +188,12 @@ func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	src := b.Source
+	src := b.source
 	if src == "" {
 		src = "手动"
 	}
 	apply := s.applyLocked(ctx, fmt.Sprintf("导入 %d 个节点（%s）", len(saved), src))
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": nonNilNodes(saved), "errors": nonNilLineErrs(errs), "apply": apply})
+	writeJSON(w, http.StatusOK, withSub(map[string]any{"nodes": nonNilNodes(saved), "errors": nonNilLineErrs(errs), "apply": apply}, b.sub))
 }
 
 type nodeBody struct {

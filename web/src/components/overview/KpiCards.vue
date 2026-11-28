@@ -2,6 +2,7 @@
 import type { StatusResponse } from '@/api/types'
 import { computed } from 'vue'
 import CopyField from '@/components/common/CopyField.vue'
+import { isLoopbackListen } from '@/utils/device'
 import { hostPort } from '@/utils/format'
 
 const props = defineProps<{ status: StatusResponse }>()
@@ -33,8 +34,15 @@ const endpoint = computed(() => {
         代理入口（SOCKS5 + HTTP）
       </div>
       <CopyField label="地址" :value="endpoint" />
-      <div v-if="!status.proxy.publicHost" class="text-[12px] color-ant-warning mt-1">
-        未设置对外地址，请在「系统」中填写
+      <div v-if="isLoopbackListen(status.proxy.listen)" class="text-[12px] color-ant-error mt-1">
+        代理只监听本机（{{ status.proxy.listen }}），VM 和其他电脑都连不上。请把“监听地址”改成 0.0.0.0。<RouterLink to="/system">
+          去修改
+        </RouterLink>
+      </div>
+      <div v-else-if="!status.proxy.publicHost" class="text-[12px] color-ant-warning mt-1">
+        还没设置服务器地址，设备可能连不上。<RouterLink to="/system">
+          去设置
+        </RouterLink>
       </div>
     </a-card>
   </div>

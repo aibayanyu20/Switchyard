@@ -96,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/auth/password", s.handleChangePassword)
 
 	priv("GET /api/status", s.handleStatus)
+	priv("GET /api/system/addresses", s.handleAddresses)
 
 	priv("GET /api/nodes", s.handleListNodes)
 	priv("POST /api/nodes/parse", s.handleParseNodes)
@@ -113,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	priv("PUT /api/devices/{id}/rules", s.handleReplaceRules)
 	priv("POST /api/devices/{id}/password", s.handleRegenPassword)
 	priv("POST /api/devices/{id}/explain", s.handleExplain)
+	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
 
 	priv("GET /api/settings", s.handleGetSettings)
 	priv("PUT /api/settings", s.handlePutSettings)

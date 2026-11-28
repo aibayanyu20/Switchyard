@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -175,10 +177,29 @@ func validateSettingsExtra(st model.Settings) []string {
 	if !strings.HasPrefix(st.LatencyTestURL, "http://") && !strings.HasPrefix(st.LatencyTestURL, "https://") {
 		p = append(p, "设置: 测速地址必须是 http(s) URL")
 	}
+	if u, err := url.Parse(st.ExitCheckURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		p = append(p, "设置: 出口检测地址必须是 http(s) URL")
+	}
+	if !validUA(st.SubscriptionUA) {
+		p = append(p, fmt.Sprintf("设置: 订阅 User-Agent 不能为空，最多 %d 个可打印 ASCII 字符", maxSubscriptionUA))
+	}
 	if len(st.PublicHost) > 253 || strings.ContainsAny(st.PublicHost, " /@") {
 		p = append(p, "设置: 公网地址无效")
 	}
 	return p
+}
+
+// validUA reports whether ua is a non-empty, printable-ASCII header value.
+func validUA(ua string) bool {
+	if ua == "" || len(ua) > maxSubscriptionUA {
+		return false
+	}
+	for i := 0; i < len(ua); i++ {
+		if ua[i] < 0x20 || ua[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +222,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	fill(&st.GeoIPURL, def.GeoIPURL)
 	fill(&st.LatencyTestURL, def.LatencyTestURL)
 	fill(&st.LogLevel, def.LogLevel)
+	fill(&st.ExitCheckURL, def.ExitCheckURL)
+	fill(&st.SubscriptionUA, def.SubscriptionUA)
 	if st.RuleSetDetour == "" {
 		st.RuleSetDetour = def.RuleSetDetour
 	}
