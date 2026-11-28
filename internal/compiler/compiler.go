@@ -1,0 +1,56 @@
+// Package compiler turns the database state into one sing-box config.
+//
+// CONTRACT (used by internal/api and internal/runtime):
+package compiler
+
+import "switchyard/internal/model"
+
+// Input is a snapshot of everything the compiler needs.
+type Input struct {
+	Settings model.Settings
+	Nodes    []model.Node   // all nodes; disabled ones are still emitted if referenced
+	Devices  []model.Device // with Rules populated
+	// Clash API for latency tests / stats. Always bound to loopback.
+	ClashAPIListen string // e.g. "127.0.0.1:9090"
+	ClashAPISecret string
+}
+
+// Compile validates the input and returns the sing-box config as indented
+// JSON. Validation errors (unknown node referenced, bad CIDR, bad regex,
+// invalid port, empty rule, duplicate username…) are returned as
+// *ValidationError and no config is produced.
+func Compile(in Input) ([]byte, error) { return compile(in) }
+
+// ValidationError lists every problem found, not just the first.
+type ValidationError struct {
+	Problems []string
+}
+
+func (e *ValidationError) Error() string { return validationErrorString(e) }
+
+// OutboundTag returns the sing-box tag used for a reference:
+// "direct" -> "direct", "block" -> "block", "node:12" -> "node-12".
+func OutboundTag(r model.OutboundRef) string { return outboundTag(r) }
+
+// Explain simulates routing for one device and one target, using the same
+// semantics the compiled config has, so the UI rule tester can show which
+// rule would match.
+//
+// target is a host ("api.openai.com"), an IP ("1.1.1.1"), optionally with
+// ":port" ("example.com:443", "[::1]:53"), or a URL ("https://x.com/a").
+// Port defaults to 443 when absent. Network is assumed "tcp".
+//
+// Geosite / GeoIP matchers cannot be evaluated offline: a rule that would
+// otherwise depend on them sets Uncertain=true and evaluation continues as if
+// it did NOT match, collecting it in result.Uncertain.
+func Explain(d model.Device, target string) ExplainResult { return explain(d, target) }
+
+type ExplainResult struct {
+	Host      string            `json:"host"`
+	Port      int               `json:"port"`
+	IsIP      bool              `json:"isIp"`
+	RuleIndex int               `json:"ruleIndex"` // 0-based index into d.Rules; -1 = fell through to default
+	Outbound  model.OutboundRef `json:"outbound"`
+	Reason    string            `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
+	Uncertain []int             `json:"uncertain"` // indices of earlier rules skipped because they use geosite/geoip
+}

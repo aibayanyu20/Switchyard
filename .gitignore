@@ -1,0 +1,8 @@
+/data/
+/bin/
+/web/node_modules/
+/web/dist/
+!/internal/webui/dist/.keep
+/internal/webui/dist/*
+*.db
+.DS_Store
