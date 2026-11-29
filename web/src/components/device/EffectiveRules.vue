@@ -42,7 +42,7 @@ watch(() => [props.deviceId, props.version] as const, load, { immediate: true })
 const rows = computed(() => (data.value?.rules ?? []).map((r, i) => ({ ...r, effective: i })))
 const shown = computed(() => showOff.value ? rows.value : rows.value.filter(r => r.rule.enabled))
 const counts = computed(() => {
-  const c = { device: 0, node: 0, global: 0 }
+  const c = { device: 0, node: 0, global: 0, external: 0 }
   for (const r of rows.value) {
     if (r.rule.enabled)
       c[r.layer]++
@@ -78,6 +78,10 @@ function markOf(i: number): string {
       <span class="color-ant-text-tertiary">→</span>
       <span class="sy-chip sy-chip-ok">全局 {{ counts.global }}</span>
       <span class="color-ant-text-tertiary">→</span>
+      <template v-if="counts.external">
+        <span class="sy-chip sy-chip-plain">外部订阅 {{ counts.external }}</span>
+        <span class="color-ant-text-tertiary">→</span>
+      </template>
       <span class="sy-chip sy-chip-plain">默认出口</span>
       <span class="flex-1" />
       <a-checkbox v-if="offCount" v-model:checked="showOff">
@@ -100,7 +104,7 @@ function markOf(i: number): string {
         class="sy-eff"
         :class="[markOf(r.effective), { 'is-off': !r.rule.enabled }]"
       >
-        <span class="sy-chip" :class="`sy-chip-${LAYER_META[r.layer].tone}`">{{ LAYER_META[r.layer].tag }}</span>
+        <span class="sy-chip" :class="`sy-chip-${LAYER_META[r.layer].tone}`">{{ r.layer === 'external' && r.source.extSubName ? `外部订阅 ${r.source.extSubName}` : LAYER_META[r.layer].tag }}</span>
         <span class="mono sy-idx">#{{ r.index + 1 }}</span>
         <div class="min-w-0">
           <div class="text-body-sm truncate">
@@ -114,6 +118,10 @@ function markOf(i: number): string {
             <template v-else-if="r.layer === 'node'">
               继承自节点「{{ r.source.nodeName || nodesStore.label(`node:${r.source.nodeId}`) }}」·
               <router-link :to="{ name: 'nodes', query: { rules: String(r.source.nodeId ?? '') } }">去编辑</router-link>
+            </template>
+            <template v-else-if="r.layer === 'external'">
+              来自外部订阅「{{ r.source.extSubName || `#${r.source.extSubId}` }}」，优先级最低 ·
+              <router-link :to="{ name: 'subscriptions', query: { tab: 'external' } }">去查看</router-link>
             </template>
             <template v-else>
               继承自全局规则 ·

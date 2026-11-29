@@ -59,13 +59,13 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 // ruleBody is a Rule whose "enabled" defaults to true when omitted.
 type ruleBody struct {
 	Enabled  *bool             `json:"enabled"`
-	Match    model.RuleMatch   `json:"match"`
+	Match    apiMatch          `json:"match"` // strict (v0.9): unknown keys are a 400
 	Outbound model.OutboundRef `json:"outbound"`
 	Note     string            `json:"note"`
 }
 
 func (b ruleBody) rule() model.Rule {
-	r := model.Rule{Enabled: true, Match: b.Match, Outbound: b.Outbound, Note: b.Note}
+	r := model.Rule{Enabled: true, Match: model.RuleMatch(b.Match), Outbound: b.Outbound, Note: b.Note}
 	if b.Enabled != nil {
 		r.Enabled = *b.Enabled
 	}
@@ -488,5 +488,10 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, compiler.Explain(d, nodes, global, b.Target))
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, compiler.ExplainWithRuleSets(d, nodes, global, st.RuleSets, b.Target))
 }

@@ -1,6 +1,8 @@
 import type { Rule, RuleMatch } from '@/api/types'
+import { COND_META, conditionPhrase, COND_TYPES, GEOIP_LABELS, GEOSITE_LABELS, isClassicMatch } from './ruleTree.ts'
 
-export type ListKey = Exclude<keyof RuleMatch, 'network'>
+/** The pre-v0.9 list-valued matchers edited by the classic form (v0.9 keys are handled elsewhere). */
+export type ListKey = 'domain' | 'domainSuffix' | 'domainKeyword' | 'domainRegex' | 'geosite' | 'geoip' | 'ipCidr' | 'port' | 'portRange'
 
 export interface MatcherCategory {
   key: ListKey
@@ -24,13 +26,40 @@ export const MATCHER_CATEGORIES: readonly MatcherCategory[] = [
 ] as const
 
 export interface MatcherChip {
-  key: ListKey | 'network'
+  key: string
   label: string
   value: string
 }
 
 export function ruleChips(m: RuleMatch): MatcherChip[] {
   const chips: MatcherChip[] = []
+  if (m.logical) {
+    // 组合条件: chips of every leaf (RuleRow shows the 组合条件 tag itself)
+    for (const c of m.logical.rules ?? [])
+      chips.push(...ruleChips(c))
+    return chips
+  }
+  if (!isClassicMatch({ ...m, invert: false })) {
+    const rec = m as Record<string, unknown>
+    for (const t of COND_TYPES) {
+      const meta = COND_META[t]
+      const v = rec[t]
+      if (Array.isArray(v)) {
+        for (const x of v)
+          chips.push({ key: t, label: meta.short, value: String(x) })
+      }
+      else if (v === true) {
+        chips.push({ key: t, label: meta.short, value: '是' })
+      }
+      else if (typeof v === 'string' && v) {
+        chips.push({ key: t, label: meta.short, value: v.toUpperCase() })
+      }
+      else if (typeof v === 'number' && v) {
+        chips.push({ key: t, label: meta.short, value: `IPv${v}` })
+      }
+    }
+    return chips
+  }
   for (const c of MATCHER_CATEGORIES) {
     const values = m[c.key] as Array<string | number> | undefined
     for (const v of values ?? [])
@@ -43,7 +72,7 @@ export function ruleChips(m: RuleMatch): MatcherChip[] {
 
 /** Draft form model used by the rule editor: every list is a string[] for tag inputs. */
 export type RuleDraft = Record<ListKey, string[]> & {
-  network: '' | 'tcp' | 'udp'
+  network: NonNullable<RuleMatch['network']>
   outbound: Rule['outbound']
   note: string
   enabled: boolean
@@ -137,46 +166,10 @@ export function cloneRules(rules: Rule[]): Rule[] {
 // ---------------------------------------------------------------------------
 
 /** Friendly names for common geosite categories. */
-export const GEOSITE_NAMES: Readonly<Record<string, string>> = {
-  'cn': '国内网站',
-  'geolocation-cn': '国内网站',
-  'geolocation-!cn': '国外网站',
-  'category-ads-all': '广告',
-  'category-ads': '广告',
-  'private': '内网域名',
-  'google': 'Google',
-  'github': 'GitHub',
-  'netflix': 'Netflix',
-  'youtube': 'YouTube',
-  'telegram': 'Telegram',
-  'disney': 'Disney+',
-  'spotify': 'Spotify',
-  'hbo': 'HBO',
-  'openai': 'OpenAI',
-  'anthropic': 'Anthropic',
-  'twitter': 'Twitter / X',
-  'facebook': 'Facebook',
-  'instagram': 'Instagram',
-  'tiktok': 'TikTok',
-  'apple': 'Apple',
-  'microsoft': 'Microsoft',
-  'steam': 'Steam',
-  'bilibili': '哔哩哔哩',
-  'category-games': '游戏',
-}
+export const GEOSITE_NAMES: Readonly<Record<string, string>> = GEOSITE_LABELS
 
 /** Friendly names for common geoip codes. */
-export const GEOIP_NAMES: Readonly<Record<string, string>> = {
-  cn: '国内 IP',
-  private: '内网 IP',
-  telegram: 'Telegram IP',
-  us: '美国 IP',
-  hk: '香港 IP',
-  tw: '台湾 IP',
-  jp: '日本 IP',
-  sg: '新加坡 IP',
-  kr: '韩国 IP',
-}
+export const GEOIP_NAMES: Readonly<Record<string, string>> = GEOIP_LABELS
 
 export function geositeName(v: string): string {
   return GEOSITE_NAMES[v] ?? `${v} 类网站`
@@ -277,8 +270,13 @@ export function describePorts(m: RuleMatch): string {
   return `端口 ${shown}`
 }
 
-/** "访问 openai.com 等 3 个网站时" */
-export function describeCondition(m: RuleMatch): string {
+/**
+ * "访问 openai.com 等 3 个网站时". v0.9 shapes (logical, invert, source / sniff conditions,
+ * rule sets) read "访问 openai.com 及子域名 并且 端口是 443时"; `setLabel` names rule sets.
+ */
+export function describeCondition(m: RuleMatch, setLabel?: (name: string) => string): string {
+  if (!isClassicMatch(m))
+    return `${conditionPhrase(m, setLabel)}时`
   const t = describeTargets(m)
   const p = describePorts(m)
   const net = m.network ? `（仅 ${m.network.toUpperCase()}）` : ''
@@ -297,9 +295,11 @@ export function describeOutbound(ref: string, label: (ref: string) => string): s
     return '直接连接（不走代理）'
   if (ref === 'block')
     return '拦截（禁止访问）'
+  if (ref === 'drop')
+    return '静默拦截（丢弃连接，对方等到超时）'
   return `走 ${label(ref)}`
 }
 
-export function describeRule(r: Pick<Rule, 'match' | 'outbound'>, label: (ref: string) => string): string {
-  return `${describeCondition(r.match)} → ${describeOutbound(r.outbound, label)}`
+export function describeRule(r: Pick<Rule, 'match' | 'outbound'>, label: (ref: string) => string, setLabel?: (name: string) => string): string {
+  return `${describeCondition(r.match, setLabel)} → ${describeOutbound(r.outbound, label)}`
 }

@@ -7,10 +7,10 @@ import { confirm } from '@/utils/feedback'
 import { useNav } from './nav'
 import ThemeToggle from './ThemeToggle.vue'
 
-/** Phone 更多 sheet: 分流规则 / 线路图 / 中转机 / 系统设置, 外观, 修改账号密码, 退出登录. */
+/** Phone 更多 sheet: 订阅 / 用量 / 分流规则 / 线路图 / 系统设置, 外观, 修改账号密码, 退出登录. */
 const open = defineModel<boolean>('open', { required: true })
 const { items, active } = useNav()
-const rest = computed(() => items.value.filter(i => i.group !== 'main'))
+const rest = computed(() => items.value.filter(i => i.group !== 'main' || i.tab === false))
 const router = useRouter()
 const auth = useAuthStore()
 
@@ -39,7 +39,7 @@ async function logout() {
         <button type="button" class="sy-ms-item" :class="{ 'sy-ms-item--on': active === i.name }" @click="go(i.name)">
           <component :is="i.icon" class="sy-ms-icon" />
           <span class="flex-1">{{ i.label }}</span>
-          <span v-if="i.count" class="sy-ms-count">{{ i.count }}</span>
+          <span v-if="i.count" class="sy-ms-count" :class="{ 'sy-ms-count--warn': i.countTone === 'warn' }">{{ i.count }}</span>
           <RightOutlined class="sy-ms-chev" />
         </button>
       </li>
@@ -106,6 +106,10 @@ async function logout() {
   color: var(--sy-muted);
   font-size: 12px;
   line-height: 20px;
+}
+.sy-ms-count--warn {
+  background: var(--sy-warn-soft);
+  color: var(--sy-warn);
 }
 .sy-ms-sep {
   height: 1px;

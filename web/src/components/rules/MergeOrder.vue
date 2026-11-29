@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { RuleContext } from '@/utils/layers'
 
-/** The four layers in evaluation order; `current` is emphasised. */
+/** The layers in evaluation order (v0.10: + 外部订阅); `current` is emphasised. */
 defineProps<{ current?: RuleContext }>()
 
-const steps: Array<{ key: RuleContext | 'default', title: string, desc: string, tone: string }> = [
+const steps: Array<{ key: RuleContext | 'external' | 'default', title: string, desc: string, tone: string }> = [
   { key: 'device', title: '设备规则', desc: '每台设备自己的规则', tone: 'accent' },
   { key: 'node', title: '节点规则', desc: '设备默认出口那个节点的规则', tone: 'signal' },
   { key: 'global', title: '全局规则', desc: '所有设备共用', tone: 'ok' },
+  { key: 'external', title: '外部订阅规则', desc: '默认出口来自外部订阅时，用它自带的规则', tone: 'plain' },
   { key: 'default', title: '默认出口', desc: '都没命中时走', tone: 'plain' },
 ]
 </script>

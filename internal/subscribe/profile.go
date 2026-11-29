@@ -1,0 +1,430 @@
+// Package subscribe renders subscriptions for client apps (mihomo / Clash
+// Verge Rev, Shadowrocket, Quantumult X, sing-box, plain share links) from
+// one client-neutral Profile. It knows nothing about the store or the HTTP
+// API; internal/api builds the Profile.
+//
+// RULE ORDER (docs/plan-servers-subscriptions.md §5.5 / §7.4): our layers
+// (profile, then global) always come before every external subscription's
+// rules; the final target is always last. Merge enforces this.
+package subscribe
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"switchyard/internal/model"
+)
+
+// Render targets.
+const (
+	TargetClash        = "clash"
+	TargetShadowrocket = "shadowrocket"
+	TargetQuanX        = "quanx"
+	TargetSingBox      = "singbox"
+	TargetLinks        = "links"
+)
+
+// Targets lists every render target.
+var Targets = []string{TargetClash, TargetShadowrocket, TargetQuanX, TargetSingBox, TargetLinks}
+
+// Rule targets (where a matched connection goes).
+const (
+	OutProxy  = "proxy"  // the manual "节点选择" group
+	OutAuto   = "auto"   // the url-test "自动选择" group
+	OutDirect = "direct" // direct
+	OutBlock  = "block"  // reject
+	OutDrop   = "drop"   // reject silently (clash REJECT-DROP)
+)
+
+// Group names shown in the clients.
+const (
+	GroupSelect = "节点选择"
+	GroupAuto   = "自动选择"
+)
+
+// Layer names.
+const (
+	LayerProfile = "profile"
+	LayerGlobal  = "global"
+)
+
+// ExternalLayer is the layer name of external subscription id.
+func ExternalLayer(id int64) string { return "external:" + strconv.FormatInt(id, 10) }
+
+// ServerTarget / ExtTarget build "server:<id>" / "ext:<id>" targets.
+func ServerTarget(id int64) string { return "server:" + strconv.FormatInt(id, 10) }
+func ExtTarget(id int64) string    { return "ext:" + strconv.FormatInt(id, 10) }
+
+func parseIDTarget(t, prefix string) (int64, bool) {
+	s, ok := strings.CutPrefix(t, prefix)
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(s, 10, 64)
+	return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == s
+}
+
+// ServerID / ExtID parse the targets built above.
+func ServerID(t string) (int64, bool) { return parseIDTarget(t, "server:") }
+func ExtID(t string) (int64, bool)    { return parseIDTarget(t, "ext:") }
+
+// ValidTarget reports whether t is a syntactically valid rule target.
+func ValidTarget(t string) bool {
+	switch t {
+	case OutProxy, OutAuto, OutDirect, OutBlock, OutDrop:
+		return true
+	}
+	if _, ok := ServerID(t); ok {
+		return true
+	}
+	_, ok := ExtID(t)
+	return ok
+}
+
+// Proxy is one node in a subscription.
+type Proxy struct {
+	Name     string          // unique within the profile (Build dedupes)
+	Outbound json.RawMessage // sing-box outbound without "tag"
+	Wrapper  json.RawMessage // optional (shadowtls): Outbound is dialled through it
+	Link     string          // share link ("" = none; such a proxy is left out of TargetLinks)
+	// CertSHA256 is the hex sha256 of the DER certificate of a self-signed
+	// server ("" = publicly trusted / unknown). Used to pin in mihomo.
+	CertSHA256 string
+	ServerID   int64  // own server (0 = external)
+	ServerName string // own server name (the group of server:<id>)
+}
+
+// ExtSource is one external subscription merged into the profile.
+type ExtSource struct {
+	ID      int64
+	Name    string // also its group name
+	Proxies []Proxy
+	Rules   []Rule // already mapped to our targets; Layer is set by Merge
+	Final   string // its MATCH target ("" = none)
+	// ClashProviders are its rule-providers passed through verbatim to the
+	// clash output (name → definition), keyed by the ruleset atom name.
+	ClashProviders map[string]map[string]any
+}
+
+// Rule is one routing rule with a subscription target.
+type Rule struct {
+	Layer  string
+	Index  int // 0-based index within its layer
+	Match  model.RuleMatch
+	Target string
+	Note   string
+}
+
+// Warning is a conversion problem shown in the preview.
+type Warning struct {
+	Target  string `json:"target"`          // render target
+	Layer   string `json:"layer,omitempty"` // "" = not about a rule
+	Index   int    `json:"index"`           // rule index within the layer (-1 = n/a)
+	Proxy   string `json:"proxy,omitempty"` // proxy name when about a proxy
+	Message string `json:"message"`
+}
+
+// RuleSetRef is a user rule set (Settings.RuleSets) as seen by renderers.
+type RuleSetRef struct {
+	Name string
+	// SingBox is the rule_set entry for the sing-box output (tag set by the
+	// renderer); nil = not available there.
+	SingBox map[string]any
+}
+
+// Profile is everything a renderer needs.
+type Profile struct {
+	Name     string // subscription name (file name, profile name)
+	Proxies  []Proxy
+	External []ExtSource
+	Rules    []Rule // merged (Merge): profile, global, external…
+	Final    string
+	// RuleSetURL returns the URL clients fetch a converted rule set from:
+	// name is "geosite-<n>", "user-<n>" or an external provider atom name;
+	// format is "clash" | "shadowrocket" | "quanx".
+	RuleSetURL func(name, format string) string
+	// GeositeURL / UserRuleSets feed the sing-box output.
+	GeositeURL   string
+	GeoIPURL     string
+	UserRuleSets map[string]RuleSetRef
+	// TestURL of the url-test groups ("" = https://www.gstatic.com/generate_204).
+	TestURL string
+	// UpdateHours is the profile update interval written into the configs.
+	UpdateHours int
+}
+
+// Merge orders the layers: profile, global, then each external source in
+// the given order, and picks the final target: explicit final (non-empty)
+// first, then the first external MATCH, then proxy. It sets Layer/Index.
+func Merge(profile, global []Rule, ext []ExtSource, final string) ([]Rule, string) {
+	var out []Rule
+	add := func(layer string, rs []Rule) {
+		for i, r := range rs {
+			r.Layer, r.Index = layer, i
+			out = append(out, r)
+		}
+	}
+	add(LayerProfile, profile)
+	add(LayerGlobal, global)
+	for _, e := range ext {
+		add(ExternalLayer(e.ID), e.Rules)
+	}
+	if final == "" {
+		for _, e := range ext {
+			if e.Final != "" {
+				final = e.Final
+				break
+			}
+		}
+	}
+	if final == "" {
+		final = OutProxy
+	}
+	return out, final
+}
+
+// dedupeNames makes proxy names unique ("x", "x 2", …) across own and
+// external proxies, in order. It returns updated copies.
+func (p *Profile) dedupeNames() {
+	seen := map[string]int{GroupSelect: 1, GroupAuto: 1, "DIRECT": 1, "REJECT": 1, "REJECT-DROP": 1}
+	for _, e := range p.External {
+		seen[e.Name]++
+	}
+	fix := func(n string) string {
+		n = strings.TrimSpace(strings.NewReplacer(",", " ", "=", " ", "\n", " ", "\r", " ").Replace(n))
+		if n == "" {
+			n = "节点"
+		}
+		base := n
+		for i := 2; seen[n] > 0; i++ {
+			n = fmt.Sprintf("%s %d", base, i)
+		}
+		seen[n]++
+		return n
+	}
+	for i := range p.Proxies {
+		p.Proxies[i].Name = fix(p.Proxies[i].Name)
+	}
+	for j := range p.External {
+		e := &p.External[j]
+		ps := append([]Proxy(nil), e.Proxies...)
+		for i := range ps {
+			ps[i].Name = fix(ps[i].Name)
+		}
+		e.Proxies = ps
+	}
+}
+
+// group is a resolved proxy group.
+type group struct {
+	Name    string
+	Kind    string // select | url-test
+	Members []string
+}
+
+// resolved is the profile with names deduped and groups computed.
+type resolved struct {
+	p        Profile
+	groups   []group
+	servers  map[int64]string // server id → group name (only referenced ones)
+	exts     map[int64]string // ext id → group name
+	allNames []string
+}
+
+func resolve(p Profile) *resolved {
+	p.Proxies = append([]Proxy(nil), p.Proxies...)
+	p.External = append([]ExtSource(nil), p.External...)
+	p.dedupeNames()
+	r := &resolved{p: p, servers: map[int64]string{}, exts: map[int64]string{}}
+	var own, all []string
+	byServer := map[int64][]string{}
+	var serverOrder []int64
+	for _, x := range p.Proxies {
+		own = append(own, x.Name)
+		if x.ServerID > 0 {
+			if _, ok := byServer[x.ServerID]; !ok {
+				serverOrder = append(serverOrder, x.ServerID)
+			}
+			byServer[x.ServerID] = append(byServer[x.ServerID], x.Name)
+		}
+	}
+	all = append(all, own...)
+	for _, e := range p.External {
+		for _, x := range e.Proxies {
+			all = append(all, x.Name)
+		}
+	}
+	r.allNames = all
+	// referenced server groups
+	refServers := map[int64]bool{}
+	check := func(t string) {
+		if id, ok := ServerID(t); ok {
+			refServers[id] = true
+		}
+	}
+	for _, x := range p.Rules {
+		check(x.Target)
+	}
+	check(p.Final)
+	sel := []string{GroupAuto}
+	for _, e := range p.External {
+		if len(e.Proxies) > 0 {
+			r.exts[e.ID] = e.Name
+			sel = append(sel, e.Name)
+		}
+	}
+	sel = append(sel, own...)
+	sel = append(sel, "DIRECT")
+	autoMembers := all
+	if len(autoMembers) == 0 {
+		autoMembers = []string{"DIRECT"}
+	}
+	r.groups = append(r.groups, group{GroupSelect, "select", sel}, group{GroupAuto, "url-test", autoMembers})
+	used := map[string]bool{GroupSelect: true, GroupAuto: true}
+	for _, id := range serverOrder {
+		if !refServers[id] {
+			continue
+		}
+		name := ""
+		for _, x := range p.Proxies {
+			if x.ServerID == id {
+				name = x.ServerName
+				break
+			}
+		}
+		if name == "" || used[name] || contains(all, name) {
+			name = fmt.Sprintf("服务器 %d", id)
+		}
+		used[name] = true
+		r.servers[id] = name
+		r.groups = append(r.groups, group{name, "select", byServer[id]})
+	}
+	for _, e := range p.External {
+		if len(e.Proxies) == 0 {
+			continue
+		}
+		var m []string
+		for _, x := range e.Proxies {
+			m = append(m, x.Name)
+		}
+		r.groups = append(r.groups, group{e.Name, "select", m})
+	}
+	return r
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// policy maps a rule target to the policy name of a client. ok=false when
+// the target cannot be expressed (unknown server / external without
+// proxies); the caller falls back to the select group with a warning.
+func (r *resolved) policy(t, direct, reject, drop string) (string, bool) {
+	switch t {
+	case OutProxy:
+		return GroupSelect, true
+	case OutAuto:
+		return GroupAuto, true
+	case OutDirect:
+		return direct, true
+	case OutBlock:
+		return reject, true
+	case OutDrop:
+		return drop, true
+	}
+	if id, ok := ServerID(t); ok {
+		if n, ok := r.servers[id]; ok {
+			return n, true
+		}
+		return GroupSelect, false
+	}
+	if id, ok := ExtID(t); ok {
+		if n, ok := r.exts[id]; ok {
+			return n, true
+		}
+		return GroupSelect, false
+	}
+	return GroupSelect, false
+}
+
+func (r *resolved) testURL() string {
+	if r.p.TestURL != "" {
+		return r.p.TestURL
+	}
+	return "https://www.gstatic.com/generate_204"
+}
+
+func (r *resolved) updateHours() int {
+	if r.p.UpdateHours > 0 {
+		return r.p.UpdateHours
+	}
+	return 12
+}
+
+// Render renders p for target.
+func Render(p Profile, target string) (body []byte, contentType string, warns []Warning, err error) {
+	r := resolve(p)
+	w := &warner{target: target}
+	switch target {
+	case TargetClash:
+		body, err = renderClash(r, w)
+		contentType = "text/yaml; charset=utf-8"
+	case TargetShadowrocket:
+		body = renderShadowrocket(r, w)
+		contentType = "text/plain; charset=utf-8"
+	case TargetQuanX:
+		body = renderQuanX(r, w)
+		contentType = "text/plain; charset=utf-8"
+	case TargetSingBox:
+		body, err = renderSingBox(r, w)
+		contentType = "application/json; charset=utf-8"
+	case TargetLinks:
+		body = renderLinks(r, w)
+		contentType = "text/plain; charset=utf-8"
+	default:
+		return nil, "", nil, fmt.Errorf("未知的订阅格式 %q", target)
+	}
+	return body, contentType, w.list, err
+}
+
+type warner struct {
+	target string
+	list   []Warning
+}
+
+func (w *warner) rule(r Rule, format string, a ...any) {
+	w.list = append(w.list, Warning{Target: w.target, Layer: r.Layer, Index: r.Index, Message: fmt.Sprintf(format, a...)})
+}
+
+func (w *warner) proxy(name, format string, a ...any) {
+	w.list = append(w.list, Warning{Target: w.target, Index: -1, Proxy: name, Message: fmt.Sprintf(format, a...)})
+}
+
+func (w *warner) general(format string, a ...any) {
+	w.list = append(w.list, Warning{Target: w.target, Index: -1, Message: fmt.Sprintf(format, a...)})
+}
+
+// DetectTarget picks a target from a User-Agent; "" = unknown.
+func DetectTarget(ua string) string {
+	u := strings.ToLower(ua)
+	switch {
+	case strings.Contains(u, "shadowrocket"):
+		return TargetLinks // Shadowrocket subscriptions are node lists; the .conf is a separate URL
+	case strings.Contains(u, "quantumult"):
+		return TargetQuanX
+	case strings.Contains(u, "sing-box"), strings.Contains(u, "sfi/"), strings.Contains(u, "sfa/"), strings.Contains(u, "sfm/"):
+		return TargetSingBox
+	case strings.Contains(u, "clash"), strings.Contains(u, "mihomo"), strings.Contains(u, "stash"), strings.Contains(u, "meta"):
+		return TargetClash
+	case strings.Contains(u, "v2rayn"), strings.Contains(u, "v2rayng"), strings.Contains(u, "nekobox"), strings.Contains(u, "hiddify"):
+		return TargetLinks
+	}
+	return ""
+}

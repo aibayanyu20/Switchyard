@@ -23,6 +23,13 @@ const emit = defineEmits<{ submit: [] }>()
 
 const touched = ref<Record<string, boolean>>({})
 const hostErr = computed(() => touched.value.host ? validateSshHost(model.value.host) : '')
+const secretErr = computed(() => {
+  if (!touched.value.secret)
+    return ''
+  if (model.value.authType === 'password')
+    return model.value.password ? '' : '请填写 SSH 密码'
+  return model.value.privateKey.trim() ? '' : '请粘贴或选择私钥文件'
+})
 const userErr = computed(() => validateSshUser(model.value.sshUser))
 const portErr = computed(() => validateSshPort(model.value.sshPort))
 const addrErr = computed(() => validateServerAddress(model.value.serverAddress))
@@ -75,8 +82,26 @@ function onFile(e: Event) {
   r.readAsText(f)
 }
 
+const formEl = useTemplateRef<{ $el?: Element }>('formEl')
+/**
+ * Mark the required fields as touched and bring the first invalid one into view (the parent's
+ * 「连接服务器」 button lives in the dialog footer, far from the fields). false = none visible.
+ */
+async function reveal(): Promise<boolean> {
+  touched.value = { host: true, secret: true }
+  await nextTick()
+  const root = formEl.value?.$el
+  const item = root instanceof Element ? root.querySelector('.ant-form-item-has-error') : null
+  if (!item)
+    return false
+  item.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  item.querySelector<HTMLElement>('input, textarea')?.focus({ preventScroll: true })
+  return true
+}
+defineExpose({ reveal })
+
 function submit() {
-  touched.value = { host: true }
+  touched.value = { host: true, secret: true }
   emit('submit')
 }
 
@@ -88,7 +113,7 @@ const sudoInvalid = computed(() => props.errorCode === 'sudo_password' || props.
 </script>
 
 <template>
-  <a-form layout="vertical" autocomplete="off" @submit.prevent="submit">
+  <a-form ref="formEl" layout="vertical" autocomplete="off" @submit.prevent="submit">
     <template v-if="!credentialsOnly">
       <a-form-item label="名称" :help="model.name.length > 64 ? '名称最多 64 个字符' : undefined" :validate-status="model.name.length > 64 ? 'error' : undefined">
         <a-input v-model:value="model.name" placeholder="比如：香港 VPS" :maxlength="64" />
@@ -108,11 +133,11 @@ const sudoInvalid = computed(() => props.errorCode === 'sudo_password' || props.
     <a-form-item label="登录方式">
       <a-segmented v-model:value="model.authType" :options="authOptions" aria-label="登录方式" />
     </a-form-item>
-    <a-form-item v-if="model.authType === 'password'" label="SSH 密码" required>
+    <a-form-item v-if="model.authType === 'password'" label="SSH 密码" required :validate-status="secretErr ? 'error' : undefined" :help="secretErr || undefined">
       <a-input-password v-model:value="model.password" autocomplete="new-password" placeholder="VPS 服务商给你的 root 密码" @press-enter="submit" />
     </a-form-item>
     <template v-else>
-      <a-form-item label="私钥" required extra="粘贴私钥内容，或者选择私钥文件">
+      <a-form-item label="私钥" required :validate-status="secretErr ? 'error' : undefined" :help="secretErr || undefined" :extra="secretErr ? undefined : '粘贴私钥内容，或者选择私钥文件'">
         <a-textarea v-model:value="model.privateKey" :rows="5" class="mono text-caption!" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;…" />
         <div class="mt-2">
           <a-button size="small" @click="pickFile">

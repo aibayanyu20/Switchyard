@@ -47,6 +47,10 @@ type Options struct {
 	// DataDir (v0.7) holds relay-secret.key and relay-bin/ ("" = in-memory
 	// credential key and a temporary binary cache; tests).
 	DataDir string
+	// SubPort (v0.10) is the port of the subscription listener (-sub-listen),
+	// used to build subscription URLs when Settings.SubscriptionBaseURL is
+	// empty (0 = 8881).
+	SubPort int
 }
 
 // Server holds the API state. Create it with New and mount Handler().
@@ -88,6 +92,15 @@ type Server struct {
 	inflight map[string]int         // client IP -> password checks in progress
 
 	now func() time.Time
+
+	// v0.10 subscriptions / usage / external subscriptions
+	dataDir    string
+	subPort    int
+	subLim     subLimiter
+	rsMu       sync.Mutex
+	usageMu    sync.Mutex // one usage pull round at a time
+	extMu      sync.Mutex // one external refresh at a time
+	usageEvery time.Duration
 }
 
 // New creates a Server.
@@ -131,6 +144,9 @@ func New(opts Options) *Server {
 		failures:      map[string][]time.Time{},
 		inflight:      map[string]int{},
 		now:           time.Now,
+		dataDir:       opts.DataDir,
+		subPort:       opts.SubPort,
+		usageEvery:    usagePullInterval,
 	}
 }
 
@@ -197,6 +213,55 @@ func (s *Server) Handler() http.Handler {
 	// POST /api/relays/binaries/{arch} share one pattern (ServeMux would
 	// reject them as conflicting).
 	priv("POST /api/relays/{id}/{action}", s.handleRelayAction)
+
+	// v0.9 我的服务器: canonical prefix /api/servers (same handlers; the
+	// /api/relays routes above stay as aliases with superset responses).
+	priv("GET /api/servers", s.handleListServers)
+	priv("GET /api/servers/catalog", s.handleServerCatalog)
+	priv("POST /api/servers/probe", s.handleProbeRelay)
+	priv("POST /api/servers", s.handleCreateRelay)
+	priv("GET /api/servers/binaries", s.handleRelayBinaries)
+	priv("GET /api/servers/jobs/{jobId}", s.handleGetRelayJob)
+	priv("POST /api/servers/jobs/{jobId}/cancel", s.handleCancelRelayJob)
+	priv("GET /api/servers/{id}", s.handleGetServer)
+	priv("PUT /api/servers/{id}", s.handleUpdateRelay)
+	priv("DELETE /api/servers/{id}", s.handleDeleteRelay)
+	priv("POST /api/servers/{id}/{action}", s.handleRelayAction)
+	priv("GET /api/nodes/{id}/share", s.handleNodeShare)
+
+	// v0.10 subscriptions, rule profiles, external subscriptions, usage
+	priv("GET /api/subscribers", s.handleListSubscribers)
+	priv("POST /api/subscribers", s.handleCreateSubscriber)
+	priv("GET /api/subscribers/{id}", s.handleGetSubscriber)
+	priv("PUT /api/subscribers/{id}", s.handleUpdateSubscriber)
+	priv("DELETE /api/subscribers/{id}", s.handleDeleteSubscriber)
+	priv("GET /api/subscribers/{id}/preview", s.handlePreviewSubscriber)
+	priv("POST /api/subscribers/{id}/{action}", s.handleSubscriberAction)
+	priv("GET /api/rule-profiles", s.handleListRuleProfiles)
+	priv("POST /api/rule-profiles", s.handleSaveRuleProfile)
+	priv("PUT /api/rule-profiles/{id}", s.handleSaveRuleProfile)
+	priv("DELETE /api/rule-profiles/{id}", s.handleDeleteRuleProfile)
+	priv("GET /api/server-extras", s.handleGetServerExtras)
+	priv("PUT /api/server-extras/{id}", s.handlePutServerExtras)
+	priv("POST /api/servers/{id}/adopt", s.handleAdoptServer)
+	priv("GET /api/external-subs", s.handleListExternalSubs)
+	priv("POST /api/external-subs", s.handleCreateExternalSub)
+	priv("PUT /api/external-subs/order", s.handleOrderExternalSubs)
+	priv("GET /api/external-subs/{id}", s.handleGetExternalSub)
+	priv("PUT /api/external-subs/{id}", s.handleUpdateExternalSub)
+	priv("DELETE /api/external-subs/{id}", s.handleDeleteExternalSub)
+	priv("POST /api/external-subs/{id}/refresh", s.handleRefreshExternalSub)
+	priv("GET /api/external-subs/{id}/rules", s.handleExternalSubRules)
+	priv("PUT /api/external-subs/{id}/groups", s.handleExternalSubGroups)
+	priv("GET /api/usage/summary", s.handleUsageSummary)
+	priv("GET /api/usage/subscribers", s.handleUsageSubscribers)
+	priv("GET /api/usage/subscribers/{id}", s.handleUsageSubscriber)
+	priv("GET /api/usage/servers", s.handleUsageServers)
+	priv("GET /api/usage/fetch-log", s.handleFetchLog)
+	priv("POST /api/usage/refresh", s.handleUsageRefresh)
+	priv("GET /api/usage/export.csv", s.handleUsageExport)
+	priv("GET /api/alerts", s.handleListAlerts)
+	priv("POST /api/alerts/{id}/resolve", s.handleResolveAlert)
 
 	priv("GET /api/settings", s.handleGetSettings)
 	priv("PUT /api/settings", s.handlePutSettings)
@@ -273,7 +338,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, v any) bool
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(v); err != nil {
 		var mbe *http.MaxBytesError
+		var re *requestError
 		switch {
+		case errors.As(err, &re):
+			writeError(w, http.StatusBadRequest, re.msg)
 		case errors.As(err, &mbe):
 			writeError(w, http.StatusRequestEntityTooLarge, "请求体过大")
 		case errors.Is(err, io.EOF):

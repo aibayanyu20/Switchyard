@@ -38,6 +38,7 @@ SING_BOX_SHA256="${SING_BOX_SHA256:-}"
 # ---- options (flag > env > default) ----------------------------------------
 VERSION="${SWITCHYARD_VERSION:-}"
 PORT="${SWITCHYARD_PORT:-}"
+SUB_PORT="${SWITCHYARD_SUB_PORT:-}"
 INSTALL_DIR="${SWITCHYARD_DIR:-}"
 DATA_DIR="${SWITCHYARD_DATA:-}"
 PASSWORD="${SWITCHYARD_PASSWORD:-}"
@@ -85,6 +86,7 @@ Switchyard 一键安装脚本
   --version vX.Y.Z     安装指定版本，默认最新正式版        (SWITCHYARD_VERSION)
   --port N             管理面板端口，默认 8880              (SWITCHYARD_PORT)
   --listen ADDR        管理面板监听地址，默认 0.0.0.0       (SWITCHYARD_LISTEN)
+  --sub-port N         订阅端口（只提供 /sub/），默认 8881，0 = 关闭 (SWITCHYARD_SUB_PORT)
   --dir DIR            程序目录，默认 /opt/switchyard       (SWITCHYARD_DIR)
   --data DIR           数据目录，默认 /var/lib/switchyard   (SWITCHYARD_DATA)
   --password PW        无人值守安装：直接设置管理员密码      (SWITCHYARD_PASSWORD)
@@ -131,6 +133,8 @@ while [ "$#" -gt 0 ]; do
 	--version=*) VERSION="${1#*=}"; shift ;;
 	--port) need_arg "$@"; PORT="$2"; shift 2 ;;
 	--port=*) PORT="${1#*=}"; shift ;;
+	--sub-port) need_arg "$@"; SUB_PORT="$2"; shift 2 ;;
+	--sub-port=*) SUB_PORT="${1#*=}"; shift ;;
 	--listen) need_arg "$@"; LISTEN="$2"; shift 2 ;;
 	--listen=*) LISTEN="${1#*=}"; shift ;;
 	--dir) need_arg "$@"; INSTALL_DIR="$2"; shift 2 ;;
@@ -184,7 +188,7 @@ fi
 
 # Remember which values came from the user so --upgrade / re-runs can fall
 # back to the values of the existing installation.
-USER_PORT="$PORT" USER_LISTEN="$LISTEN" USER_DIR="$INSTALL_DIR" USER_DATA="$DATA_DIR"
+USER_SUB_PORT="$SUB_PORT" USER_PORT="$PORT" USER_LISTEN="$LISTEN" USER_DIR="$INSTALL_DIR" USER_DATA="$DATA_DIR"
 
 # ---- helpers -----------------------------------------------------------------
 TMP_DIR=""
@@ -256,6 +260,7 @@ INSTALL_DIR=${INSTALL_DIR}
 DATA_DIR=${DATA_DIR}
 LISTEN=${LISTEN}
 PORT=${PORT}
+SUB_PORT=${SUB_PORT}
 NO_SERVICE=${NO_SERVICE}
 GATEWAY=${GATEWAY}
 VERSION=${VERSION}
@@ -461,6 +466,28 @@ resolve_settings() {
 	*:*) LISTEN_ADDR="[${LISTEN}]:${PORT}" ;;
 	*) LISTEN_ADDR="${LISTEN}:${PORT}" ;;
 	esac
+	# subscription port (v0.10): flag > previous unit > previous conf > 8881
+	old_sub="$(unit_arg -sub-listen 2>/dev/null || true)"
+	old_sub_port="${old_sub##*:}"
+	[ -n "$old_sub" ] || old_sub_port="$(conf_get SUB_PORT 2>/dev/null || true)"
+	SUB_PORT="${USER_SUB_PORT:-${old_sub_port:-8881}}"
+	case "$SUB_PORT" in
+	'' | *[!0-9]*) die "订阅端口必须是数字: $SUB_PORT" ;;
+	esac
+	if [ "$SUB_PORT" -gt 65535 ]; then
+		die "订阅端口超出范围: $SUB_PORT"
+	fi
+	if [ "$SUB_PORT" = "$PORT" ]; then
+		die "订阅端口不能和面板端口相同: $SUB_PORT"
+	fi
+	if [ "$SUB_PORT" = 0 ]; then
+		SUB_ADDR=""
+	else
+		case "$LISTEN" in
+		*:*) SUB_ADDR="[${LISTEN}]:${SUB_PORT}" ;;
+		*) SUB_ADDR="${LISTEN}:${SUB_PORT}" ;;
+		esac
+	fi
 	case "$LISTEN" in
 	0.0.0.0 | :: | "") HEALTH_HOST="127.0.0.1" ;;
 	*:*) HEALTH_HOST="[${LISTEN}]" ;;
@@ -547,6 +574,10 @@ fetch_sing_box() {
 	ok "sing-box sha256 校验通过"
 	tar -xzf "${TMP_DIR}/${name}.tar.gz" -C "$TMP_DIR"
 	cp "${TMP_DIR}/${name}/sing-box" "${PKG_DIR}/sing-box"
+	# Naive outbounds (v0.9) load libcronet.so next to the binary.
+	if [ -f "${TMP_DIR}/${name}/libcronet.so" ]; then
+		cp "${TMP_DIR}/${name}/libcronet.so" "${PKG_DIR}/libcronet.so"
+	fi
 }
 
 # install_bin SRC DEST — atomic replace, works while the old binary runs.
@@ -584,7 +615,7 @@ Wants=network-online.target
 Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
-ExecStart=${INSTALL_DIR}/switchyard -listen ${LISTEN_ADDR} -data ${DATA_DIR} -sing-box ${INSTALL_DIR}/sing-box
+ExecStart=${INSTALL_DIR}/switchyard -listen ${LISTEN_ADDR} -sub-listen=${SUB_ADDR} -data ${DATA_DIR} -sing-box ${INSTALL_DIR}/sing-box
 ${gw_hooks}
 Restart=on-failure
 RestartSec=3
@@ -959,8 +990,9 @@ print_setup_box() {
 firewall_hint() {
 	if ufw_active; then
 		printf -- '%s\n' "$(printf '%*s' 64 '' | tr ' ' '-')"
-		printf '  防火墙（ufw 已启用），放行面板和代理端口:\n'
+		printf '  防火墙（ufw 已启用），放行面板、代理和订阅端口:\n'
 		printf '    ufw allow %s/tcp && ufw allow %s\n' "$PORT" "$DEFAULT_PROXY_PORT"
+		[ "${SUB_PORT:-0}" = 0 ] || printf '    ufw allow %s/tcp\n' "$SUB_PORT"
 	elif have firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
 		printf -- '%s\n' "$(printf '%*s' 64 '' | tr ' ' '-')"
 		printf '  防火墙（firewalld 已启用），放行面板和代理端口:\n'
@@ -998,8 +1030,8 @@ print_summary() {
 	printf -- '%s\n' "$(printf '%*s' "$width" '' | tr ' ' '-')"
 	if [ "$NO_SERVICE" = 1 ]; then
 		printf '  未安装 systemd 服务，手动启动:\n'
-		printf '    runuser -u %s -- %s/switchyard -listen %s -data %s -sing-box %s/sing-box\n' \
-			"$SERVICE_USER" "$INSTALL_DIR" "$LISTEN_ADDR" "$DATA_DIR" "$INSTALL_DIR"
+		printf '    runuser -u %s -- %s/switchyard -listen %s -sub-listen=%s -data %s -sing-box %s/sing-box\n' \
+			"$SERVICE_USER" "$INSTALL_DIR" "$LISTEN_ADDR" "$SUB_ADDR" "$DATA_DIR" "$INSTALL_DIR"
 	else
 		printf '  状态 / 日志:  systemctl status %s   journalctl -u %s -f\n' "$SERVICE_NAME" "$SERVICE_NAME"
 	fi
@@ -1068,6 +1100,10 @@ do_install() {
 
 	install_bin "${PKG_DIR}/switchyard" "${INSTALL_DIR}/switchyard"
 	install_bin "${PKG_DIR}/sing-box" "${INSTALL_DIR}/sing-box"
+	if [ -f "${PKG_DIR}/libcronet.so" ]; then
+		install -m 0644 "${PKG_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so.new"
+		mv -f "${INSTALL_DIR}/libcronet.so.new" "${INSTALL_DIR}/libcronet.so"
+	fi
 	if [ -f "${PKG_DIR}/install.sh" ]; then
 		install_bin "${PKG_DIR}/install.sh" "${INSTALL_DIR}/install.sh"
 	fi
@@ -1161,7 +1197,7 @@ do_uninstall() {
 	undo_gateway
 	remove_bin_link
 	rm -f "${INSTALL_DIR}/switchyard" "${INSTALL_DIR}/sing-box" "${INSTALL_DIR}/install.sh" \
-		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new"
+		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new" "${INSTALL_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so.new"
 	rmdir "$INSTALL_DIR" 2>/dev/null || true
 	ok "已删除程序文件（${INSTALL_DIR}）"
 

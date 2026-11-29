@@ -33,6 +33,7 @@ const rules = {
   geoipUrl: [{ required: true, message: '必填' }, { pattern: /\{name\}/, message: '需包含 {name} 占位符' }],
   latencyTestUrl: [{ required: true, message: '必填' }, { type: 'url' as const, message: '请输入完整网址' }, { pattern: /^https:\/\//i, message: '必须以 https:// 开头' }],
   exitCheckUrl: [{ type: 'url' as const, message: '请输入完整网址，例如 https://www.cloudflare.com/cdn-cgi/trace' }],
+  subscriptionBaseUrl: [{ pattern: /^$|^https?:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?$/i, message: '请填 http:// 或 https:// 开头的地址，例如 https://sub.example.com' }],
 }
 
 async function save() {
@@ -81,7 +82,7 @@ defineExpose({ dirty, reset })
             <template #label>
               <span class="sy-row">规则集下载出口 <InfoTip text="下载 .srs 规则集文件时经过的出口。国内服务器访问 GitHub 困难时可以选一个节点。" /></span>
             </template>
-            <OutboundSelect v-model:value="draft.ruleSetDetour" :warn-dead="false" class="max-w-[360px]" />
+            <OutboundSelect v-model:value="draft.ruleSetDetour" :warn-dead="false" no-block class="max-w-[360px]" />
           </a-form-item>
         </div>
       </SectionCard>
@@ -103,10 +104,18 @@ defineExpose({ dirty, reset })
       </SectionCard>
 
       <SectionCard title="订阅">
+        <div data-focus="subscriptionBaseUrl">
+          <a-form-item name="subscriptionBaseUrl" extra="写进订阅链接和规则集地址里的地址。留空 = 用手机访问时的地址（只在家里的网络里能更新）。在外面也要更新，需要公网 IP 加端口映射、DDNS、反向代理或内网穿透。">
+            <template #label>
+              <span class="sy-row">订阅地址 <InfoTip text="订阅端口单独监听（默认 8881），只提供订阅，碰不到管理页面。例如 https://sub.example.com 或 http://192.168.1.10:8881。" /></span>
+            </template>
+            <a-input v-model:value="draft.subscriptionBaseUrl" class="mono max-w-[420px]" placeholder="例如 https://sub.example.com" allow-clear />
+          </a-form-item>
+        </div>
         <div data-focus="subscriptionUa">
           <a-form-item name="subscriptionUa" class="mb-0">
             <template #label>
-              <span class="sy-row">订阅 UA <InfoTip text="下载订阅时服务器用的身份。有些机场按它返回不同格式，导入失败或节点为空时可以改成 clash-verge、clash.meta 或 sing-box 再试。" /></span>
+              <span class="sy-row">下载外部订阅用的 UA <InfoTip text="下载订阅时服务器用的身份。有些机场按它返回不同格式，导入失败或节点为空时可以改成 clash-verge、clash.meta 或 sing-box 再试。" /></span>
             </template>
             <a-input v-model:value="draft.subscriptionUa" class="mono max-w-[360px]" placeholder="例如 clash.meta" />
           </a-form-item>

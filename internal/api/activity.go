@@ -75,9 +75,9 @@ type clashMetadata struct {
 func (c clashConnection) captured() bool { return strings.HasPrefix(c.Metadata.Type, "tun/") }
 
 var (
-	reConnOutTag  = regexp.MustCompile(`^(direct|block|node-[1-9][0-9]*|relay-[1-9][0-9]*)$`)
+	reConnOutTag  = regexp.MustCompile(`^(direct|block|node-[1-9][0-9]*(-stls)?|relay-[1-9][0-9]*)$`)
 	reRouteTarget = regexp.MustCompile(`=> route\(([^)]+)\)$`)
-	reRejectRule  = regexp.MustCompile(`=> reject$`)
+	reRejectRule  = regexp.MustCompile(`=> reject(\([a-z]+\))?$`) // "reject" or "reject(drop)" (v0.9)
 )
 
 // outboundTag returns the sing-box outbound tag a connection leaves
@@ -89,7 +89,7 @@ func (c clashConnection) outboundTag() string {
 	for _, prefix := range []string{"node-", "relay-", ""} {
 		for _, ch := range c.Chains {
 			if strings.HasPrefix(ch, prefix) && reConnOutTag.MatchString(ch) {
-				return ch
+				return strings.TrimSuffix(ch, "-stls") // v0.9 ShadowTLS wrapper = its node
 			}
 		}
 	}

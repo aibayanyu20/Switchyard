@@ -54,7 +54,7 @@ SHA256   := $(shell command -v sha256sum >/dev/null 2>&1 && echo sha256sum || ec
 # macOS tar: no AppleDouble files / xattr headers in the tarballs.
 export COPYFILE_DISABLE := 1
 
-.PHONY: all web build test vet run clean docker release version
+.PHONY: all web agent build test vet run clean docker release version
 
 all: web build
 
@@ -67,7 +67,15 @@ web:
 	cp -R web/dist/. $(WEBUI)/
 	touch $(WEBUI)/.keep
 
-build:
+# agent: the usage collector (cmd/sy-agent) for both server arches, embedded
+# into switchyard (internal/relay/agentbin) and uploaded on server deploys.
+agent:
+	@set -e; for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -ldflags "-s -w" -o internal/relay/agentbin/sy-agent-linux-$$arch ./cmd/sy-agent; \
+		gzip -n -9 -f internal/relay/agentbin/sy-agent-linux-$$arch; \
+	done
+
+build: agent
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/switchyard
 
 test:
@@ -84,7 +92,7 @@ docker:
 
 # release: one tarball per arch + checksums.txt. Each tarball unpacks into
 # switchyard_<version>_linux_<arch>/ with switchyard, sing-box, README.md, install.sh.
-release:
+release: agent
 	@test -f $(WEBUI)/index.html || { echo "internal/webui/dist is empty: run 'make web' first" >&2; exit 1; }
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/.cache
@@ -107,6 +115,8 @@ release:
 		echo "   sha256 ok $$got"; \
 		tar -xzf $$sb -C $(DIST)/.cache; \
 		cp $(DIST)/.cache/sing-box-$(SING_BOX_VERSION)-linux-$$arch/sing-box $$stage/sing-box; \
+		if [ -f $(DIST)/.cache/sing-box-$(SING_BOX_VERSION)-linux-$$arch/libcronet.so ]; then \
+			cp $(DIST)/.cache/sing-box-$(SING_BOX_VERSION)-linux-$$arch/libcronet.so $$stage/libcronet.so; chmod 0644 $$stage/libcronet.so; fi; \
 		chmod 0755 $$stage/switchyard $$stage/sing-box; \
 		cp README.md install.sh $$stage/; \
 		chmod 0644 $$stage/README.md; chmod 0755 $$stage/install.sh; \

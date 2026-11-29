@@ -1,0 +1,328 @@
+package api
+
+// The subscription port (-sub-listen, plan §5.6): only /sub/ routes, no
+// session cookie, no CSRF, no UI. Safe to expose: a token is 32 random
+// bytes, looked up by hash; failures are rate limited per IP.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"switchyard/internal/compiler"
+	"switchyard/internal/model"
+	"switchyard/internal/subscribe"
+)
+
+const (
+	defaultSubPort   = 8881
+	subRateWindow    = time.Minute
+	subRateMax       = 60 // requests per IP per window
+	subFailMax       = 10 // unknown-token requests per IP per window
+	rulesetTTL       = 24 * time.Hour
+	maxRulesetSource = 32 << 20
+)
+
+var (
+	reSubToken  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+	reRuleFile  = regexp.MustCompile(`^((geosite|user)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|shadowrocket|quanx)$`)
+	extByTarget = map[string]string{subscribe.TargetClash: "yaml", subscribe.TargetShadowrocket: "conf", subscribe.TargetQuanX: "conf",
+		subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
+)
+
+type subLimiter struct {
+	mu   sync.Mutex
+	hits map[string][]time.Time
+	fail map[string][]time.Time
+}
+
+func (l *subLimiter) allow(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hits == nil {
+		l.hits, l.fail = map[string][]time.Time{}, map[string][]time.Time{}
+	}
+	prune := func(ts []time.Time) []time.Time {
+		out := ts[:0]
+		for _, t := range ts {
+			if now.Sub(t) < subRateWindow {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	l.hits[ip] = append(prune(l.hits[ip]), now)
+	l.fail[ip] = prune(l.fail[ip])
+	if len(l.hits) > 10000 { // bound memory
+		for k := range l.hits {
+			delete(l.hits, k)
+			break
+		}
+	}
+	return len(l.hits[ip]) <= subRateMax && len(l.fail[ip]) < subFailMax
+}
+
+func (l *subLimiter) failed(ip string, now time.Time) {
+	l.mu.Lock()
+	l.fail[ip] = append(l.fail[ip], now)
+	l.mu.Unlock()
+}
+
+// SubHandler is the handler of the subscription port.
+func (s *Server) SubHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /sub/{token}", s.handleSub)
+	mux.HandleFunc("GET /sub/{token}/{target}", s.handleSub)
+	mux.HandleFunc("GET /sub/{token}/rules/{file}", s.handleSubRules)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// subLookup resolves the token of r (404 written on failure).
+func (s *Server) subLookup(w http.ResponseWriter, r *http.Request) (model.Subscriber, string, bool) {
+	ip := clientIP(r)
+	now := s.now()
+	if !s.subLim.allow(ip, now) {
+		http.Error(w, "too many requests", http.StatusTooManyRequests)
+		return model.Subscriber{}, "", false
+	}
+	tok := r.PathValue("token")
+	if !reSubToken.MatchString(tok) {
+		s.subLim.failed(ip, now)
+		http.NotFound(w, r)
+		return model.Subscriber{}, "", false
+	}
+	x, err := s.st.GetSubscriberByTokenHash(r.Context(), tokenHash(tok))
+	if err != nil || !x.Enabled || (x.ExpiresAt != nil && !now.Before(*x.ExpiresAt)) {
+		s.subLim.failed(ip, now)
+		if err == nil {
+			_ = s.st.RecordFetch(context.WithoutCancel(r.Context()), model.FetchLog{SubscriberID: x.ID, At: now.UTC(), IP: ip, UA: trimUA(r.UserAgent()), Target: "-", Status: 404})
+		}
+		http.NotFound(w, r)
+		return model.Subscriber{}, "", false
+	}
+	return x, tok, true
+}
+
+func trimUA(ua string) string {
+	if len(ua) > 200 {
+		ua = ua[:200]
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, ua)
+}
+
+func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
+	x, tok, ok := s.subLookup(w, r)
+	if !ok {
+		return
+	}
+	target := r.PathValue("target")
+	if target == "" {
+		target = subscribe.DetectTarget(r.UserAgent())
+		if target == "" {
+			target = subscribe.TargetLinks
+		}
+	}
+	if _, ok := extByTarget[target]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	base := s.subBase(st, nil)
+	if st.SubscriptionBaseURL == "" {
+		// follow the address the client used (LAN IP, DDNS name …)
+		scheme := "http"
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			scheme = "https"
+		}
+		base = scheme + "://" + r.Host
+	}
+	p, err := s.buildProfile(ctx, x, base, tok)
+	if err != nil {
+		s.log.Warn("subscription: build", "subscriber", x.ID, "err", err)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	body, ct, _, err := subscribe.Render(p, target)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	go func() {
+		_ = s.st.RecordFetch(context.Background(), model.FetchLog{SubscriberID: x.ID, At: s.now().UTC(), IP: clientIP(r), UA: trimUA(r.UserAgent()), Target: target, Status: 200})
+	}()
+	h := w.Header()
+	h.Set("Content-Type", ct)
+	h.Set("profile-update-interval", "12")
+	h.Set("subscription-userinfo", s.subscriptionUserinfo(ctx, x))
+	fn := x.Name + "." + extByTarget[target]
+	h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(fn))
+	h.Set("profile-title", "base64:"+b64(x.Name))
+	_, _ = w.Write(body)
+}
+
+func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.subLookup(w, r); !ok {
+		return
+	}
+	m := reRuleFile.FindStringSubmatch(r.PathValue("file"))
+	if m == nil {
+		http.NotFound(w, r)
+		return
+	}
+	name, format := m[1], m[3]
+	src, err := s.rulesetSource(r.Context(), name)
+	if err != nil {
+		s.log.Info("subscription: rule set", "name", name, "err", err)
+		http.Error(w, "rule set unavailable", http.StatusBadGateway)
+		return
+	}
+	body, _, err := subscribe.RuleSetList(src, format)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write(body)
+}
+
+// ---------------------------------------------------------------------------
+// rule-set cache: geosite / user rule sets as sing-box sources
+// ---------------------------------------------------------------------------
+
+func (s *Server) rulesetDir() string {
+	if s.dataDir == "" {
+		return filepath.Join(os.TempDir(), "switchyard-subscribe-rulesets")
+	}
+	return filepath.Join(s.dataDir, "subscribe", "rulesets")
+}
+
+// rulesetSource returns the rule-set source of name ("geosite-<n>" or
+// "user-<n>"), downloading / decompiling at most once per rulesetTTL; a
+// stale copy is served when a refresh fails.
+func (s *Server) rulesetSource(ctx context.Context, name string) (subscribe.RuleSetSource, error) {
+	s.rsMu.Lock()
+	defer s.rsMu.Unlock()
+	dir := s.rulesetDir()
+	_ = os.MkdirAll(dir, 0o700)
+	cache := filepath.Join(dir, name+".json")
+	if fi, err := os.Stat(cache); err == nil && time.Since(fi.ModTime()) < rulesetTTL {
+		if b, err := os.ReadFile(cache); err == nil {
+			return subscribe.ParseRuleSetSource(b)
+		}
+	}
+	b, err := s.fetchRulesetSource(ctx, name, dir)
+	if err != nil {
+		if old, rerr := os.ReadFile(cache); rerr == nil {
+			return subscribe.ParseRuleSetSource(old)
+		}
+		return subscribe.RuleSetSource{}, err
+	}
+	_ = os.WriteFile(cache+".tmp", b, 0o600)
+	_ = os.Rename(cache+".tmp", cache)
+	return subscribe.ParseRuleSetSource(b)
+}
+
+func (s *Server) fetchRulesetSource(ctx context.Context, name, dir string) ([]byte, error) {
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var u, format string
+	switch {
+	case strings.HasPrefix(name, "geosite-"):
+		u, format = strings.ReplaceAll(st.GeositeURL, "{name}", strings.TrimPrefix(name, "geosite-")), "binary"
+	case strings.HasPrefix(name, "user-"):
+		rs, ok := st.RuleSetByName(strings.TrimPrefix(name, "user-"))
+		if !ok {
+			return nil, errors.New("规则集不存在")
+		}
+		if rs.Kind == model.RuleSetInline {
+			src := subscribe.RuleSetSource{Version: 3}
+			for _, m := range rs.Rules {
+				b, _ := json.Marshal(compiler.MatchJSON(m))
+				var hr subscribe.HeadlessRule
+				_ = json.Unmarshal(b, &hr)
+				src.Rules = append(src.Rules, hr)
+			}
+			return json.Marshal(src)
+		}
+		u, format = rs.URL, rs.Format
+		if format == "" {
+			format = "binary"
+			if strings.HasSuffix(strings.ToLower(u), ".json") {
+				format = "source"
+			}
+		}
+	default:
+		return nil, errors.New("未知的规则集")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	cl := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("下载规则集失败：%s", resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRulesetSource))
+	if err != nil {
+		return nil, err
+	}
+	if format == "source" {
+		return data, nil
+	}
+	if s.sbBin == "" {
+		return nil, errors.New("本机没有 sing-box，无法转换 .srs 规则集")
+	}
+	sum := sha256.Sum256([]byte(name))
+	in := filepath.Join(dir, "tmp-"+hex.EncodeToString(sum[:6])+".srs")
+	out := in + ".json"
+	defer os.Remove(in)
+	defer os.Remove(out)
+	if err := os.WriteFile(in, data, 0o600); err != nil {
+		return nil, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if o, err := exec.CommandContext(cctx, s.sbBin, "rule-set", "decompile", "-o", out, in).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("转换规则集失败：%s", strings.TrimSpace(string(o)))
+	}
+	return os.ReadFile(out)
+}

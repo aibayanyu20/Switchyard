@@ -43,6 +43,7 @@ curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.
 | `--version vX.Y.Z` | `SWITCHYARD_VERSION` | 最新正式版 | 安装指定版本 |
 | `--port N` | `SWITCHYARD_PORT` | `8880` | 管理面板端口 |
 | `--listen ADDR` | `SWITCHYARD_LISTEN` | `0.0.0.0` | 管理面板监听地址（只在内网用可填内网 IP 或 `127.0.0.1`） |
+| `--sub-port N` | `SWITCHYARD_SUB_PORT` | `8881` | 订阅端口（只提供 `/sub/` 订阅链接，碰不到管理接口）；`0` = 关闭 |
 | `--dir DIR` | `SWITCHYARD_DIR` | `/opt/switchyard` | 程序目录 |
 | `--data DIR` | `SWITCHYARD_DATA` | `/var/lib/switchyard` | 数据目录 |
 | `--password PW` | `SWITCHYARD_PASSWORD` | 不设置（用设置链接在浏览器里设置） | 无人值守安装：直接设置管理员密码（至少 8 位）；已有数据时只有显式指定才会重置。`--password -` 在终端里输入（不回显）。注意直接写在命令行上的密码在 `ps` 里可见 |
@@ -124,6 +125,7 @@ make build    # 生成 bin/switchyard（前端已嵌入）
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | `-listen` | `0.0.0.0:8880` | 管理界面 / API 监听地址 |
+| `-sub-listen` | `0.0.0.0:8881` | 订阅端口，只注册 `/sub/` 路由；`-sub-listen=` 关闭 |
 | `-data` | `./data` | 数据目录 |
 | `-sing-box` | 在 `PATH` 中查找 | sing-box 可执行文件路径 |
 | `-clash-api` | `127.0.0.1:9090` | sing-box Clash API 地址（仅回环，用于测速） |
@@ -241,6 +243,18 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 **不会偷偷直连**：中转机停用、连不上或被卸载时，经由它的节点会连接失败，**不会自动改为直连**；要恢复直连，请在节点上「取消中转」。
 
 **卸载**：中转机卡片 →「卸载」，会停止并删除服务器上的服务、`/opt/switchyard-relay`、`/etc/switchyard-relay`、`/var/lib/switchyard-relay`、`sy-relay` 用户和 Switchyard 自己添加的防火墙规则（部署前就已存在的同端口规则不会被删）；删除中转机记录时可以选择同时卸载。
+
+## 订阅、用量工作台、外部订阅（v0.10）
+
+把「我的服务器」分享给手机、电脑或家人用：
+
+- **订阅用户**：「订阅」页 → 新建用户。每个人在每台服务器上有**自己的密码**，停用一个人只影响他自己；改动后 Switchyard 会自动重新部署保存了 SSH 凭据的服务器（没保存凭据的会显示「立即部署」）。Shadowsocks 和 Snell 入站不支持多用户，不会进订阅。
+- **订阅链接**由本机的订阅端口（默认 `8881`）提供：`http://<地址>:8881/sub/<token>` 按客户端自动给出格式，也可以直接用 `/clash`、`/shadowrocket`（规则配置，节点另用 `/sub/<token>` 订阅）、`/quanx`、`/singbox`、`/links`。在外面也要更新订阅的话，需要公网 IP 加端口映射、DDNS、反向代理或内网穿透，并在「设置 → 订阅地址」里填对外地址。
+- **规则方案**：规则只写一份，自动转换成 Clash / Shadowrocket / Quantumult X / sing-box 的写法；转换不了的条件会整条跳过并在预览里提示。geosite 和自定义规则集由本机转换成各家格式。
+- **推荐给手机的协议**：「Trojan · 自己的域名」——域名解析到服务器后自动申请正式证书，非 Trojan 的访问会看到一个普通网页（nginx 伪装站）。
+- **用量工作台**：每台服务器上部署一个很小的采集程序 `sy-agent`（不开放任何端口），Switchyard 每 15 分钟通过 SSH 同步一次（需要保存 SSH 凭据）。按用户 / 服务器看趋势，设置每月额度和到期时间：超额或到期会自动暂停，客户端里能看到已用 / 剩余流量。提醒包括：流量快用完、快到期、疑似共享、VPS 月流量快超、采集中断、证书快过期、外部订阅异常。数字是近似值（极短的连接可能漏记）。
+- **外部订阅**：添加机场等第三方订阅，定时自动更新节点；Clash / sing-box 订阅的规则也会导入，**永远排在我们自己的规则之后**。对方的策略组可以在「策略组对照」里改成我们的出口。订阅里消失但还在被使用的节点会被停用，不会直接删除。默认不会把外部节点放进别人的订阅（机场通常不允许转给别人）。
+- **接管旧服务器**：用 Trojan 一键脚本（trojan-gfw / trojan-quickstart / Xray 版）装过的服务器，在服务器卡片上点「接管旧安装」：识别域名和旧密码，旧密码变成「旧客户端」订阅用户，老客户端不用改；部署失败会自动恢复旧服务。
 
 ## 检测连接与订阅导入
 

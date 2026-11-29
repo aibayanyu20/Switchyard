@@ -86,6 +86,19 @@ type deployBody struct {
 	ListenPort      json.RawMessage    `json:"listenPort"`
 	BinarySource    string             `json:"binarySource"`
 	SaveCredentials *bool              `json:"saveCredentials"`
+	// Regenerate (v0.9 servers): new keys/certs for every inbound (after
+	// secrets_lost); the generated nodes are updated in place.
+	Regenerate bool `json:"regenerate"`
+	// AdoptLegacy (v0.10): stop and replace an old Trojan-script install
+	// found by POST /api/servers/{id}/adopt (rolled back on failure).
+	AdoptLegacy bool `json:"adoptLegacy"`
+}
+
+func legacyOf(b bool) *relay.LegacyInfo {
+	if !b {
+		return nil
+	}
+	return &relay.LegacyInfo{}
 }
 
 func (s *Server) handleDeployRelay(w http.ResponseWriter, r *http.Request) {
@@ -146,33 +159,101 @@ func (s *Server) handleDeployRelay(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.saveCredsIfAsked(ctx, rl, b.SaveCredentials, b.Credentials)
+	j, err := s.launchDeploy(ctx, rl, creds, port, explicit, b.BinarySource, b.Regenerate, legacyOf(b.AdoptLegacy))
+	var lost *secretsLostError
+	if errors.As(err, &lost) {
+		writeCode(w, http.StatusConflict, relay.CodeSecretsLost, "服务器密钥丢失（本机密钥文件被更换？）",
+			map[string]any{"hint": "服务器密钥丢失，需要重新生成，已生成的节点会自动更新"})
+		return
+	}
+	var se *storeErr
+	if errors.As(err, &se) {
+		s.writeStoreErr(w, se.err)
+		return
+	}
+	s.writeJobStart(w, j, err, id)
+}
+
+type secretsLostError struct{}
+
+func (*secretsLostError) Error() string { return "secrets lost" }
+
+type storeErr struct{ err error }
+
+func (e *storeErr) Error() string { return e.err.Error() }
+
+// launchDeploy starts the deploy job of rl (caller holds s.mu and checked
+// busy / trust / credentials). Used by POST deploy and by the automatic
+// redeploys after subscriber changes (v0.10).
+func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.Credentials, port int, explicit bool,
+	source string, regenerate bool, legacy *relay.LegacyInfo) (*relay.Job, error) {
+	id := rl.ID
 	st, err := s.st.GetSettings(ctx)
 	if err != nil {
-		s.writeStoreErr(w, err)
-		return
+		return nil, &storeErr{err}
 	}
 	owner, err := s.owner(ctx, id)
 	if err != nil {
-		s.writeStoreErr(w, err)
-		return
+		return nil, &storeErr{err}
 	}
-	s.saveCredsIfAsked(ctx, rl, b.SaveCredentials, b.Credentials)
+	if rl.IsExit() && !rl.RoleRelay {
+		port, explicit = 0, false
+	}
+	var sec *model.ServerSecrets
+	if rl.IsExit() {
+		opened, err := s.sealer.OpenSecrets(id, rl.InboundSecrets)
+		if err != nil && !regenerate {
+			return nil, &secretsLostError{}
+		}
+		if regenerate {
+			opened = model.ServerSecrets{}
+		}
+		if miss := relay.MissingSecrets(rl, opened); len(miss) > 0 && len(rl.InboundSecrets) > 0 && !regenerate {
+			// keys added without material (should not happen): generated in the material step
+			s.log.Info("server deploy: generating missing secrets", "server", id, "keys", len(miss))
+		}
+		sec = &opened
+	}
 	req := relay.DeployRequest{Relay: rl, Credentials: creds, ListenPort: port, PortExplicit: explicit,
-		BinarySource: b.BinarySource, Mirror: st.GithubMirror, Owner: owner,
-		Cache: s.bin, Dialer: s.dialer, Now: s.now}
+		BinarySource: source, Mirror: st.GithubMirror, Owner: owner,
+		Cache: s.bin, Dialer: s.dialer, Now: s.now, Secrets: sec, Legacy: legacy}
+	if rl.ViaRelayID != nil {
+		if via, err := s.st.GetRelay(ctx, *rl.ViaRelayID); err == nil {
+			req.ViaRelayHost = via.DialAddress()
+		}
+	}
+	stats := false
+	if rl.IsExit() {
+		opts, err := s.serverOptions(ctx, rl)
+		if err != nil {
+			return nil, &storeErr{err}
+		}
+		req.Options = opts
+		stats = opts.StatsSecret != ""
+	}
 	secrets := append(creds.Secrets(), rl.Key)
+	if sec != nil {
+		secrets = append(secrets, relay.SecretValues(*sec)...)
+	}
+	secrets = append(secrets, relay.UserSecretValues(req.Options.Users)...)
+	if req.Options.StatsSecret != "" {
+		secrets = append(secrets, req.Options.StatsSecret)
+	}
 	// Mark deploying before the job starts (it may finish at once).
 	if err := s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: model.RelayDeploying}); err != nil {
-		s.writeStoreErr(w, err)
-		return
+		return nil, &storeErr{err}
 	}
-	j, err := s.jobs.Start(id, relay.KindDeploy, relay.DeploySteps(), secrets, func(jctx context.Context, run *relay.Run) error {
+	j, err := s.jobs.Start(id, relay.KindDeploy, relay.DeployStepsFor(rl, stats, legacy != nil), secrets, func(jctx context.Context, run *relay.Run) error {
+		if req.Relay.IsExit() {
+			return s.runServerDeploy(jctx, run, req)
+		}
 		return s.runDeploy(jctx, run, req)
 	})
 	if err != nil {
 		_ = s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: rl.Status, Message: rl.StatusMessage})
 	}
-	s.writeJobStart(w, j, err, id)
+	return j, err
 }
 
 // runDeploy is the deploy job: remote steps, then the deploy state, apply
@@ -184,8 +265,15 @@ func (s *Server) runDeploy(jctx context.Context, run *relay.Run, req relay.Deplo
 		now := s.now().UTC()
 		dp := &now
 		port, ver := res.ListenPort, res.SingBoxVersion
-		return s.st.SetRelayDeploy(bg, id, store.RelayDeployState{Status: status, Message: msg,
-			Arch: strPtr(res.Arch), OS: strPtr(res.OS), SingBoxVersion: &ver, ListenPort: &port, DeployedAt: &dp})
+		if err := s.st.SetRelayDeploy(bg, id, store.RelayDeployState{Status: status, Message: msg,
+			Arch: strPtr(res.Arch), OS: strPtr(res.OS), SingBoxVersion: &ver, ListenPort: &port, DeployedAt: &dp}); err != nil {
+			return err
+		}
+		if err := s.st.SetDeployedHash(bg, id, res.ConfigHash); err != nil {
+			return err
+		}
+		s.pruneGeneratedNodes(bg, id)
+		return nil
 	}
 	req.Verify = func(ctx context.Context, res relay.DeployResult) (int, relay.StepStatus, string) {
 		s.mu.Lock()
@@ -243,6 +331,31 @@ func (s *Server) runDeploy(jctx context.Context, run *relay.Run, req relay.Deplo
 	}
 	s.log.Info("relay deploy failed", "relay", id, "code", codeOf(err))
 	return err
+}
+
+// pruneGeneratedNodes removes the generated nodes left on a server that is
+// now deployed relay-only (every exit protocol was removed while 「中转机」
+// stayed on): the relay-only deploy has no node step, and generated nodes
+// cannot be deleted by hand. Referenced nodes are kept (the reference check
+// of UpsertServerNodes); the user is told on the next deploy / node list.
+// Caller holds s.mu.
+func (s *Server) pruneGeneratedNodes(ctx context.Context, id int64) {
+	nodes, err := s.st.ListNodes(ctx)
+	if err != nil {
+		return
+	}
+	has := false
+	for _, n := range nodes {
+		has = has || (n.ServerID != nil && *n.ServerID == id)
+	}
+	if !has {
+		return
+	}
+	if _, _, removed, err := s.st.UpsertServerNodes(ctx, id, nil); err != nil {
+		s.log.Warn("relay deploy: generated nodes kept", "relay", id, "err", err)
+	} else {
+		s.log.Info("relay deploy: removed generated nodes", "relay", id, "count", len(removed))
+	}
 }
 
 func codeOf(err error) string {
@@ -320,12 +433,21 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 		s.saveCredsIfAsked(ctx, rl, b.SaveCredentials, b.Credentials)
 	}
 	prevStatus := rl.Status
-	req := relay.UninstallRequest{Relay: rl, Credentials: creds, Dialer: s.dialer}
+	owner, err := s.owner(ctx, id)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	req := relay.UninstallRequest{Relay: rl, Credentials: creds, Dialer: s.dialer, Owner: owner}
 	if err := s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: model.RelayDeploying}); err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}
-	j, err := s.jobs.Start(id, relay.KindUninstall, relay.UninstallSteps(), append(creds.Secrets(), rl.Key),
+	usecrets := append(creds.Secrets(), rl.Key)
+	if sec, err := s.sealer.OpenSecrets(id, rl.InboundSecrets); err == nil {
+		usecrets = append(usecrets, relay.SecretValues(sec)...)
+	}
+	j, err := s.jobs.Start(id, relay.KindUninstall, relay.UninstallSteps(), usecrets,
 		func(jctx context.Context, run *relay.Run) error {
 			bg := context.WithoutCancel(jctx)
 			if err := relay.Uninstall(jctx, run, req); err != nil {
@@ -357,6 +479,7 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 				SingBoxVersion: strPtr(""), DeployedAt: new(*time.Time)}); err != nil {
 				s.log.Warn("relay: record uninstall", "relay", id, "err", err)
 			}
+			_ = s.st.SetDeployedHash(bg, id, "")
 			run.SetResult(map[string]any{"removed": false, "detached": []int64{}})
 			return nil
 		})
@@ -379,6 +502,15 @@ type checkOutcome struct {
 // checkRelay runs TCP + (when sing-box runs) delay and records the result.
 // The status flips only between ready and unreachable.
 func (s *Server) checkRelay(ctx context.Context, rl model.Relay) (tcp checkOutcome, delay checkOutcome) {
+	if rl.IsExit() {
+		tcp, delay, _ = s.checkServer(ctx, rl)
+		return tcp, delay
+	}
+	return s.checkRelayOnly(ctx, rl)
+}
+
+// checkRelayOnly checks the relay inbound (TCP + delay) and records it.
+func (s *Server) checkRelayOnly(ctx context.Context, rl model.Relay) (tcp checkOutcome, delay checkOutcome) {
 	addr := net.JoinHostPort(rl.DialAddress(), strconv.Itoa(rl.ListenPort))
 	ms := -1
 	delay = checkOutcome{LatencyMs: -1}
@@ -431,13 +563,19 @@ func (s *Server) handleTestRelay(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusConflict, "relay_busy", msgRelayBusy, map[string]any{"jobId": jid})
 		return
 	}
-	tcp, delay := s.checkRelay(ctx, rl)
+	var tcp, delay checkOutcome
+	items := []map[string]any{}
+	if rl.IsExit() {
+		tcp, delay, items = s.checkServer(ctx, rl)
+	} else {
+		tcp, delay = s.checkRelay(ctx, rl)
+	}
 	v, err := s.relayViewByID(ctxNoCancel(r), id)
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"relay": v, "tcp": tcp, "delay": delay})
+	writeJSON(w, http.StatusOK, map[string]any{"relay": v, "server": v, "tcp": tcp, "delay": delay, "inbounds": items})
 }
 
 // RunRelayHealth resets relays left "deploying" by a restart, then checks
@@ -556,6 +694,10 @@ func (s *Server) handleSuggestRelay(w http.ResponseWriter, r *http.Request) {
 	rl, err := s.st.GetRelay(ctx, id)
 	if err != nil {
 		s.writeStoreErr(w, err)
+		return
+	}
+	if !rl.HasRelayRole() {
+		writeCode(w, http.StatusConflict, "not_relay", "这台服务器没有开启中转功能", nil)
 		return
 	}
 	if rl.DeployedAt == nil {
@@ -775,6 +917,8 @@ func (s *Server) handleRelayAction(w http.ResponseWriter, r *http.Request) {
 		s.handleTestRelay(w, r)
 	case "suggest":
 		s.handleSuggestRelay(w, r)
+	case "reality-check":
+		s.handleRealityCheck(w, r)
 	default:
 		writeError(w, http.StatusNotFound, "接口不存在")
 	}

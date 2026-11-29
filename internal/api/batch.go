@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -148,7 +149,7 @@ func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []
 			break
 		}
 	}
-	if refers(st.RuleSetDetour) {
+	if slices.ContainsFunc(st.RuleSetDownloadRefs(), refers) {
 		parts = append(parts, "设置「规则集下载出口」")
 	}
 	if refers(st.Gateway.UnknownOutbound) {
@@ -221,6 +222,14 @@ func (s *Server) handleNodesBatch(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		case "delete":
+			if n.ServerID != nil {
+				out.fail(id, fmt.Sprintf("此节点由服务器「%s」自动生成，请到「我的服务器」里移除对应协议", n.ServerName))
+				continue
+			}
+			if n.ExtSubID != nil {
+				out.fail(id, fmt.Sprintf(msgExtManaged, n.ExtSubName))
+				continue
+			}
 			nodes, err := s.st.ListNodes(ctx)
 			if err != nil {
 				out.fail(id, s.failMsg(err))
@@ -394,7 +403,18 @@ func (s *Server) nodesBatchRelay(w http.ResponseWriter, r *http.Request, b batch
 			s.writeStoreErr(w, err)
 			return
 		}
+		if !rl.HasRelayRole() {
+			writeCode(w, http.StatusConflict, "not_relay", fmt.Sprintf("服务器 %s 没有开启中转功能", rl.Name), nil)
+			return
+		}
 		relayLabel = rl.Name
+	}
+	for _, id := range b.IDs {
+		if n, err := s.st.GetNode(ctx, id); err == nil && n.ServerID != nil {
+			writeCode(w, http.StatusConflict, "server_managed",
+				fmt.Sprintf("节点「%s」由服务器「%s」自动生成，请在服务器设置里修改「经过哪台中转」", n.Name, n.ServerName), nil)
+			return
+		}
 	}
 	done, err := s.st.SetNodesRelay(ctx, b.IDs, rid)
 	if err != nil {

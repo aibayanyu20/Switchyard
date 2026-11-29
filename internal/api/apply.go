@@ -46,6 +46,7 @@ func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
 	if in.Relays, err = s.st.ListRelays(ctx); err != nil {
 		return in, err
 	}
+	in.NaiveUnavailable = !s.naiveOK() // v0.9: naive nodes need libcronet
 	// Candidate checks compile with the gateway state of the running config
 	// (applyLocked re-evaluates it with a fresh preflight).
 	if active, _, lan := s.gw.get(); active && in.Settings.Gateway.Enabled {
@@ -337,6 +338,12 @@ func validateSettingsExtra(st model.Settings) []string {
 	if !validUA(st.SubscriptionUA) {
 		p = append(p, fmt.Sprintf("设置: 订阅 User-Agent 不能为空，最多 %d 个可打印 ASCII 字符", maxSubscriptionUA))
 	}
+	if st.SubscriptionBaseURL != "" {
+		if u, err := url.Parse(st.SubscriptionBaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			u.RawQuery != "" || u.Fragment != "" || u.User != nil || len(st.SubscriptionBaseURL) > 512 {
+			p = append(p, "设置: 订阅地址必须是 http(s):// 开头的网址，例如 https://sub.example.com")
+		}
+	}
 	if len(st.PublicHost) > 253 || strings.ContainsAny(st.PublicHost, " /@") {
 		p = append(p, "设置: 公网地址无效")
 	}
@@ -356,11 +363,35 @@ func validUA(ua string) bool {
 	return true
 }
 
+// settingsBody is PUT /api/settings: model.Settings whose ruleSets (v0.9)
+// are decoded strictly and are presence-aware (absent / null = keep the
+// stored list, so pre-v0.9 clients never wipe them).
+type settingsBody struct {
+	model.Settings
+	RuleSets *[]apiRuleSet `json:"ruleSets"`
+}
+
+// apiRuleSet is a model.UserRuleSet whose inline rules are strict matches.
+type apiRuleSet struct {
+	model.UserRuleSet
+	Rules []apiMatch `json:"rules"`
+}
+
+func (b apiRuleSet) ruleSet() model.UserRuleSet {
+	rs := b.UserRuleSet
+	rs.Rules = nil
+	for _, m := range b.Rules {
+		rs.Rules = append(rs.Rules, model.RuleMatch(m))
+	}
+	return rs
+}
+
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
-	var st model.Settings
-	if !decodeJSON(w, r, maxBodyBytes, &st) {
+	var body settingsBody
+	if !decodeJSON(w, r, maxBodyBytes, &body) {
 		return
 	}
+	st := body.Settings
 	def := model.DefaultSettings()
 	st.ProxyListen = strings.TrimSpace(st.ProxyListen)
 	st.PublicHost = strings.TrimSpace(st.PublicHost)
@@ -394,6 +425,35 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	// PUT /api/settings never changes the gateway settings (v0.5): only
 	// PUT /api/gateway/settings does.
 	st.Gateway = in.Settings.Gateway
+	if body.RuleSets == nil {
+		st.RuleSets = in.Settings.RuleSets
+	} else {
+		st.RuleSets = nil
+		for _, b := range *body.RuleSets {
+			st.RuleSets = append(st.RuleSets, b.ruleSet())
+		}
+		// v0.9: a rule set still referenced by any rule cannot be removed.
+		for _, old := range in.Settings.RuleSets {
+			if _, kept := st.RuleSetByName(old.Name); kept {
+				continue
+			}
+			refs, err := s.st.RuleSetRefs(ctx, old.Name)
+			if err != nil {
+				s.writeStoreErr(w, err)
+				return
+			}
+			if len(refs) > 0 {
+				label := old.Label
+				if label == "" {
+					label = old.Name
+				}
+				writeCode(w, http.StatusConflict, "rule_set_in_use",
+					fmt.Sprintf("规则集 %s 正在被 %s 使用", label, strings.Join(refs, "、")),
+					map[string]any{"ruleSet": old.Name, "refs": refs})
+				return
+			}
+		}
+	}
 	in.Settings = st
 	problems := validateSettingsExtra(st)
 	if problems == nil {

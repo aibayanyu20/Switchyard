@@ -31,4 +31,4 @@ services:
       # SWITCHYARD_RUN_AS_ROOT: "1"
     # 旁路由 (gateway mode): add docker-compose.gateway.yml, see that file:
     #   docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
-    command: ["-data", "/data", "-sing-box", "/usr/local/bin/sing-box", "-listen", "0.0.0.0:8880"]
+    command: ["-data", "/data", "-sing-box", "/usr/local/bin/sing-box", "-listen", "0.0.0.0:8880", "-sub-listen", "0.0.0.0:8881"]

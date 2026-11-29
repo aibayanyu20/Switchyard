@@ -8,6 +8,7 @@ import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { formatFingerprint, securityGroupNotice } from '@/utils/relay'
+import { inboundsOkText, securityGroupAlert, serverDeployUsable } from '@/utils/servers'
 import CredentialsPrompt from './CredentialsPrompt.vue'
 import DeployProgress from './DeployProgress.vue'
 import RelayErrorAlert from './RelayErrorAlert.vue'
@@ -33,9 +34,19 @@ const props = withDefaults(defineProps<{
   showBack?: boolean
   /** attach to an already running job instead of starting */
   jobId?: string | null
-}>(), { kind: 'deploy', credentials: null, autoStart: false, removeRecord: false, detach: false, showBack: false, jobId: null })
+  /** v0.9 我的服务器: the record has exit protocols (UDP-only exits count as ready when a node passed the delay test) */
+  exit?: boolean
+  /** v0.9: "TCP 443、UDP 443" for the security-group reminder (default: the relay port) */
+  securityGroupText?: string
+  /** v0.10 接管旧安装: deploy with adoptLegacy (back up + stop the old service first) */
+  adoptLegacy?: boolean
+}>(), { kind: 'deploy', credentials: null, autoStart: false, removeRecord: false, detach: false, showBack: false, jobId: null, exit: false, securityGroupText: '', adoptLegacy: false })
 const emit = defineEmits<{
   succeeded: [job: RelayJob]
+  /** deploy finished with the service installed (succeeded, or only the reachability test
+   *  failed: unreachable_port / chain_unreachable — the nodes exist, the user still has to
+   *  open the security group) */
+  deployed: [job: RelayJob]
   /** deploy finished and the port is reachable (also after 我已放行，重新测试) */
   ready: []
   back: []
@@ -55,12 +66,12 @@ const canceling = ref(false)
 const held = ref<RelayCredentials | null>(props.credentials)
 const promptOpen = ref(false)
 const promptError = ref('')
-let pending: { listenPort?: number, binarySource?: RelayBinarySource } = {}
+let pending: { listenPort?: number, binarySource?: RelayBinarySource, regenerate?: boolean } = {}
 const retest = ref<RelayTestResponse | null>(null)
 const retesting = ref(false)
 let reportedId = ''
 
-async function start(opts: { listenPort?: number, binarySource?: RelayBinarySource } = {}) {
+async function start(opts: { listenPort?: number, binarySource?: RelayBinarySource, regenerate?: boolean } = {}) {
   pending = opts
   startError.value = null
   retest.value = null
@@ -68,7 +79,7 @@ async function start(opts: { listenPort?: number, binarySource?: RelayBinarySour
   try {
     const credentials = held.value ?? undefined
     const res = props.kind === 'deploy'
-      ? await relaysApi.deploy(props.relay.id, { credentials, binarySource: opts.binarySource ?? 'auto', ...(opts.listenPort !== undefined ? { listenPort: opts.listenPort } : {}) })
+      ? await relaysApi.deploy(props.relay.id, { credentials, binarySource: opts.binarySource ?? 'auto', ...(opts.listenPort !== undefined ? { listenPort: opts.listenPort } : {}), ...(opts.regenerate ? { regenerate: true } : {}), ...(props.adoptLegacy ? { adoptLegacy: true } : {}) })
       : await relaysApi.uninstall(props.relay.id, { credentials, removeRecord: props.removeRecord, detach: props.detach })
     promptOpen.value = false
     currentJobId.value = res.job.id
@@ -173,8 +184,16 @@ const code = computed(() => job.value?.code ?? '')
 const deployResult = computed(() => job.value?.kind === 'deploy' && job.value.result && 'listenPort' in job.value.result ? job.value.result as DeployResult : null)
 const port = computed(() => deployResult.value?.listenPort || relaysStore.byId(props.relay.id)?.listenPort || props.relay.listenPort)
 const succeeded = computed(() => job.value?.status === 'succeeded')
-const showSecurityGroup = computed(() => props.kind === 'deploy' && finished.value && (succeeded.value || code.value === 'unreachable_port'))
-const reachable = computed(() => (succeeded.value && deployResult.value?.tcpOk !== false) || !!retest.value?.tcp.ok)
+/** installed but not reachable from here: one combined alert (no separate error alert) */
+const unreachableOnly = computed(() => code.value === 'unreachable_port' || code.value === 'chain_unreachable')
+const showSecurityGroup = computed(() => props.kind === 'deploy' && finished.value && (succeeded.value || code.value === 'unreachable_port' || code.value === 'chain_unreachable'))
+const retestOk = computed(() => !!retest.value?.tcp.ok || (props.exit && !!(retest.value as { inbounds?: { delayMs: number }[] } | null)?.inbounds?.some(i => i.delayMs >= 0)))
+const reachable = computed(() => (succeeded.value && (props.exit ? serverDeployUsable(deployResult.value) : deployResult.value?.tcpOk !== false)) || retestOk.value)
+const sgTitle = computed(() => {
+  const live = relaysStore.byId(props.relay.id)?.securityGroupPorts
+  return props.exit || props.securityGroupText ? securityGroupAlert(live || props.securityGroupText) : securityGroupNotice(port.value)
+})
+const okText = computed(() => inboundsOkText(deployResult.value?.inbounds))
 
 // notify the parent once per finished job
 watch(job, (j) => {
@@ -186,10 +205,12 @@ watch(job, (j) => {
 
 function onFinished(j: RelayJob) {
   void statusStore.load()
+  if (j.kind === 'deploy' && (j.status === 'succeeded' || (j.status === 'failed' && (j.code === 'unreachable_port' || j.code === 'chain_unreachable'))))
+    emit('deployed', j)
   if (j.status !== 'succeeded')
     return
   emit('succeeded', j)
-  if (j.kind === 'deploy' && (j.result as DeployResult | null)?.tcpOk !== false)
+  if (j.kind === 'deploy' && (props.exit ? serverDeployUsable(j.result as DeployResult | null) : (j.result as DeployResult | null)?.tcpOk !== false))
     emit('ready')
   if (j.kind === 'uninstall' && props.removeRecord) {
     relaysStore.remove(props.relay.id)
@@ -203,7 +224,7 @@ async function retestPort() {
   try {
     retest.value = await relaysApi.test(props.relay.id)
     relaysStore.upsert(retest.value.relay)
-    if (retest.value.tcp.ok)
+    if (retestOk.value)
       emit('ready')
   }
   catch {}
@@ -236,7 +257,7 @@ defineExpose({ start, running })
     <DeployProgress v-if="job || expired" :job="job" :expired="expired" :canceling="canceling" @cancel="doCancel" />
 
     <template v-if="finished && failed">
-      <RelayErrorAlert :code="code" :error="job?.error || (job?.status === 'canceled' ? '已取消' : '失败')" :hint="job?.hint" :retrusting="retrusting" @retrust="retrust" />
+      <RelayErrorAlert v-if="!unreachableOnly" :code="code" :error="job?.error || (job?.status === 'canceled' ? '已取消' : '失败')" :hint="job?.hint" :retrusting="retrusting" @retrust="retrust" />
       <a-alert v-if="newFp" type="info" show-icon>
         <template #title>
           服务器现在的指纹
@@ -269,7 +290,10 @@ defineExpose({ start, running })
             去设置 GitHub 加速前缀
           </router-link>
         </template>
-        <a-button v-if="code !== 'unreachable_port'" :type="code === 'port_busy' || code === 'download_failed' ? 'default' : 'primary'" :loading="starting" @click="start(pending)">
+        <a-button v-if="code === 'secrets_lost'" type="primary" :loading="starting" @click="start({ ...pending, regenerate: true })">
+          重新生成密钥并部署
+        </a-button>
+        <a-button v-if="code !== 'unreachable_port' && code !== 'chain_unreachable'" :type="code === 'port_busy' || code === 'download_failed' || code === 'secrets_lost' ? 'default' : 'primary'" :loading="starting" @click="start(pending)">
           重试
         </a-button>
       </div>
@@ -278,23 +302,26 @@ defineExpose({ start, running })
     <template v-if="showSecurityGroup">
       <a-alert :type="reachable ? 'info' : 'warning'" show-icon>
         <template #title>
-          {{ securityGroupNotice(port) }}
+          {{ unreachableOnly && !retestOk ? (code === 'chain_unreachable' ? '服务已部署，但中转机连不上它' : '服务已部署，但从这里暂时连不上') : sgTitle }}
         </template>
         <template #description>
           <div class="text-body-sm grid gap-2">
-            <span>大多数云服务商（阿里云、腾讯云、AWS、GCP、Oracle…）默认只开放 SSH，中转端口需要你在控制台手动放行，否则面板连不上中转机。</span>
-            <div v-if="code === 'unreachable_port' && !retest?.tcp.ok" class="flex flex-wrap items-center gap-2">
+            <span v-if="unreachableOnly && !retestOk">{{ code === 'chain_unreachable' ? `${sgTitle} 同时确认安全组允许中转机的 IP 访问。` : sgTitle }}</span>
+            <span v-else-if="exit">大多数云服务商默认只开放 SSH，这些端口需要你在控制台手动放行，否则连不上这台服务器。</span>
+            <span v-else>大多数云服务商（阿里云、腾讯云、AWS、GCP、Oracle…）默认只开放 SSH，中转端口需要你在控制台手动放行，否则面板连不上中转机。</span>
+            <div v-if="unreachableOnly && !retestOk" class="flex flex-wrap items-center gap-2">
               <a-button type="primary" size="small" :loading="retesting" @click="retestPort">
                 我已放行，重新测试
               </a-button>
-              <span v-if="retest && !retest.tcp.ok" class="color-ant-error text-body-sm">仍然连不上：{{ retest.tcp.error || '连接失败' }}</span>
+              <span v-if="retest && !retestOk" class="color-ant-error text-body-sm">仍然连不上：{{ retest.tcp.error || '连接失败' }}</span>
             </div>
           </div>
         </template>
       </a-alert>
       <div v-if="reachable" class="flex items-center gap-2 text-body-sm">
         <CheckCircleFilled class="color-ant-success" />
-        <span>中转机已就绪
+        <span v-if="exit">服务器已就绪<template v-if="okText">（{{ okText }}）</template></span>
+        <span v-else>中转机已就绪
           <template v-if="retest">（端口已连通{{ retest.delay.ok ? `，经中转访问测速地址 ${retest.delay.latencyMs} ms` : '' }}）</template>
           <template v-else-if="deployResult && deployResult.delayMs >= 0">（经中转访问测速地址 {{ deployResult.delayMs }} ms）</template>
         </span>
@@ -302,7 +329,7 @@ defineExpose({ start, running })
     </template>
     <div v-if="kind === 'uninstall' && succeeded" class="flex items-center gap-2 text-body-sm">
       <CheckCircleFilled class="color-ant-success" />
-      <span>{{ removeRecord ? '已从服务器卸载，并删除了这条中转机记录' : '已从服务器卸载' }}</span>
+      <span>{{ removeRecord ? `已从服务器卸载，并删除了这条${exit ? '服务器' : '中转机'}记录${exit ? '和它生成的节点' : ''}` : '已从服务器卸载' }}</span>
     </div>
 
     <CredentialsPrompt

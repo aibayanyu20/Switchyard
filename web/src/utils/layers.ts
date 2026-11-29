@@ -1,10 +1,10 @@
-// Layered rules (v0.4): device → node → global → default outbound.
+// Layered rules (v0.4): device → node → global → (v0.10) external → default outbound.
 // Pure helpers for the rule editor contexts, JSON mode, inherited-count hints and
 // explain wording. No Vue / API imports (unit-tested with node:test).
 
 import type { Device, ExplainLayer, Node, OutboundRef, Rule, RuleSource } from '../api/types.ts'
 import type { RulePack } from './presets.ts'
-import { draftToMatch, emptyDraft, MATCHER_CATEGORIES } from './rules.ts'
+import { decodeMatchJson, matchToTree, treeToMatch } from './ruleTree.ts'
 
 /** Where a rule list lives / which editor is open. */
 export type RuleContext = 'device' | 'node' | 'global'
@@ -22,6 +22,7 @@ export const LAYER_META: Readonly<Record<ExplainLayer, LayerMeta>> = {
   device: { tag: '设备', name: '设备规则', tone: 'accent' },
   node: { tag: '节点', name: '节点规则', tone: 'signal' },
   global: { tag: '全局', name: '全局规则', tone: 'ok' },
+  external: { tag: '外部订阅', name: '外部订阅规则', tone: 'plain' },
   default: { tag: '默认', name: '默认出口', tone: 'plain' },
   builtin: { tag: '内置', name: '内置规则', tone: 'plain' },
 }
@@ -69,6 +70,14 @@ export function packTargetText(target: RulePack['target'], ctx: RuleContext): st
   return ctx === 'node' ? '走本节点' : '走代理'
 }
 
+/**
+ * v0.9: the 「按未命中处理」 notes of an explain reason, e.g.
+ * "设备规则 #2 含来源条件：取决于是哪台设备/哪个端口发起的连接，按未命中处理".
+ */
+export function uncertainNotes(reason: string | null | undefined): string[] {
+  return (reason ?? '').split('；').slice(1).map(s => s.trim()).filter(s => s.endsWith('按未命中处理'))
+}
+
 // ---------------------------------------------------------------------------
 // JSON mode
 // ---------------------------------------------------------------------------
@@ -84,8 +93,7 @@ export interface JsonParseResult {
   problems: string[]
 }
 
-const OUTBOUND_RE = /^(?:direct|block|node:\d+|relay:\d+)$/
-const MATCH_KEYS = new Set<string>([...MATCHER_CATEGORIES.map(c => c.key), 'network'])
+const OUTBOUND_RE = /^(?:direct|block|drop|node:\d+|relay:\d+)$/
 export const MAX_RULES = 1000
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -97,9 +105,10 @@ function isObj(v: unknown): v is Record<string, unknown> {
  * `enabled` defaults to true, `note` to "". Reports problems as "#n: …" (1-based), the
  * same checks the form does (the server stays the authority, e.g. for regexes).
  * `nodeIds`, when given, is the set of existing node ids for `node:<id>` outbounds;
- * `relayIds` (v0.7) the same for `relay:<id>`.
+ * `relayIds` (v0.7) the same for `relay:<id>`; `ruleSets` (v0.9) the known rule-set names.
+ * v0.9: every condition of COND_META, `invert` and nested `logical` are accepted.
  */
-export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, relayIds?: ReadonlySet<number>): JsonParseResult {
+export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, relayIds?: ReadonlySet<number>, ruleSets?: readonly string[]): JsonParseResult {
   const problems: string[] = []
   if (!text.trim())
     return { rules: [], problems }
@@ -128,7 +137,7 @@ export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, rela
     }
     const outbound = raw.outbound
     if (typeof outbound !== 'string' || !OUTBOUND_RE.test(outbound)) {
-      problems.push(`${at}: outbound 应为 "direct"、"block"、"node:<编号>" 或 "relay:<编号>"`)
+      problems.push(`${at}: outbound 应为 "direct"、"block"、"drop"、"node:<编号>" 或 "relay:<编号>"`)
     }
     else {
       const id = nodeIdOf(outbound)
@@ -148,37 +157,16 @@ export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, rela
       problems.push(`${at}: 缺少 match 匹配条件`)
       return
     }
-    const draft = emptyDraft()
-    let bad = false
-    for (const [k, v] of Object.entries(m)) {
-      if (!MATCH_KEYS.has(k)) {
-        problems.push(`${at}: 不认识的匹配条件 "${k}"`)
-        bad = true
-        continue
-      }
-      if (k === 'network') {
-        if (v !== '' && v !== 'tcp' && v !== 'udp' && v !== undefined && v !== null) {
-          problems.push(`${at}: network 只能是 ""、"tcp" 或 "udp"`)
-          bad = true
-        }
-        else {
-          draft.network = (v ?? '') as '' | 'tcp' | 'udp'
-        }
-        continue
-      }
-      if (v === null || v === undefined)
-        continue
-      if (!Array.isArray(v) || v.some(x => typeof x !== 'string' && typeof x !== 'number')) {
-        problems.push(`${at}: ${k} 应为数组，例如 ["openai.com"]`)
-        bad = true
-        continue
-      }
-      ;(draft as unknown as Record<string, string[]>)[k] = v.map(String)
-    }
-    const checked = draftToMatch(draft)
+    const decodeProblems: string[] = []
+    const decoded = decodeMatchJson(m, decodeProblems)
+    for (const p of decodeProblems)
+      problems.push(`${at}: ${p}`)
+    if (!decoded)
+      return
+    const checked = treeToMatch(matchToTree(decoded), { ruleSets })
     for (const p of checked.problems)
       problems.push(`${at}: ${p}`)
-    if (bad || checked.problems.length)
+    if (!checked.match)
       return
     rules.push({
       id: 0,
@@ -282,7 +270,7 @@ export interface LayerHit {
   source?: RuleSource
 }
 
-/** "命中第 2 条设备规则「AI 服务」" / "命中节点「香港-01」的第 1 条规则" / "没有命中任何规则，使用默认出口" */
+/** "命中第 2 条设备规则「AI 服务」" / "命中节点「香港-01」的第 1 条规则" / "命中外部订阅「X」的第 3 条规则" / "没有命中任何规则，使用默认出口" */
 export function layerHitText(r: LayerHit): string {
   // pre-v0.4 server: only ruleIndex
   const layer = r.layer ?? (r.ruleIndex >= 0 ? 'device' : 'default')
@@ -295,6 +283,8 @@ export function layerHitText(r: LayerHit): string {
       return `命中节点「${r.source?.nodeName || (r.source?.nodeId ? `#${r.source.nodeId}` : '?')}」的第 ${idx} 条规则${note}`
     case 'global':
       return `命中第 ${idx} 条全局规则${note}`
+    case 'external':
+      return `命中外部订阅「${r.source?.extSubName || (r.source?.extSubId ? `#${r.source.extSubId}` : '?')}」的第 ${idx} 条规则`
     case 'builtin':
       return '由内置规则决定'
     default:
@@ -320,14 +310,22 @@ export function deviceHighlightIndex(r: Pick<LayerHit, 'layer' | 'ruleIndex'>): 
  * unchanged list is not "dirty".
  */
 export function rulesSnapshot(rules: readonly Rule[]): string {
-  return JSON.stringify(rules.map((r) => {
-    const m: Record<string, unknown> = {}
-    for (const k of Object.keys(r.match ?? {}).sort()) {
-      const v = (r.match as Record<string, unknown>)[k]
-      if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length))
-        continue
-      m[k] = v
+  return JSON.stringify(rules.map(r => [r.enabled, r.outbound, r.note ?? '', canonicalMatch(r.match ?? {})]))
+}
+
+/** match with sorted keys and empty values dropped, recursively (logical children too) */
+function canonicalMatch(match: object): Record<string, unknown> {
+  const m: Record<string, unknown> = {}
+  for (const k of Object.keys(match).sort()) {
+    const v = (match as Record<string, unknown>)[k]
+    if (v === undefined || v === null || v === '' || v === false || v === 0 || (Array.isArray(v) && !v.length))
+      continue
+    if (k === 'logical' && typeof v === 'object') {
+      const l = v as { mode?: string, rules?: object[] }
+      m[k] = { mode: l.mode, rules: (l.rules ?? []).map(canonicalMatch) }
+      continue
     }
-    return [r.enabled, r.outbound, r.note ?? '', m]
-  }))
+    m[k] = v
+  }
+  return m
 }

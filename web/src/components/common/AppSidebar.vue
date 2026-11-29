@@ -40,13 +40,13 @@ function tip(i: NavItem): string | undefined {
             <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
               <span class="sy-sb-icon">
                 <component :is="i.icon" />
-                <span v-if="rail && (i.alert || i.dot)" class="sy-sb-mini" :class="i.alert ? 'sy-tone-bad' : `sy-tone-${i.dot}`" aria-hidden="true" />
+                <span v-if="rail && (i.alert || i.dot || (i.countTone === 'warn' && i.count))" class="sy-sb-mini" :class="i.alert ? 'sy-tone-bad' : i.dot ? `sy-tone-${i.dot}` : 'sy-tone-warn'" aria-hidden="true" />
               </span>
               <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
               <template v-if="!rail">
                 <span v-if="i.alert" class="sy-sb-dot sy-tone-bad" aria-label="所有节点都连不上" />
                 <span v-else-if="i.dot" class="sy-sb-dot" :class="`sy-tone-${i.dot}`" :aria-label="i.dotLabel" />
-                <span v-if="i.count" class="sy-sb-count">{{ i.count }}</span>
+                <span v-if="i.count" class="sy-sb-count" :class="{ 'sy-sb-count--warn': i.countTone === 'warn' }">{{ i.count }}</span>
               </template>
             </RouterLink>
           </a-tooltip>
@@ -205,7 +205,12 @@ function tip(i: NavItem): string | undefined {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.sy-sb-item--on .sy-sb-count {
+.sy-sb-count--warn,
+.sy-sb-item--on .sy-sb-count--warn {
+  background: var(--sy-warn-soft);
+  color: var(--sy-warn);
+}
+.sy-sb-item--on .sy-sb-count:not(.sy-sb-count--warn) {
   background: var(--sy-surface);
   color: var(--sy-accent);
 }

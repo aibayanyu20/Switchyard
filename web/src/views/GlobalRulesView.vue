@@ -3,8 +3,10 @@ import type { Rule } from '@/api/types'
 import { EllipsisOutlined, PlusOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import RuleEditor from '@/components/device/RuleEditor.vue'
 import MergeOrder from '@/components/rules/MergeOrder.vue'
+import RuleSetsPanel from '@/components/rules/RuleSetsPanel.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useAction } from '@/composables/useAsync'
@@ -27,6 +29,19 @@ onMounted(() => {
   void nodesStore.ensure()
 })
 
+// v0.9 tabs: 全局规则 | 我的规则集 (?tab=sets)
+const route = useRoute()
+const router = useRouter()
+type Tab = 'rules' | 'sets'
+const tab = computed<Tab>({
+  get: () => (route.query.tab === 'sets' ? 'sets' : 'rules'),
+  set: (v) => { void router.replace({ query: { ...route.query, tab: v === 'sets' ? 'sets' : undefined } }) },
+})
+const tabItems = [
+  { key: 'rules', label: '全局规则' },
+  { key: 'sets', label: '我的规则集' },
+]
+
 const editor = useTemplateRef<InstanceType<typeof RuleEditor>>('editor')
 const dirty = ref(false)
 const saveAction = useAction(async (next: Rule[]) => {
@@ -42,15 +57,21 @@ const moreItems = computed(() => [
   { key: 'json', label: jsonMode.value ? '回到表单编辑' : '用 JSON 编辑（高级）' },
 ])
 function onMore(e: { key: string | number }) {
-  if (e.key === 'json')
+  if (e.key === 'json') {
+    tab.value = 'rules'
     editor.value?.setMode(jsonMode.value ? 'form' : 'json')
+  }
+}
+function addRule() {
+  tab.value = 'rules'
+  void Promise.resolve().then(() => editor.value?.focusInput())
 }
 </script>
 
 <template>
   <PageHeader title="分流规则" sub="对所有设备生效的例外。设备自己的规则优先。">
     <template #primary>
-      <a-button type="primary" :disabled="!loaded" @click="editor?.focusInput()">
+      <a-button type="primary" :disabled="!loaded" @click="addRule">
         <template #icon>
           <PlusOutlined />
         </template>
@@ -70,7 +91,13 @@ function onMore(e: { key: string | number }) {
     </template>
   </PageHeader>
 
-  <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] items-start">
+  <a-tabs v-model:active-key="tab" :items="tabItems" class="sy-gr-tabs" />
+
+  <div v-show="tab === 'sets'" class="min-w-0">
+    <RuleSetsPanel v-if="tab === 'sets'" />
+  </div>
+
+  <div v-show="tab === 'rules'" class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] items-start">
     <div class="min-w-0">
       <SectionCard v-if="!loaded && error && !loading" title="分流规则加载失败" description="请检查网络或服务状态后重试。">
         <a-button type="primary" @click="globalStore.load()">
@@ -115,3 +142,7 @@ function onMore(e: { key: string | number }) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.sy-gr-tabs :deep(.ant-tabs-nav) { margin-bottom: 16px; }
+</style>

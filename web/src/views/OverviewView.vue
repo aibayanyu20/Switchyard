@@ -8,8 +8,10 @@ import { useRoute, useRouter } from 'vue-router'
 import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import GettingStarted from '@/components/onboarding/GettingStarted.vue'
 import ActionTiles from '@/components/overview/ActionTiles.vue'
+import AlertsCard from '@/components/overview/AlertsCard.vue'
 import DeviceRow from '@/components/overview/DeviceRow.vue'
 import HealthHero from '@/components/overview/HealthHero.vue'
+import ServerPromoCard from '@/components/overview/ServerPromoCard.vue'
 import TopologyCard from '@/components/topology/TopologyCard.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
@@ -72,6 +74,7 @@ function customize(c: DiscoveredClient) {
     <ListSkeleton v-if="!status" :rows="3" />
     <template v-else>
       <HealthHero :in-use="inUse" :nodes-ok="nodesOk" :nodes-total="nodesEnabled.length" :nodes-untested="nodesUntested" />
+      <AlertsCard />
 
       <GettingStarted
         :status="status"
@@ -80,6 +83,7 @@ function customize(c: DiscoveredClient) {
         @state="s => (gsState = s)"
       />
       <ActionTiles v-if="gsState === 'hidden' || gsState === 'strip'" />
+      <ServerPromoCard v-if="gsState === 'hidden' || gsState === 'strip'" />
 
       <SectionCard v-if="devices.length" title="我的设备">
         <template #extra>

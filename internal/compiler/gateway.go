@@ -30,6 +30,7 @@ type gatewayPlan struct {
 	refs         []model.OutboundRef // outbounds referenced (node emission)
 	geosites     []string
 	geoips       []string
+	ruleSets     []string // v0.9 user rule-set names
 }
 
 // planGateway builds the gateway part; problems are added to v.
@@ -81,8 +82,10 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 	}
 	ref := func(r model.OutboundRef) { p.refs = append(p.refs, r) }
 	addGeo := func(r model.Rule) {
-		p.geosites = append(p.geosites, r.Match.Geosite...)
-		p.geoips = append(p.geoips, r.Match.GeoIP...)
+		gs, gi := r.Match.GeoNames()
+		p.geosites = append(p.geosites, gs...)
+		p.geoips = append(p.geoips, gi...)
+		p.ruleSets = append(p.ruleSets, r.Match.RuleSetNames()...)
 	}
 
 	devs := slices.Clone(in.Devices)
@@ -139,10 +142,9 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			}
 			for _, er := range emittedByID[d.ID] {
 				er := er
-				r := matchRule(er)
-				r.Inbound = []string{tunTag}
-				ps.set(&r, ids)
-				p.rules = append(p.rules, r)
+				scope := sbRule{Inbound: []string{tunTag}}
+				ps.set(&scope, ids)
+				p.rules = append(p.rules, scopedRule(scope, er))
 				ref(er.Outbound)
 				addGeo(er)
 				mirrors = append(mirrors, mirror{src: setD, rule: &er})
@@ -177,10 +179,9 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 				continue
 			}
 			gr := gr
-			r := matchRule(gr)
-			r.Inbound = []string{tunTag}
-			setLAN(&r)
-			p.rules = append(p.rules, r)
+			scope := sbRule{Inbound: []string{tunTag}}
+			setLAN(&scope)
+			p.rules = append(p.rules, scopedRule(scope, gr))
 			ref(gr.Outbound)
 			addGeo(gr)
 			mirrors = append(mirrors, mirror{src: setLAND, rule: &gr})
@@ -220,17 +221,19 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			m.src(&r)
 			p.dnsRules = append(p.dnsRules, r)
 		case m.rule != nil:
-			mt := m.rule.Match
-			r := sbDNSRule{Inbound: []string{tunTag},
-				Domain: lowerAll(mt.Domain), DomainSuffix: lowerAll(mt.DomainSuffix),
-				DomainKeyword: lowerAll(mt.DomainKeyword), DomainRegex: mt.DomainRegex}
-			for _, gs := range mt.Geosite {
-				r.RuleSet = append(r.RuleSet, "geosite-"+gs)
+			// Node/relay outbounds over-approximate (every domain the route
+			// rule may send there resolves through it). Direct/block rules
+			// using v0.9 conditions under-approximate, so an over-wide
+			// dns-direct mirror (e.g. "google.com + QUIC → block") cannot
+			// shadow a later node rule. Plain v0.8-shape rules keep the
+			// v0.8 output (port / network dropped).
+			_, viaNode := m.rule.Outbound.NodeID()
+			_, viaRelay := m.rule.Outbound.RelayID()
+			under := !viaNode && !viaRelay && v9Shaped(m.rule.Match)
+			r, ok := dnsMirrorRule(m.rule.Match, m.src, under)
+			if !ok {
+				continue // nothing domain-shaped to match before resolution
 			}
-			if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex)+len(r.RuleSet) == 0 {
-				continue // IP-only rule: no DNS rule
-			}
-			m.src(&r)
 			r.Action, r.Server = "route", server(m.rule.Outbound)
 			p.dnsRules = append(p.dnsRules, r)
 		default:
@@ -273,6 +276,148 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		p.dnsServers = append(p.dnsServers, srv)
 	}
 	return p
+}
+
+// v9Shaped reports whether m uses anything a v0.8 rule could not
+// (invert, logical, source conditions, user rule sets, protocol / client /
+// IP version).
+func v9Shaped(m model.RuleMatch) bool {
+	return m.NeedsWrap() || len(m.RuleSet)+len(m.Protocol)+len(m.Client) > 0 || m.IPVersion != 0
+}
+
+// dnsMirrorRule mirrors a route rule into a DNS rule (without action /
+// server): the rule's domains are resolved through the rule's outbound, so
+// a node-routed domain never gets a polluted local answer.
+//
+// A plain rule (no invert / logical / source condition / user rule set)
+// gets the scope merged in, exactly the pre-v0.9 output. Anything else is
+// wrapped as logical AND(scope, match) like the route rule (scoped).
+//
+// Conditions that cannot be known when the query is made (destination IP,
+// ports, network, protocol / client, IP version) are approximated so the
+// mirror matches at least every domain the route rule can send to its
+// outbound (dropped, as port / network always were; under an invert they
+// make the inverted part never match). under=true asks for the opposite
+// (only queries the rule surely matches), used for direct / block rules. ok is false when nothing
+// domain-shaped is left (IP-only rule, or the approximation is "always" /
+// "never"): no DNS rule.
+func dnsMirrorRule(m model.RuleMatch, src func(*sbDNSRule), under bool) (sbDNSRule, bool) {
+	inner, v := dnsMatch(m, under)
+	if v != dnsCond || !dnsHasDomain(inner) {
+		return sbDNSRule{}, false
+	}
+	scope := sbDNSRule{Inbound: []string{tunTag}}
+	src(&scope)
+	if !m.NeedsWrap() && len(m.RuleSet) == 0 {
+		inner.Inbound = scope.Inbound
+		inner.SourceIPCIDR = scope.SourceIPCIDR
+		inner.SourceMACAddress = scope.SourceMACAddress
+		return inner, true
+	}
+	return sbDNSRule{Type: "logical", Mode: model.LogicalAnd, Rules: []sbDNSRule{scope, inner}}, true
+}
+
+// dnsVal is the result kind of dnsMatch.
+type dnsVal int
+
+const (
+	dnsCond   dnsVal = iota // the returned rule
+	dnsAlways               // matches every query
+	dnsNever                // matches no query
+)
+
+// dnsMatch converts m into a headless DNS match. under=false asks for an
+// over-approximation (every query whose connection m can match is matched),
+// under=true for an under-approximation (used beneath an invert).
+func dnsMatch(m model.RuleMatch, under bool) (sbDNSRule, dnsVal) {
+	if m.Invert {
+		under = !under
+	}
+	var r sbDNSRule
+	v := dnsCond
+	if m.Logical != nil {
+		r, v = dnsLogical(*m.Logical, under)
+	} else {
+		r, v = dnsLeaf(m, under)
+	}
+	if m.Invert {
+		switch v {
+		case dnsAlways:
+			v = dnsNever
+		case dnsNever:
+			v = dnsAlways
+		default:
+			r.Invert = !r.Invert
+		}
+	}
+	return r, v
+}
+
+func dnsLogical(lg model.LogicalMatch, under bool) (sbDNSRule, dnsVal) {
+	and := lg.Mode != model.LogicalOr
+	// AND: a "never" child decides, "always" children drop out; OR: dual.
+	decide, neutral := dnsNever, dnsAlways
+	if !and {
+		decide, neutral = dnsAlways, dnsNever
+	}
+	var kids []sbDNSRule
+	for _, c := range lg.Rules {
+		cr, cv := dnsMatch(c, under)
+		switch cv {
+		case decide:
+			return sbDNSRule{}, decide
+		case neutral:
+			continue
+		}
+		kids = append(kids, cr)
+	}
+	switch len(kids) {
+	case 0:
+		return sbDNSRule{}, neutral
+	case 1:
+		return kids[0], dnsCond
+	}
+	return sbDNSRule{Type: "logical", Mode: lg.Mode, Rules: kids}, dnsCond
+}
+
+// dnsLeaf converts a default rule: (destination OR-group) && (source IP
+// OR-group) && unknowable conditions. Destination IP items are an OR
+// alternative of the domain items: dropped when domain items exist (as
+// before v0.9), otherwise the group is unknowable.
+func dnsLeaf(m model.RuleMatch, under bool) (sbDNSRule, dnsVal) {
+	r := sbDNSRule{Domain: lowerAll(m.Domain), DomainSuffix: lowerAll(m.DomainSuffix),
+		DomainKeyword: lowerAll(m.DomainKeyword), DomainRegex: m.DomainRegex,
+		SourceIPCIDR: m.SourceIPCIDR, SourceIPIsPrivate: m.SourceIPIsPrivate}
+	for _, gs := range m.Geosite {
+		r.RuleSet = append(r.RuleSet, "geosite-"+gs)
+	}
+	for _, n := range m.RuleSet {
+		r.RuleSet = append(r.RuleSet, UserRuleSetTag(n))
+	}
+	ipDest := len(m.GeoIP)+len(m.IPCIDR) > 0 || m.IPIsPrivate
+	unknowable := (ipDest && !dnsHasDomain(r)) ||
+		len(m.Port)+len(m.PortRange)+len(m.SourcePort)+len(m.SourcePortRange)+len(m.Protocol)+len(m.Client) > 0 ||
+		m.Network != "" || m.IPVersion != 0
+	if unknowable && under {
+		return sbDNSRule{}, dnsNever
+	}
+	if !dnsHasDomain(r) && len(r.SourceIPCIDR) == 0 && !r.SourceIPIsPrivate {
+		return sbDNSRule{}, dnsAlways
+	}
+	return r, dnsCond
+}
+
+// dnsHasDomain reports whether r (at any depth) has a domain / rule-set item.
+func dnsHasDomain(r sbDNSRule) bool {
+	if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex)+len(r.RuleSet) > 0 {
+		return true
+	}
+	for _, c := range r.Rules {
+		if dnsHasDomain(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func dnsViaTag(nodeID int64) string { return "dns-via-node-" + strconv.FormatInt(nodeID, 10) }

@@ -61,3 +61,16 @@ test('v0.8: dead flag and pickFastestHealthy', async () => {
   assert.equal(pickFastestHealthy([off]), undefined)
   assert.ok(nodePickRank(c) < nodePickRank(d) && nodePickRank(d) < nodePickRank(a))
 })
+
+test('v0.9: drop option, 我的服务器 group, exit-only servers are not relay exits', async () => {
+  const { SERVER_GROUP_LABEL, isRejectRef } = await import('../src/utils/outbound.ts')
+  const gen = { ...node(7, '东京VPS · VLESS', 'S'), serverId: 3 }
+  const g = buildOutboundOptions([node(1, 'a', 'S'), gen], [relay(3, '东京', { roleRelay: false }), relay(4, '中转')])
+  assert.deepEqual(g.map(x => x.label), ['内置', SERVER_GROUP_LABEL, 'S', RELAY_GROUP_LABEL])
+  assert.deepEqual(g[0]!.options.map(o => o.value), ['direct', 'block', 'drop'])
+  assert.deepEqual(g[1]!.options.map(o => o.value), ['node:7'])
+  assert.deepEqual(g[2]!.options.map(o => o.value), ['node:1'])
+  assert.deepEqual(g.at(-1)!.options.map(o => o.value), ['relay:4'])
+  assert.equal(outboundLabel('drop', []), '拦截·静默')
+  assert.ok(isRejectRef('drop') && isRejectRef('block') && !isRejectRef('direct'))
+})

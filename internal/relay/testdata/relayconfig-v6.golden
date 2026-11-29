@@ -1,0 +1,25 @@
+{
+  "inbounds": [
+    {
+      "listen": "::",
+      "listen_port": 20001,
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "BBBBBBBBBBBBBBBBBBBBBB==",
+      "tag": "ss-in",
+      "type": "shadowsocks"
+    }
+  ],
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "outbounds": [
+    {
+      "tag": "direct",
+      "type": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  }
+}

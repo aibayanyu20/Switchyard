@@ -1,0 +1,736 @@
+package api
+
+// v0.10 订阅用户 (docs/plan-servers-subscriptions.md §5): subscribers,
+// their per-server credentials, the server options of a deploy and the
+// automatic redeploys after changes.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"switchyard/internal/model"
+	"switchyard/internal/relay"
+	"switchyard/internal/store"
+	"switchyard/internal/subscribe"
+)
+
+const (
+	aadSubToken = "switchyard-subscriber-token"
+	maxSubName  = 64
+	maxSubNote  = 500
+)
+
+func aadSubSecrets(id int64) string { return "switchyard-subscriber:" + strconv.FormatInt(id, 10) }
+
+// newSubToken returns a 32-byte random token (base64url) and its hash.
+func newSubToken() (string, string) {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	t := base64.RawURLEncoding.EncodeToString(b)
+	return t, tokenHash(t)
+}
+
+func tokenHash(t string) string {
+	s := sha256.Sum256([]byte("switchyard-sub:" + t))
+	return hex.EncodeToString(s[:])
+}
+
+func (s *Server) subToken(x model.Subscriber) string {
+	b, err := s.sealer.OpenBytes(aadSubToken, x.TokenSealed)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// storedCreds opens the saved credentials of x (never generates).
+func (s *Server) storedCreds(x model.Subscriber) map[string]model.InboundSecret {
+	creds := map[string]model.InboundSecret{}
+	if len(x.SecretsSealed) > 0 {
+		if b, err := s.sealer.OpenBytes(aadSubSecrets(x.ID), x.SecretsSealed); err == nil {
+			_ = json.Unmarshal(b, &creds)
+		}
+	}
+	return creds
+}
+
+// subCreds opens the credentials of x, fills missing ones for every exit
+// server and, when persist, saves them if they changed.
+func (s *Server) subCreds(ctx context.Context, x model.Subscriber, servers []model.Relay, persist bool) (map[string]model.InboundSecret, error) {
+	creds := map[string]model.InboundSecret{}
+	if len(x.SecretsSealed) > 0 {
+		b, err := s.sealer.OpenBytes(aadSubSecrets(x.ID), x.SecretsSealed)
+		if err == nil {
+			_ = json.Unmarshal(b, &creds)
+		}
+	}
+	var exits []model.Relay
+	for _, r := range servers {
+		if r.IsExit() {
+			exits = append(exits, r)
+		}
+	}
+	if relay.EnsureUserSecrets(creds, relay.SubscriberUserName(x.ID), exits) && persist {
+		b, _ := json.Marshal(creds)
+		sealed, err := s.sealer.SealBytes(aadSubSecrets(x.ID), b)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.st.SetSubscriberSecrets(ctx, x.ID, sealed); err != nil {
+			return nil, err
+		}
+	}
+	return creds, nil
+}
+
+// serverOptions computes the users and statistics switch of server rl.
+// persist=false never writes (views): missing credentials simply make the
+// result differ from what a deploy would put there.
+func (s *Server) serverOptionsP(ctx context.Context, rl model.Relay, persist bool) (relay.ServerOptions, error) {
+	var opts relay.ServerOptions
+	if !rl.IsExit() {
+		return opts, nil
+	}
+	extras, err := s.st.GetServerExtras(ctx)
+	if err != nil {
+		return opts, err
+	}
+	e, ok := extras[rl.ID]
+	if !ok {
+		e = store.ServerExtras{TrafficResetDay: 1, StatsEnabled: true}
+	}
+	if e.StatsEnabled {
+		if e.StatsSecret == "" && persist {
+			e.StatsSecret = relay.NewStatsSecret()
+			if err := s.st.SetServerExtras(ctx, rl.ID, e); err != nil {
+				return opts, err
+			}
+		}
+		opts.StatsSecret = e.StatsSecret
+		if opts.StatsSecret == "" {
+			opts.StatsSecret = "pending"
+		}
+	}
+	subs, err := s.st.ListSubscribers(ctx)
+	if err != nil {
+		return opts, err
+	}
+	servers, err := s.st.ListRelays(ctx)
+	if err != nil {
+		return opts, err
+	}
+	now := s.now()
+	m := map[int64]map[string]model.InboundSecret{}
+	for _, x := range subs {
+		if !x.Active(now) || !x.UsesServer(rl.ID) {
+			continue
+		}
+		c, err := s.subCreds(ctx, x, servers, persist)
+		if err != nil {
+			return opts, err
+		}
+		m[x.ID] = c
+	}
+	opts.Users = relay.ServerUsersFor(rl, m)
+	return opts, nil
+}
+
+func (s *Server) serverOptions(ctx context.Context, rl model.Relay) (relay.ServerOptions, error) {
+	return s.serverOptionsP(ctx, rl, true)
+}
+
+// pendingDeployOf is pendingDeploy including subscribers and statistics.
+func (s *Server) pendingDeployOf(ctx context.Context, r model.Relay) bool {
+	if !pendingDeploy(r) {
+		return false
+	}
+	if !r.IsExit() || r.DeployedHash == "" {
+		return true
+	}
+	opts, err := s.serverOptionsP(ctx, r, false)
+	if err != nil {
+		return true
+	}
+	return r.DeployedHash != relay.FullHash(r, opts)
+}
+
+// pushServers starts a redeploy of every exit server whose deployed config
+// no longer matches (subscriber / statistics changes) and that can be
+// deployed unattended (saved credentials, trusted host key, deployed
+// before, no job running). Others stay pending (「立即部署」).
+func (s *Server) pushServers(reason string) {
+	go func() {
+		ctx := context.Background()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rls, err := s.st.ListRelays(ctx)
+		if err != nil {
+			return
+		}
+		for _, rl := range rls {
+			if !rl.IsExit() || rl.DeployedAt == nil || rl.HostKeyFingerprint == "" || len(rl.Credentials) == 0 || !rl.Enabled {
+				continue
+			}
+			if !s.pendingDeployOf(ctx, rl) || s.jobs.Active(rl.ID) != "" {
+				continue
+			}
+			creds, err := s.sealer.Open(rl.Credentials)
+			if err != nil {
+				continue
+			}
+			if _, err := s.launchDeploy(ctx, rl, creds, rl.ListenPort, true, relay.SourceRemote, false, nil); err != nil {
+				s.log.Warn("subscribers: auto redeploy", "server", rl.ID, "reason", reason, "err", err)
+				continue
+			}
+			s.log.Info("subscribers: auto redeploy", "server", rl.ID, "reason", reason)
+		}
+	}()
+}
+
+// ---------------------------------------------------------------------------
+// views
+// ---------------------------------------------------------------------------
+
+type subscriberView struct {
+	model.Subscriber
+	Token       string            `json:"token"`
+	URLs        map[string]string `json:"urls"` // target → URL ("auto" = by User-Agent)
+	Active      bool              `json:"active"`
+	PeriodUp    int64             `json:"periodUp"`
+	PeriodDown  int64             `json:"periodDown"`
+	ProfileName string            `json:"ruleProfileName"`
+	Servers     int               `json:"serverCount"`
+}
+
+// subBase is the public base URL of the subscription port.
+func (s *Server) subBase(st model.Settings, r *http.Request) string {
+	if st.SubscriptionBaseURL != "" {
+		return strings.TrimRight(st.SubscriptionBaseURL, "/")
+	}
+	host := st.PublicHost
+	if host == "" && r != nil {
+		host = r.Host
+		if h, _, ok := strings.Cut(host, ":"); ok && !strings.Contains(host, "]") {
+			host = h
+		}
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := s.subPort
+	if port == 0 {
+		port = defaultSubPort
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	return fmt.Sprintf("http://%s:%d", host, port)
+}
+
+func subURLs(base, token string) map[string]string {
+	u := map[string]string{"auto": base + "/sub/" + token}
+	for _, t := range subscribe.Targets {
+		u[t] = base + "/sub/" + token + "/" + t
+	}
+	return u
+}
+
+func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []model.Subscriber) ([]subscriberView, error) {
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	profiles, err := s.st.ListRuleProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pname := map[int64]string{}
+	for _, p := range profiles {
+		pname[p.ID] = p.Name
+	}
+	rls, err := s.st.ListRelays(ctx)
+	if err != nil {
+		return nil, err
+	}
+	base := s.subBase(st, r)
+	out := make([]subscriberView, 0, len(subs))
+	for _, x := range subs {
+		v := subscriberView{Subscriber: x, Active: x.Active(s.now())}
+		v.Token = s.subToken(x)
+		if v.Token != "" {
+			v.URLs = subURLs(base, v.Token)
+		}
+		v.PeriodUp, v.PeriodDown, _ = s.st.SubscriberPeriodUsage(ctx, x.ID, x.PeriodStart)
+		if x.RuleProfileID != nil {
+			v.ProfileName = pname[*x.RuleProfileID]
+		}
+		for _, rl := range rls {
+			if rl.IsExit() && x.UsesServer(rl.ID) {
+				v.Servers++
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// handlers
+// ---------------------------------------------------------------------------
+
+type subscriberBody struct {
+	Name            *string  `json:"name"`
+	Note            *string  `json:"note"`
+	RuleProfileID   *int64   `json:"ruleProfileId"` // 0 = none
+	Enabled         *bool    `json:"enabled"`
+	ExpiresAt       *string  `json:"expiresAt"` // RFC3339 or "" = never
+	QuotaBytes      *int64   `json:"quotaBytes"`
+	QuotaResetDay   *int     `json:"quotaResetDay"`
+	IncludeExternal *bool    `json:"includeExternal"`
+	AllServers      *bool    `json:"allServers"`
+	ServerIDs       *[]int64 `json:"serverIds"`
+}
+
+func (b subscriberBody) apply(x *model.Subscriber) []string {
+	var p []string
+	if b.Name != nil {
+		n := strings.TrimSpace(*b.Name)
+		if n == "" || utf8.RuneCountInString(n) > maxSubName || strings.ContainsAny(n, "\r\n\t") {
+			p = append(p, fmt.Sprintf("名称不能为空，最多 %d 个字符", maxSubName))
+		}
+		x.Name = n
+	}
+	if b.Note != nil {
+		if utf8.RuneCountInString(*b.Note) > maxSubNote {
+			p = append(p, fmt.Sprintf("备注最多 %d 个字符", maxSubNote))
+		}
+		x.Note = *b.Note
+	}
+	if b.RuleProfileID != nil {
+		if *b.RuleProfileID <= 0 {
+			x.RuleProfileID = nil
+		} else {
+			v := *b.RuleProfileID
+			x.RuleProfileID = &v
+		}
+	}
+	if b.Enabled != nil {
+		x.Enabled = *b.Enabled
+	}
+	if b.ExpiresAt != nil {
+		if *b.ExpiresAt == "" {
+			x.ExpiresAt = nil
+		} else if t, err := time.Parse(time.RFC3339, *b.ExpiresAt); err != nil {
+			p = append(p, "到期时间格式不对")
+		} else {
+			t = t.UTC()
+			x.ExpiresAt = &t
+		}
+	}
+	if b.QuotaBytes != nil {
+		if *b.QuotaBytes < 0 || *b.QuotaBytes > 1<<60 {
+			p = append(p, "流量额度无效")
+		}
+		x.QuotaBytes = *b.QuotaBytes
+	}
+	if b.QuotaResetDay != nil {
+		if *b.QuotaResetDay < 0 || *b.QuotaResetDay > 28 {
+			p = append(p, "重置日只能是 1-28，0 表示不重置")
+		}
+		x.QuotaResetDay = *b.QuotaResetDay
+	}
+	if b.IncludeExternal != nil {
+		x.IncludeExternal = *b.IncludeExternal
+	}
+	if b.AllServers != nil {
+		x.AllServers = *b.AllServers
+	}
+	if b.ServerIDs != nil {
+		x.ServerIDs = append([]int64{}, (*b.ServerIDs)...)
+	}
+	return p
+}
+
+func (s *Server) handleListSubscribers(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	subs, err := s.st.ListSubscribers(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	v, err := s.subscriberViews(ctx, r, subs)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) handleGetSubscriber(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	x, err := s.st.GetSubscriber(r.Context(), id)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	v, err := s.subscriberViews(r.Context(), r, []model.Subscriber{x})
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v[0])
+}
+
+// defaultProfile returns the id of a profile to give new subscribers,
+// creating 「默认（国内直连）」 when there is none.
+func (s *Server) defaultProfile(ctx context.Context) (*int64, error) {
+	ps, err := s.st.ListRuleProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) > 0 {
+		id := ps[0].ID
+		return &id, nil
+	}
+	p, err := s.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "默认（国内直连）", FinalTarget: subscribe.OutProxy,
+		Rules: []model.ProfileRule{
+			{Enabled: true, Match: model.RuleMatch{IPIsPrivate: true}, Target: subscribe.OutDirect, Note: "局域网"},
+			{Enabled: true, Match: model.RuleMatch{Geosite: []string{"category-ads-all"}}, Target: subscribe.OutBlock, Note: "广告"},
+			{Enabled: true, Match: model.RuleMatch{Geosite: []string{"cn"}}, Target: subscribe.OutDirect, Note: "国内网站"},
+			{Enabled: true, Match: model.RuleMatch{GeoIP: []string{"cn"}}, Target: subscribe.OutDirect, Note: "国内 IP"},
+		}})
+	if err != nil {
+		return nil, err
+	}
+	return &p.ID, nil
+}
+
+func (s *Server) handleCreateSubscriber(w http.ResponseWriter, r *http.Request) {
+	var b subscriberBody
+	if !decodeJSON(w, r, maxBodyBytes, &b) {
+		return
+	}
+	x := model.Subscriber{Enabled: true, AllServers: true, QuotaResetDay: 1}
+	if p := b.apply(&x); len(p) > 0 || x.Name == "" {
+		if x.Name == "" && len(p) == 0 {
+			p = []string{"名称不能为空"}
+		}
+		writeProblems(w, "订阅用户无效", p)
+		return
+	}
+	ctx := ctxNoCancel(r)
+	s.mu.Lock()
+	if b.RuleProfileID == nil {
+		id, err := s.defaultProfile(ctx)
+		if err != nil {
+			s.mu.Unlock()
+			s.writeStoreErr(w, err)
+			return
+		}
+		x.RuleProfileID = id
+	}
+	tok, h := newSubToken()
+	sealed, err := s.sealer.SealBytes(aadSubToken, []byte(tok))
+	if err != nil {
+		s.mu.Unlock()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	x.TokenSealed, x.TokenHash = sealed, h
+	x.PeriodStart = s.now().UTC()
+	saved, err := s.st.SaveSubscriber(ctx, x)
+	if err == nil {
+		var rls []model.Relay
+		if rls, err = s.st.ListRelays(ctx); err == nil {
+			_, err = s.subCreds(ctx, saved, rls, true)
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	s.pushServers("新增订阅用户 " + saved.Name)
+	v, _ := s.subscriberViews(ctx, r, []model.Subscriber{saved})
+	writeJSON(w, http.StatusCreated, v[0])
+}
+
+func (s *Server) handleUpdateSubscriber(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var b subscriberBody
+	if !decodeJSON(w, r, maxBodyBytes, &b) {
+		return
+	}
+	ctx := ctxNoCancel(r)
+	s.mu.Lock()
+	x, err := s.st.GetSubscriber(ctx, id)
+	if err != nil {
+		s.mu.Unlock()
+		s.writeStoreErr(w, err)
+		return
+	}
+	prev := x
+	if p := b.apply(&x); len(p) > 0 {
+		s.mu.Unlock()
+		writeProblems(w, "订阅用户无效", p)
+		return
+	}
+	// lifting the limit that paused the user resumes it
+	if x.PausedReason == model.PauseExpired && (x.ExpiresAt == nil || s.now().Before(*x.ExpiresAt)) {
+		x.PausedReason = ""
+	}
+	if x.PausedReason == model.PauseQuota && (x.QuotaBytes == 0 || x.QuotaBytes > prev.QuotaBytes) {
+		x.PausedReason = ""
+	}
+	saved, err := s.st.SaveSubscriber(ctx, x)
+	s.mu.Unlock()
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	s.pushServers("修改订阅用户 " + saved.Name)
+	v, _ := s.subscriberViews(ctx, r, []model.Subscriber{saved})
+	writeJSON(w, http.StatusOK, v[0])
+}
+
+func (s *Server) handleDeleteSubscriber(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	err := s.st.DeleteSubscriber(ctxNoCancel(r), id)
+	s.mu.Unlock()
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	s.pushServers("删除订阅用户")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// POST /api/subscribers/{id}/{action}: token | password | renew
+func (s *Server) handleSubscriberAction(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx := ctxNoCancel(r)
+	switch r.PathValue("action") {
+	case "token":
+		tok, h := newSubToken()
+		sealed, err := s.sealer.SealBytes(aadSubToken, []byte(tok))
+		if err == nil {
+			s.mu.Lock()
+			if _, err = s.st.GetSubscriber(ctx, id); err == nil {
+				err = s.st.SetSubscriberToken(ctx, id, sealed, h)
+			}
+			s.mu.Unlock()
+		}
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+	case "password":
+		s.mu.Lock()
+		_, err := s.st.GetSubscriber(ctx, id)
+		if err == nil {
+			err = s.st.SetSubscriberSecrets(ctx, id, nil)
+		}
+		if err == nil {
+			var x model.Subscriber
+			var rls []model.Relay
+			if x, err = s.st.GetSubscriber(ctx, id); err == nil {
+				if rls, err = s.st.ListRelays(ctx); err == nil {
+					_, err = s.subCreds(ctx, x, rls, true)
+				}
+			}
+		}
+		s.mu.Unlock()
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		s.pushServers("重置订阅用户密码")
+	case "renew":
+		var b struct {
+			Days       int   `json:"days"`       // extend expiry by n days (from max(now, expiry))
+			AddBytes   int64 `json:"addBytes"`   // raise the quota
+			ResetUsage bool  `json:"resetUsage"` // start a new quota period now
+		}
+		if r.ContentLength != 0 && !decodeJSON(w, r, maxBodyBytes, &b) {
+			return
+		}
+		if b.Days < 0 || b.Days > 3660 || b.AddBytes < 0 {
+			writeProblems(w, "续期参数无效", nil)
+			return
+		}
+		s.mu.Lock()
+		x, err := s.st.GetSubscriber(ctx, id)
+		if err == nil {
+			now := s.now().UTC()
+			if b.Days > 0 {
+				from := now
+				if x.ExpiresAt != nil && x.ExpiresAt.After(now) {
+					from = *x.ExpiresAt
+				}
+				t := from.Add(time.Duration(b.Days) * 24 * time.Hour)
+				x.ExpiresAt = &t
+			}
+			if b.AddBytes > 0 && x.QuotaBytes > 0 {
+				x.QuotaBytes += b.AddBytes
+			}
+			if b.ResetUsage {
+				x.PeriodStart = now
+			}
+			x.PausedReason = ""
+			_, err = s.st.SaveSubscriber(ctx, x)
+			if err == nil {
+				_ = s.st.ClearAlert(ctx, "quota_used", subRef(id))
+				_ = s.st.ClearAlert(ctx, "expired", subRef(id))
+			}
+		}
+		s.mu.Unlock()
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		s.pushServers("订阅用户续期")
+	default:
+		writeError(w, http.StatusNotFound, "接口不存在")
+		return
+	}
+	x, err := s.st.GetSubscriber(ctx, id)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	v, _ := s.subscriberViews(ctx, r, []model.Subscriber{x})
+	writeJSON(w, http.StatusOK, v[0])
+}
+
+func subRef(id int64) string { return "subscriber:" + strconv.FormatInt(id, 10) }
+
+// GET /api/subscribers/{id}/preview?target=clash
+func (s *Server) handlePreviewSubscriber(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	target := r.URL.Query().Get("target")
+	if target == "" {
+		target = subscribe.TargetClash
+	}
+	ctx := r.Context()
+	x, err := s.st.GetSubscriber(ctx, id)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	p, err := s.buildProfile(ctx, x, s.subBase(st, r), s.subToken(x))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	body, ct, warns, err := subscribe.Render(p, target)
+	if err != nil {
+		writeProblems(w, err.Error(), nil)
+		return
+	}
+	if warns == nil {
+		warns = []subscribe.Warning{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"target": target, "contentType": ct, "body": string(body), "warnings": warns,
+		"proxies": len(p.Proxies), "rules": len(p.Rules)})
+}
+
+// ---------------------------------------------------------------------------
+// server extras (traffic quota, statistics switch)
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleGetServerExtras(w http.ResponseWriter, r *http.Request) {
+	ex, err := s.st.GetServerExtras(r.Context())
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	out := map[string]store.ServerExtras{}
+	for id, e := range ex {
+		out[strconv.FormatInt(id, 10)] = e
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handlePutServerExtras(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var b struct {
+		TrafficQuotaGB  *int  `json:"trafficQuotaGb"`
+		TrafficResetDay *int  `json:"trafficResetDay"`
+		StatsEnabled    *bool `json:"statsEnabled"`
+	}
+	if !decodeJSON(w, r, maxBodyBytes, &b) {
+		return
+	}
+	ctx := ctxNoCancel(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.st.GetRelay(ctx, id); err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	all, err := s.st.GetServerExtras(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	e := all[id]
+	if b.TrafficQuotaGB != nil {
+		if *b.TrafficQuotaGB < 0 || *b.TrafficQuotaGB > 1<<20 {
+			writeProblems(w, "流量额度无效", nil)
+			return
+		}
+		e.TrafficQuotaGB = *b.TrafficQuotaGB
+	}
+	if b.TrafficResetDay != nil {
+		if *b.TrafficResetDay < 1 || *b.TrafficResetDay > 28 {
+			writeProblems(w, "重置日只能是 1-28", nil)
+			return
+		}
+		e.TrafficResetDay = *b.TrafficResetDay
+	}
+	if b.StatsEnabled != nil {
+		e.StatsEnabled = *b.StatsEnabled
+	}
+	if e.TrafficResetDay == 0 {
+		e.TrafficResetDay = 1
+	}
+	if err := s.st.SetServerExtras(ctx, id, e); err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}

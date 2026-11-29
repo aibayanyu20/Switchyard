@@ -10,6 +10,8 @@ import { useRelaysStore } from '@/stores/relays'
 import NodeTags from './NodeTags.vue'
 import { sourceLabel } from './nodeUtils'
 import RelayBadge from './RelayBadge.vue'
+import ExtSubBadge from './ExtSubBadge.vue'
+import ServerBadge from './ServerBadge.vue'
 
 defineProps<{ nodes: Node[], loading: boolean, busyId: number | null, testing: Set<number>, advanced?: boolean }>()
 const selected = defineModel<number[]>('selected', { required: true })
@@ -72,8 +74,10 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'name'">
         <span class="font-500" :class="{ 'text-sy-faint': !record.enabled }">{{ record.name }}</span>
-        <div v-if="record.relayId" class="mt-1">
-          <RelayBadge :relay-id="record.relayId" />
+        <div v-if="record.serverId || record.relayId || record.extSubId" class="mt-1 flex flex-wrap gap-1">
+          <ServerBadge v-if="record.serverId" :server-id="record.serverId" :server-name="record.serverName" />
+          <ExtSubBadge v-if="record.extSubId" :node="record" />
+          <RelayBadge v-if="record.relayId" :relay-id="record.relayId" />
         </div>
       </template>
       <template v-else-if="column.key === 'protocol'">
@@ -109,8 +113,8 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
             </template>
           </a-button>
         </a-tooltip>
-        <a-tooltip title="删除">
-          <a-button type="text" danger size="small" aria-label="删除" @click="askRemove(record)">
+        <a-tooltip :title="record.serverId ? '由「我的服务器」生成：请到服务器里移除对应协议' : record.extSubId ? '由外部订阅管理：订阅里去掉后会自动删除' : '删除'">
+          <a-button type="text" danger size="small" aria-label="删除" :disabled="!!record.serverId || !!record.extSubId" @click="askRemove(record)">
             <template #icon>
               <DeleteOutlined />
             </template>

@@ -6,7 +6,7 @@ import { computed, onMounted, useAttrs, watch } from 'vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
-import { nodePickRank, nodeRef, pickFastestHealthy, refNodeId, RELAY_GROUP_LABEL } from '@/utils/outbound'
+import { isRejectRef, nodePickRank, nodeRef, pickFastestHealthy, refNodeId, RELAY_GROUP_LABEL } from '@/utils/outbound'
 import DeadNodeHint from './DeadNodeHint.vue'
 
 /**
@@ -24,7 +24,13 @@ const props = withDefaults(defineProps<{
   warnDead?: boolean
   /** narrow rows: keep only the warning colour on the select; the parent places <DeadNodeHint> */
   compact?: boolean
+  /** v0.9: offer 拦截（静默丢弃） (always listed while it is the current value) */
+  withDrop?: boolean
+  /** v0.9: hide 拦截 / 静默丢弃 (e.g. 规则集下载线路) */
+  noBlock?: boolean
 }>(), {
+  withDrop: false,
+  noBlock: false,
   placeholder: '选择出口',
   size: 'middle',
   nodesOnly: false,
@@ -54,7 +60,13 @@ function rank(o: OutboundOption): number {
 const options = computed<OutboundOptionGroup[]>(() => {
   const groups = props.nodesOnly ? outboundOptions.value.slice(1) : outboundOptions.value
   return groups.map((g) => {
-    if (g.label === '内置' || g.label === RELAY_GROUP_LABEL)
+    if (g.label === '内置') {
+      const options = g.options.filter(o => props.noBlock
+        ? !isRejectRef(o.value)
+        : o.value !== 'drop' || props.withDrop || model.value === 'drop')
+      return { ...g, options }
+    }
+    if (g.label === RELAY_GROUP_LABEL)
       return g
     const sorted = [...g.options].sort((a, b) => rank(a) - rank(b))
     return { ...g, options: sorted.map(o => o.dead ? { ...o, label: `${o.label} · 超时（可能用不了）`, className: 'sy-os-dead' } : o) }
@@ -95,7 +107,7 @@ function filter(input: string, option?: OptionLike): boolean {
     >
       <template #optionRender="{ option }">
         <div class="flex items-center justify-between gap-3" :class="{ 'sy-os-dead': option.data?.dead }">
-          <span class="truncate" :class="{ 'color-ant-error': option.value === 'block' }" :title="option.data?.title">{{ option.label }}</span>
+          <span class="truncate" :class="{ 'color-ant-error': isRejectRef(String(option.value)) }" :title="option.data?.title">{{ option.label }}</span>
           <span class="inline-flex items-center gap-1.5 shrink-0">
             <span v-if="option.value === recommended" class="sy-os-rec">推荐</span>
             <LatencyBadge v-if="typeof option.data?.latencyMs !== 'undefined'" :ms="option.data.latencyMs" />

@@ -16,6 +16,9 @@ const props = withDefaults(defineProps<{
   width?: number
   beforeClose?: () => boolean | Promise<boolean>
 }>(), { width: 720 })
+
+/** labels no longer fit beside every step: only the current one keeps its label (plus 第 n/N 步) */
+const compact = computed(() => props.steps.length > 5)
 const open = defineModel<boolean>('open', { required: true })
 
 const currentTitle = computed(() => props.steps[props.current]?.title ?? '')
@@ -35,8 +38,8 @@ watch(() => props.current, async () => {
 </script>
 
 <template>
-  <ResponsiveDialog v-model:open="open" :title="title" :width="width" :before-close="beforeClose">
-    <nav v-if="steps.length > 1" class="sy-wz-steps" aria-label="步骤">
+  <ResponsiveDialog v-model:open="open" :title="title" :width="width" :before-close="beforeClose" top>
+    <nav v-if="steps.length > 1" class="sy-wz-steps" :class="{ 'sy-wz-steps--compact': compact }" aria-label="步骤">
       <ol class="sy-wz-list">
         <li
           v-for="(s, i) in steps"
@@ -49,7 +52,7 @@ watch(() => props.current, async () => {
             <CheckOutlined v-if="i < current" aria-hidden="true" />
             <span v-else>{{ i + 1 }}</span>
           </span>
-          <span class="sy-wz-label">{{ s.title }}</span>
+          <span class="sy-wz-label" :class="{ 'sr-only': compact && i !== current }">{{ s.title }}</span>
           <span v-if="i < steps.length - 1" class="sy-wz-bar" aria-hidden="true" />
         </li>
       </ol>
@@ -136,6 +139,13 @@ watch(() => props.current, async () => {
 .sy-wz-step--done .sy-wz-bar {
   background: var(--sy-accent);
 }
+/* compact: the current step's label is shown whole, the others are dots */
+.sy-wz-steps--compact .sy-wz-step--cur {
+  flex: 0 0 auto;
+}
+.sy-wz-steps--compact .sy-wz-step--cur .sy-wz-label {
+  overflow: visible;
+}
 .sy-wz-mobile-title {
   display: none;
   margin-top: 8px;
@@ -151,10 +161,11 @@ watch(() => props.current, async () => {
   max-height: min(64vh, 680px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  margin-inline: -4px;
-  padding-inline: 4px;
+  /* room for the (overlay) scrollbar so right-hand inputs are not covered */
+  margin-inline: -4px -12px;
+  padding-inline: 4px 12px;
 }
 @media (max-width: 767px) {
-  .sy-wz-body { max-height: none; overflow: visible; }
+  .sy-wz-body { max-height: none; overflow: visible; margin-inline: -4px; padding-inline: 4px; }
 }
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { CopyOutlined } from '@antdv-next/icons'
+import { useTemplateRef } from 'vue'
 import { useClipboard } from '@/composables/useClipboard'
 
 /** label · value · copy. Below 640px the label sits on top and long values wrap. */
@@ -12,14 +13,19 @@ const props = defineProps<{
 }>()
 
 const { copy } = useClipboard()
+const valEl = useTemplateRef<HTMLElement>('valEl')
+/** if copying fails, select the shown value for a manual copy (not when it is masked) */
+function onCopy() {
+  void copy(props.value, props.label, props.display === undefined || props.display === props.value ? valEl.value : null)
+}
 </script>
 
 <template>
   <div class="sy-cf">
     <span class="text-body-sm sy-cf-label">{{ label }}</span>
-    <code class="mono sy-cf-val">{{ display ?? value }}</code>
+    <code ref="valEl" class="mono sy-cf-val">{{ display ?? value }}</code>
     <a-tooltip title="复制">
-      <a-button size="small" type="text" class="sy-cf-btn" :aria-label="`复制${label}`" @click="copy(props.value, label)">
+      <a-button size="small" type="text" class="sy-cf-btn" :aria-label="`复制${label}`" @click="onCopy">
         <template #icon>
           <CopyOutlined />
         </template>

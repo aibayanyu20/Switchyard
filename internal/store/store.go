@@ -296,3 +296,38 @@ func (s *Store) SetNodesRelay(ctx context.Context, ids []int64, relayID *int64) 
 // InstanceID returns this database's random instance id (kv "instance_id"),
 // creating it on first use. It marks relays deployed by this instance.
 func (s *Store) InstanceID(ctx context.Context) (string, error) { return s.instanceID(ctx) }
+
+// --- 我的服务器 (self-hosted servers, v0.9) ---
+
+// SetServerConfig writes the desired exit configuration of server id (role,
+// inbounds, via relay, firewall/private switches, optionally the sealed
+// secrets and listen port) and re-points the generated nodes' relay_id to
+// ViaRelayID, in one transaction.
+func (s *Store) SetServerConfig(ctx context.Context, id int64, c ServerConfig) (model.Relay, error) {
+	return s.setServerConfig(ctx, id, c)
+}
+
+// SetServerSecrets replaces the sealed ServerSecrets blob (nil = clear).
+func (s *Store) SetServerSecrets(ctx context.Context, id int64, blob []byte) error {
+	return s.setServerSecrets(ctx, id, blob)
+}
+
+// SetDeployedHash records the spec hash of the last successful deploy.
+func (s *Store) SetDeployedHash(ctx context.Context, id int64, hash string) error {
+	return s.setDeployedHash(ctx, id, hash)
+}
+
+// UpsertServerNodes makes the generated nodes of serverID exactly gen (by
+// InboundKey) in one transaction: existing nodes keep id, name, enabled and
+// rules (outbound, wrapper, summary, source and relay_id are overwritten),
+// missing ones are created enabled, and nodes whose key is gone are deleted
+// unless referenced (*InboundInUseError).
+func (s *Store) UpsertServerNodes(ctx context.Context, serverID int64, gen []GeneratedNode) (created, updated, removed []int64, err error) {
+	return s.upsertServerNodes(ctx, serverID, gen)
+}
+
+// GeneratedNodeRefs lists the references to generated nodes of server whose
+// inbound key is not in keep (nil = all), as Chinese strings.
+func (s *Store) GeneratedNodeRefs(ctx context.Context, server int64, keep map[string]bool) ([]string, error) {
+	return s.generatedNodeRefs(ctx, server, keep)
+}

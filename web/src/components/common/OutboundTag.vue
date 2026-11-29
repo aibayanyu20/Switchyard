@@ -12,7 +12,7 @@ onMounted(() => {
     void relaysStore.ensure()
 })
 const label = computed(() => nodesStore.label(props.value))
-const kind = computed(() => props.value === 'block' ? 'block' : props.value === 'direct' ? 'direct' : refRelayId(props.value) !== null ? 'relay' : 'node')
+const kind = computed(() => props.value === 'block' || props.value === 'drop' ? 'block' : props.value === 'direct' ? 'direct' : refRelayId(props.value) !== null ? 'relay' : 'node')
 </script>
 
 <template>

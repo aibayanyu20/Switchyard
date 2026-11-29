@@ -1,0 +1,145 @@
+package subscribe
+
+// Rule-set files for the clients: a sing-box rule-set source (what
+// `sing-box rule-set decompile` prints, or an inline user set) converted to
+// the list formats of mihomo (classical text), Shadowrocket and Quantumult X.
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// HeadlessRule is the part of a sing-box headless rule the lists can carry.
+type HeadlessRule struct {
+	Type          string         `json:"type,omitempty"` // "" | logical
+	Domain        stringList     `json:"domain,omitempty"`
+	DomainSuffix  stringList     `json:"domain_suffix,omitempty"`
+	DomainKeyword stringList     `json:"domain_keyword,omitempty"`
+	DomainRegex   stringList     `json:"domain_regex,omitempty"`
+	IPCIDR        stringList     `json:"ip_cidr,omitempty"`
+	Port          []int          `json:"port,omitempty"`
+	Invert        bool           `json:"invert,omitempty"`
+	Rules         []HeadlessRule `json:"rules,omitempty"`
+	Other         map[string]any `json:"-"`
+}
+
+// stringList accepts a string or a list of strings (sing-box listable).
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(b []byte) error {
+	var one string
+	if json.Unmarshal(b, &one) == nil {
+		*s = []string{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(b, &many); err != nil {
+		return err
+	}
+	*s = many
+	return nil
+}
+
+// RuleSetSource is a sing-box rule-set source file.
+type RuleSetSource struct {
+	Version int            `json:"version"`
+	Rules   []HeadlessRule `json:"rules"`
+}
+
+// ParseRuleSetSource parses a rule-set source JSON.
+func ParseRuleSetSource(b []byte) (RuleSetSource, error) {
+	var s RuleSetSource
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, fmt.Errorf("规则集内容无法解析：%w", err)
+	}
+	return s, nil
+}
+
+// ListFormats are the list formats RuleSetList accepts.
+var ListFormats = []string{"clash", "shadowrocket", "quanx"}
+
+// RuleSetList converts src to a list for format. skipped counts entries
+// the format cannot carry (logical / inverted rules, regexes for
+// Shadowrocket / Quantumult X, ports).
+func RuleSetList(src RuleSetSource, format string) (body []byte, skipped int, err error) {
+	var b strings.Builder
+	write := func(kind, v string) {
+		switch format {
+		case "clash", "shadowrocket":
+			b.WriteString(kind + "," + v + "\n")
+		case "quanx":
+			b.WriteString(kind + "," + v + ",proxy\n")
+		}
+	}
+	switch format {
+	case "clash", "shadowrocket", "quanx":
+	default:
+		return nil, 0, fmt.Errorf("未知的规则集格式 %q", format)
+	}
+	for _, r := range src.Rules {
+		if r.Type == "logical" || r.Invert || len(r.Port) > 0 {
+			skipped++
+			continue
+		}
+		// a headless rule with several groups (e.g. domain AND ip) cannot
+		// be split safely into list lines
+		groups := 0
+		if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex) > 0 {
+			groups++
+		}
+		if len(r.IPCIDR) > 0 {
+			groups++
+		}
+		if groups != 1 {
+			skipped++
+			continue
+		}
+		for _, d := range r.Domain {
+			write(pick(format, "DOMAIN", "DOMAIN", "HOST"), strings.ToLower(d))
+		}
+		for _, d := range r.DomainSuffix {
+			d = strings.ToLower(strings.TrimPrefix(d, "."))
+			write(pick(format, "DOMAIN-SUFFIX", "DOMAIN-SUFFIX", "HOST-SUFFIX"), d)
+		}
+		for _, d := range r.DomainKeyword {
+			write(pick(format, "DOMAIN-KEYWORD", "DOMAIN-KEYWORD", "HOST-KEYWORD"), strings.ToLower(d))
+		}
+		for _, d := range r.DomainRegex {
+			if format != "clash" {
+				skipped++
+				continue
+			}
+			write("DOMAIN-REGEX", d)
+		}
+		for _, c := range r.IPCIDR {
+			if !strings.Contains(c, "/") {
+				if strings.Contains(c, ":") {
+					c += "/128"
+				} else {
+					c += "/32"
+				}
+			}
+			kind := "IP-CIDR"
+			if strings.Contains(c, ":") {
+				kind = pick(format, "IP-CIDR6", "IP-CIDR6", "IP6-CIDR")
+			}
+			write(kind, c)
+		}
+	}
+	if skipped > 0 {
+		return []byte("# 有 " + strconv.Itoa(skipped) + " 条规则无法转换，已跳过\n" + b.String()), skipped, nil
+	}
+	return []byte(b.String()), 0, nil
+}
+
+func pick(format, clash, rocket, quanx string) string {
+	switch format {
+	case "shadowrocket":
+		return rocket
+	case "quanx":
+		return quanx
+	}
+	return clash
+}

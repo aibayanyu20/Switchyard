@@ -53,6 +53,11 @@ COPY . .
 RUN mkdir -p internal/webui/dist \
  && find internal/webui/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 COPY --from=web /src/web/dist/ internal/webui/dist/
+# usage agent for self-hosted servers (both server arches, embedded)
+RUN for a in amd64 arm64; do \
+      GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w" -o internal/relay/agentbin/sy-agent-linux-$a ./cmd/sy-agent \
+      && gzip -n -9 -f internal/relay/agentbin/sy-agent-linux-$a; \
+    done
 RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION}" -o /out/switchyard ./cmd/switchyard
 
@@ -73,7 +78,7 @@ COPY --from=singbox /usr/local/bin/sing-box /usr/local/bin/sing-box
 COPY --from=build /out/switchyard /usr/local/bin/switchyard
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 VOLUME ["/data"]
-EXPOSE 8880 1080
+EXPOSE 8880 8881 1080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s \
   CMD wget -qO- http://127.0.0.1:8880/api/auth/state >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/usr/local/bin/switchyard"]

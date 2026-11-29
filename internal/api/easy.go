@@ -303,7 +303,7 @@ func classifyProbe(p probeOutcome, outbound model.OutboundRef) (res checkResult)
 			res.Error = msgProxyRefused
 		case isTimeout(p.err):
 			res.Error = msgTimeout
-		case outbound == model.OutboundBlock:
+		case outbound.IsReject():
 			res.Error = msgBlocked
 		default:
 			res.Error = upstream(cleanErr(p.err))
@@ -314,15 +314,15 @@ func classifyProbe(p probeOutcome, outbound model.OutboundRef) (res checkResult)
 	case p.status == http.StatusProxyAuthRequired:
 		res.Error = msgProxyAuth
 		return res
-	case (p.status == http.StatusBadGateway || p.status == http.StatusServiceUnavailable) && outbound == model.OutboundBlock:
+	case (p.status == http.StatusBadGateway || p.status == http.StatusServiceUnavailable) && outbound.IsReject():
 		res.Error = msgBlocked
 		return res
-	case p.status/100 == 3 && outbound != model.OutboundBlock:
+	case p.status/100 == 3 && !outbound.IsReject():
 		// The proxy worked; the check URL just keeps redirecting.
 		res.Error = fmt.Sprintf("检测地址一直在跳转（HTTP %d），代理本身是通的；请在设置里把检测地址改成最终地址", p.status)
 		return res
 	case p.status/100 != 2:
-		if outbound == model.OutboundBlock {
+		if outbound.IsReject() {
 			res.Error = msgBlocked
 		} else {
 			res.Error = upstream(fmt.Sprintf("检测地址返回 HTTP %d", p.status))
@@ -378,7 +378,7 @@ func (s *Server) runCheck(ctx context.Context, d model.Device, st model.Settings
 		s.log.Error("check: load rules", "err", err)
 		return checkResult{}, &errCheck{http.StatusInternalServerError, "内部错误：" + err.Error()}
 	}
-	ex := compiler.Explain(d, nodes, global, target)
+	ex := compiler.ExplainWithRuleSets(d, nodes, global, st.RuleSets, target)
 	proxy := deviceProxyURL(st, d)
 	p := probeThrough(ctx, proxy, target, checkTimeout)
 	if ctx.Err() != nil {

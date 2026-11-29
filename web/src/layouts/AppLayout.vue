@@ -8,6 +8,7 @@ import MobileTopBar from '@/components/common/MobileTopBar.vue'
 import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
 import AddNodeDialog from '@/components/nodes/AddNodeDialog.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useAlertsStore } from '@/stores/alerts'
 import { useDevicesStore } from '@/stores/devices'
 import { useGatewayStore } from '@/stores/gateway'
 import { useNodesStore } from '@/stores/nodes'
@@ -19,6 +20,9 @@ const ui = useUiStore()
 const prefs = usePrefsStore()
 const stopPoll = useStatusStore().poll()
 onBeforeUnmount(stopPoll)
+// v0.10: open alerts (用量 badge)
+const stopAlerts = useAlertsStore().poll()
+onBeforeUnmount(stopAlerts)
 const nodesStore = useNodesStore()
 void nodesStore.ensure()
 // nav needs: gateway-mode devices + the host preflight (旁路由 visibility)

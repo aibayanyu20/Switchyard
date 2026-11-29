@@ -224,7 +224,7 @@ func TestRelayCreateDeployFlow(t *testing.T) {
 	var jj jobJSON
 	e.mustStatus(e.do("POST", fmt.Sprintf("/api/relays/%d/deploy", rel.ID), map[string]any{
 		"credentials": map[string]string{"password": "ssh-pw-123"}, "binarySource": "remote", "listenPort": port}), 202).json(t, &jj)
-	if jj.Job.Kind != relay.KindDeploy || !strings.HasPrefix(jj.Job.ID, "j") || len(jj.Job.Steps) != 8 {
+	if jj.Job.Kind != relay.KindDeploy || !strings.HasPrefix(jj.Job.ID, "j") || len(jj.Job.Steps) != 10 {
 		t.Fatalf("job %+v", jj.Job)
 	}
 	job := e.waitJob(jj.Job.ID)

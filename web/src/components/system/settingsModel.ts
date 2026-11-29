@@ -20,6 +20,7 @@ export const EMPTY_SETTINGS: Settings = {
   subscriptionUa: '',
   logLevel: 'warn',
   githubMirror: '',
+  subscriptionBaseUrl: '',
 }
 
 /** settings fields → the 系统设置 tab that holds them (?focus=<field>) */
@@ -37,6 +38,7 @@ export const FIELD_TAB: Readonly<Record<string, 'general' | 'advanced' | 'accoun
   latencyTestUrl: 'advanced',
   exitCheckUrl: 'advanced',
   subscriptionUa: 'advanced',
+  subscriptionBaseUrl: 'advanced',
   logLevel: 'advanced',
   username: 'account',
   password: 'account',

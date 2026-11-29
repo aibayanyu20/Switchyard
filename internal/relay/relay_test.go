@@ -120,7 +120,7 @@ func scripted(probeExtra map[string]string) func(cmd, stdin string) (string, str
 func newRelay() model.Relay {
 	return model.Relay{ID: 3, Name: "东京", Host: "203.0.113.7", SSHPort: 22, SSHUser: "root",
 		AuthType: model.RelayAuthPassword, HostKeyFingerprint: testFP, ListenPort: 34127,
-		Key: "c2VjcmV0LXBzay0xNmJ5dA==", Method: model.RelaySS2022Method}
+		Key: "c2VjcmV0LXBzay0xNmJ5dA==", Method: model.RelaySS2022Method, FirewallAuto: true}
 }
 
 func seededCache(t *testing.T) *Cache {
@@ -246,7 +246,7 @@ func TestDeployHappyPath(t *testing.T) {
 	for _, s := range j.Steps {
 		order = append(order, s.ID+":"+string(s.Status))
 	}
-	want := "connect:done system:done binary:done upload:done config:done service:done firewall:skipped verify:done"
+	want := "connect:done system:done binary:done upload:done material:skipped config:done service:done firewall:skipped nodes:skipped verify:done"
 	if strings.Join(order, " ") != want {
 		t.Fatalf("steps = %s", strings.Join(order, " "))
 	}
@@ -544,6 +544,32 @@ func TestUninstallIdempotent(t *testing.T) {
 	for _, c := range ex.calls {
 		if strings.Contains(c.cmd, "pkill") && !strings.Contains(c.cmd, "pkill -u sy-relay") && !strings.Contains(c.cmd, "pkill -9 -u sy-relay") {
 			t.Fatalf("pkill without -u: %s", c.cmd)
+		}
+	}
+}
+
+// An uninstall never wipes a host that another record / Switchyard deployed
+// later (owner marker differs); the matching owner uninstalls normally.
+func TestUninstallOtherOwnerSkipped(t *testing.T) {
+	for _, c := range []struct {
+		marker  string
+		removed bool
+	}{{"other:9", false}, {"abc:3", true}, {"", true}} {
+		ex := &fakeExec{priv: PrivRoot, handle: func(cmd, _ string) (string, string, int) {
+			if strings.Contains(cmd, "head -c 128 /etc/switchyard-relay/owner") && c.marker != "" {
+				return "owner=" + c.marker + "\n", "", 0
+			}
+			return "", "", 0
+		}}
+		j := runJob(t, NewJobStore(), KindUninstall, UninstallSteps(), func(ctx context.Context, run *Run) error {
+			return Uninstall(ctx, run, UninstallRequest{Relay: newRelay(), Dialer: &fakeDialer{ex: ex, fp: testFP}, Owner: "abc:3"})
+		})
+		ran := false
+		for _, call := range ex.calls {
+			ran = ran || strings.Contains(call.cmd, "rm -rf /opt/switchyard-relay")
+		}
+		if j.Status != JobSucceeded || ran != c.removed || (stepByID(j, StepCleanup).Status == StepSkipped) == c.removed {
+			t.Fatalf("marker %q: status %s removed=%v cleanup=%s", c.marker, j.Status, ran, stepByID(j, StepCleanup).Status)
 		}
 	}
 }

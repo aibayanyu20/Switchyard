@@ -64,7 +64,7 @@ test('parseRulesJson reports problems with 1-based positions', () => {
     { match: { port: [70000] }, outbound: 'proxy' },
     { match: {}, outbound: 'node:9' },
     { match: { foo: ['x'] }, outbound: 'direct', enabled: 'yes' },
-    { match: { network: 'icmp', geosite: ['Bad Name'] }, outbound: 'direct' },
+    { match: { network: 'sctp', geosite: ['Bad Name'] }, outbound: 'direct' },
     'nope',
   ]), new Set([1]))
   assert.equal(r.rules.length, 0, 'any problem → no rules')

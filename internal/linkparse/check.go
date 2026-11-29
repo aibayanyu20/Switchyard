@@ -89,3 +89,32 @@ func findPathField(v any, prefix string) string {
 	}
 	return ""
 }
+
+// wrapperFields are the fields of a generated ShadowTLS v3 wrapper outbound
+// (v0.9 我的服务器), besides type / server / server_port.
+var wrapperFields = map[string]bool{"version": true, "password": true, "tls": true}
+
+// CheckWrapper validates the wrapper outbound of a generated node (only a
+// shadowtls client, without tag / detour). Importing shadowtls stays
+// rejected by CheckOutbound.
+func CheckWrapper(raw json.RawMessage) error {
+	var o map[string]any
+	if err := json.Unmarshal(raw, &o); err != nil || o == nil {
+		return errors.New("wrapper 不是 JSON 对象")
+	}
+	if typ, _ := o["type"].(string); typ != "shadowtls" {
+		return fmt.Errorf("wrapper 只能是 shadowtls，不能是 %q", typ)
+	}
+	for k := range o {
+		switch {
+		case k == "type" || k == "server" || k == "server_port":
+		case wrapperFields[k]:
+		default:
+			return fmt.Errorf("shadowtls wrapper 不允许字段: %s", k)
+		}
+	}
+	if p := findPathField(o, ""); p != "" {
+		return fmt.Errorf("wrapper 不允许引用本地文件的字段: %s", p)
+	}
+	return nil
+}

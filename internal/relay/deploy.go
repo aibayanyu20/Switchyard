@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,27 +37,28 @@ type Issue struct {
 // ProbeResult is what the system probe found on a relay. The JSON form is
 // the "system" object of POST /api/relays/probe.
 type ProbeResult struct {
-	Fingerprint      string   `json:"-"`
-	Trusted          bool     `json:"-"` // wantFP matched (false on TOFU)
-	OS               string   `json:"os"`
-	OSPretty         string   `json:"osPretty"`
-	OSVersion        string   `json:"-"`
-	Arch             string   `json:"arch"`
-	RawArch          string   `json:"rawArch"`
-	Systemd          bool     `json:"systemd"`
-	Privilege        string   `json:"privilege"` // root | sudo-nopasswd | sudo-password
-	FreeMB           int      `json:"freeMb"`
-	Firewall         string   `json:"firewall"` // ufw | firewalld | iptables-drop | ""
-	ClockSkewSec     int      `json:"clockSkewSec"`
-	IPv6             bool     `json:"ipv6"`
-	InstalledVersion string   `json:"installedVersion"` // "" none, pinned version, "unknown"
-	InstalledSHA     string   `json:"-"`
-	OtherOwner       bool     `json:"otherOwner"`
-	PortBusy         bool     `json:"portBusy"`
-	Port             int      `json:"port"`
-	Tools            []string `json:"-"`
-	Blockers         []Issue  `json:"-"`
-	Warnings         []Issue  `json:"-"`
+	Fingerprint      string      `json:"-"`
+	Trusted          bool        `json:"-"` // wantFP matched (false on TOFU)
+	OS               string      `json:"os"`
+	OSPretty         string      `json:"osPretty"`
+	OSVersion        string      `json:"-"`
+	Arch             string      `json:"arch"`
+	RawArch          string      `json:"rawArch"`
+	Systemd          bool        `json:"systemd"`
+	Privilege        string      `json:"privilege"` // root | sudo-nopasswd | sudo-password
+	FreeMB           int         `json:"freeMb"`
+	Firewall         string      `json:"firewall"` // ufw | firewalld | iptables-drop | ""
+	ClockSkewSec     int         `json:"clockSkewSec"`
+	IPv6             bool        `json:"ipv6"`
+	InstalledVersion string      `json:"installedVersion"` // "" none, pinned version, "unknown"
+	InstalledSHA     string      `json:"-"`
+	OtherOwner       bool        `json:"otherOwner"`
+	PortBusy         bool        `json:"portBusy"`
+	Port             int         `json:"port"`
+	Tools            []string    `json:"-"`
+	Ports            []PortState `json:"-"`
+	Blockers         []Issue     `json:"-"`
+	Warnings         []Issue     `json:"-"`
 }
 
 func (p ProbeResult) hasTool(t string) bool {
@@ -122,14 +122,55 @@ func parseKV(out string) map[string]string {
 // classifies blockers / warnings for deploying on port. owner is
 // "<instanceId>:<relayId>" (relayId 0 before the record exists).
 func Probe(ctx context.Context, ex Executor, port int, owner string, now time.Time) (ProbeResult, error) {
-	out, errOut, code, err := runRoot(ctx, ex, probeScript(port), nil, stepTimeout)
+	return ProbePorts(ctx, ex, port, nil, owner, now)
+}
+
+// ProbePorts is Probe plus busy checks of extra ports (port 0 = no relay
+// port; v0.9 servers).
+func ProbePorts(ctx context.Context, ex Executor, port int, extra []PortL4, owner string, now time.Time) (ProbeResult, error) {
+	out, errOut, code, err := runRoot(ctx, ex, probeScriptPorts(port, extra), nil, stepTimeout)
 	if err != nil {
 		return ProbeResult{}, err
 	}
 	if code != 0 && strings.TrimSpace(out) == "" {
 		return ProbeResult{}, newErr(CodeInternal, "系统检查失败：%s", truncate(strings.TrimSpace(errOut), 300))
 	}
-	return parseProbe(parseKV(out), port, owner, privilegeOf(ex), now), nil
+	kv := parseKV(out)
+	pr := parseProbe(kv, port, owner, privilegeOf(ex), now)
+	pr.Ports = parsePortLines(kv, extra)
+	return pr, nil
+}
+
+// PortState is the probe result of one extra port.
+type PortState struct {
+	Port    int  `json:"port"`
+	TCP     bool `json:"tcp"`
+	UDP     bool `json:"udp"`
+	BusyTCP bool `json:"busyTcp"`
+	BusyUDP bool `json:"busyUdp"`
+	// Ours: some transport of the port is held by our running unit
+	// (compat; OursTCP / OursUDP are per transport).
+	Ours    bool `json:"ours"`
+	OursTCP bool `json:"oursTcp"`
+	OursUDP bool `json:"oursUdp"`
+}
+
+// Busy reports whether a needed transport is taken by another program.
+// Ownership only excuses the transport our unit actually holds.
+func (p PortState) Busy() bool {
+	return (p.TCP && p.BusyTCP && !p.OursTCP) || (p.UDP && p.BusyUDP && !p.OursUDP)
+}
+
+func parsePortLines(kv map[string]string, extra []PortL4) []PortState {
+	out := []PortState{}
+	for _, p := range extra {
+		n := strconv.Itoa(p.Port)
+		out = append(out, PortState{Port: p.Port, TCP: p.TCP, UDP: p.UDP, BusyTCP: kv["port_busy_tcp_"+n] == "1",
+			BusyUDP: kv["port_busy_udp_"+n] == "1", OursTCP: kv["port_ours_tcp_"+n] == "1", OursUDP: kv["port_ours_udp_"+n] == "1"})
+		s := &out[len(out)-1]
+		s.Ours = s.OursTCP || s.OursUDP
+	}
+	return out
 }
 
 func parseProbe(kv map[string]string, port int, owner, priv string, now time.Time) ProbeResult {
@@ -157,7 +198,7 @@ func parseProbe(kv map[string]string, port int, owner, priv string, now time.Tim
 	if o, ok := kv["owner"]; ok && o != "" && o != owner {
 		p.OtherOwner = true
 	}
-	p.PortBusy = kv["port_busy"] == "1" && kv["port_ours"] != "1"
+	p.PortBusy = port > 0 && kv["port_busy"] == "1" && kv["port_ours"] != "1"
 
 	block := func(code, format string, args ...any) {
 		p.Blockers = append(p.Blockers, Issue{Code: code, Message: fmt.Sprintf(format, args...)})
@@ -198,7 +239,7 @@ func parseProbe(kv map[string]string, port int, owner, priv string, now time.Tim
 	if p.PortBusy {
 		warn(CodePortBusy, "端口 %d 已被占用，部署时会自动换一个随机端口", port)
 	}
-	if p.Firewall == "iptables-drop" {
+	if p.Firewall == "iptables-drop" && port > 0 {
 		warn("firewall_iptables", "检测到 iptables 默认拒绝入站，部署后请手动放行 TCP+UDP 端口 %d", port)
 	}
 	if !p.hasTool("ss") {
@@ -233,9 +274,11 @@ const (
 	StepSystem   = "system"
 	StepBinary   = "binary"
 	StepUpload   = "upload"
+	StepMaterial = "material"
 	StepConfig   = "config"
 	StepService  = "service"
 	StepFirewall = "firewall"
+	StepNodes    = "nodes"
 	StepVerify   = "verify"
 	StepStop     = "stop"
 	StepCleanup  = "cleanup"
@@ -245,8 +288,10 @@ const (
 func DeploySteps() []Step {
 	return []Step{{ID: StepConnect, Title: "连接"}, {ID: StepSystem, Title: "检查系统"},
 		{ID: StepBinary, Title: "准备 sing-box"}, {ID: StepUpload, Title: "上传"},
+		{ID: StepMaterial, Title: "准备密钥和证书"},
 		{ID: StepConfig, Title: "写入配置"}, {ID: StepService, Title: "启动服务"},
-		{ID: StepFirewall, Title: "放行防火墙"}, {ID: StepVerify, Title: "连通性测试"}}
+		{ID: StepFirewall, Title: "放行防火墙"}, {ID: StepNodes, Title: "生成节点"},
+		{ID: StepVerify, Title: "连通性测试"}}
 }
 
 // UninstallSteps lists the uninstall steps in order.
@@ -270,6 +315,23 @@ type DeployResult struct {
 	OS             string `json:"os"`
 	TCPOk          bool   `json:"tcpOk"`
 	DelayMs        int    `json:"delayMs"`
+	// v0.9 servers: one entry per exit inbound (empty for relay-only).
+	Inbounds []InboundResult `json:"inbounds"`
+	// Spec is what was deployed (ports after re-picking); not in JSON.
+	Spec model.Relay `json:"-"`
+	// ConfigHash is SpecHash(Spec) of the deployed config.
+	ConfigHash string `json:"-"`
+}
+
+// InboundResult is the verify outcome of one exit inbound.
+type InboundResult struct {
+	Key     string `json:"key"`
+	Label   string `json:"label"`
+	Port    int    `json:"port"`
+	NodeID  int64  `json:"nodeId"`
+	TCPOk   *bool  `json:"tcpOk"` // nil = UDP-only (not TCP-checkable)
+	DelayMs int    `json:"delayMs"`
+	Error   string `json:"error"`
 }
 
 // VerifyFunc is the control-plane part of the verify step, run after the
@@ -293,23 +355,24 @@ type DeployRequest struct {
 	Now          func() time.Time
 	// DialTCP is the verify (a) dialer (nil = net.DialTimeout).
 	DialTCP func(addr string, timeout time.Duration) error
+
+	// v0.9 servers (Relay.Inbounds non-empty); see deployServer.
+	Secrets *model.ServerSecrets // opened ServerSecrets (material step fills / renews them)
+	Hooks   ServerHooks
+	// ViaRelayHost is the dial address of Relay.ViaRelayID (error hints).
+	ViaRelayHost string
+	// Options: subscriber users and the usage agent (plan §5.2 / §6.2).
+	Options ServerOptions
+	// Legacy (adoption): stop the old install before the system step,
+	// restore it when the deploy fails, retire it when it succeeds.
+	Legacy *LegacyInfo
 }
 
-// RelayConfig returns the relay's sing-box server config.
+// RelayConfig returns the relay's sing-box server config (a relay-only
+// BuildServerConfig; byte-identical to the v0.7 output).
 func RelayConfig(port int, key string, ipv6 bool) []byte {
-	listen := "0.0.0.0"
-	if ipv6 {
-		listen = "::"
-	}
-	cfg := map[string]any{
-		"log": map[string]any{"level": "warn", "timestamp": true},
-		"inbounds": []any{map[string]any{"type": "shadowsocks", "tag": "ss-in", "listen": listen,
-			"listen_port": port, "method": model.RelaySS2022Method, "password": key}},
-		"outbounds": []any{map[string]any{"type": "direct", "tag": "direct"}},
-		"route":     map[string]any{"final": "direct"},
-	}
-	b, _ := json.MarshalIndent(cfg, "", "  ")
-	return append(b, '\n')
+	b, _ := BuildServerConfig(model.Relay{RoleRelay: true, ListenPort: port, Key: key}, model.ServerSecrets{}, ipv6)
+	return b
 }
 
 func target(r model.Relay) Target {
@@ -349,7 +412,10 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	if now == nil {
 		now = time.Now
 	}
-	res := DeployResult{DelayMs: -1}
+	if req.Relay.IsExit() {
+		return deployServer(ctx, run, req)
+	}
+	res := DeployResult{DelayMs: -1, Inbounds: []InboundResult{}}
 	r := req.Relay
 	run.AddSecrets(append(req.Credentials.Secrets(), r.Key)...)
 	if req.ListenPort < 1024 || req.ListenPort > 65535 {
@@ -441,6 +507,8 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	if err := checkCtx(ctx); err != nil {
 		return res, err
 	}
+	run.Begin(StepMaterial, "")
+	run.End(StepMaterial, StepSkipped, "只做中转，无需额外密钥")
 
 	// --- config
 	run.Begin(StepConfig, "正在写入配置")
@@ -472,8 +540,19 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 
 	// --- firewall (never fatal: the service runs already)
 	run.Begin(StepFirewall, "")
-	switch pr.Firewall {
-	case "ufw", "firewalld":
+	switch {
+	case !r.FirewallAuto:
+		// Close what we opened earlier for ports no longer used (as
+		// deployServer does); everything else is left to the user.
+		closed := ""
+		if out, _, code, err := runRoot(ctx, ex, firewallCloseScript([]PortL4{{Port: port, TCP: true, UDP: true}}), nil, stepTimeout); err == nil && code == 0 &&
+			strings.Contains(out, "removed=") && !strings.Contains(out, "removed=0") {
+			closed = "；已关闭不再使用的端口"
+		} else if err != nil && ctx.Err() != nil {
+			return res, err
+		}
+		run.End(StepFirewall, StepSkipped, fmt.Sprintf("已跳过：你选择自己处理防火墙，请放行 TCP+UDP 端口 %d", port)+closed)
+	case pr.Firewall == "ufw" || pr.Firewall == "firewalld":
 		_, errOut, code, err := runRoot(ctx, ex, firewallScript(pr.Firewall, port), nil, stepTimeout)
 		if err != nil && ctx.Err() != nil {
 			return res, err
@@ -488,11 +567,16 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 		} else {
 			run.End(StepFirewall, StepDone, fmt.Sprintf("已在 %s 放行 TCP+UDP 端口 %d", pr.Firewall, port))
 		}
-	case "iptables-drop":
+	case pr.Firewall == "iptables-drop":
 		run.End(StepFirewall, StepWarn, fmt.Sprintf("检测到 iptables 默认拒绝入站，请手动放行 TCP+UDP 端口 %d", port))
 	default:
 		run.End(StepFirewall, StepSkipped, "未检测到系统防火墙")
 	}
+	run.Begin(StepNodes, "")
+	run.End(StepNodes, StepSkipped, "只做中转，不生成节点")
+	res.Spec = r
+	res.Spec.ListenPort = port
+	res.ConfigHash = SpecHash(res.Spec)
 
 	// --- verify (a): TCP from the control plane
 	run.Begin(StepVerify, "正在从本机连接中转端口")
@@ -635,7 +719,15 @@ type UninstallRequest struct {
 	Relay       model.Relay
 	Credentials Credentials
 	Dialer      Dialer
+	// Owner is "<instanceId>:<relayId>" of this record. When the server's
+	// owner marker names someone else (the host was deployed later by
+	// another record or Switchyard), nothing is removed: that install is
+	// not ours to wipe. "" skips the check.
+	Owner string
 }
+
+// ownerScript prints the server's owner marker (owner=... or nothing).
+const ownerScript = `[ -f /etc/switchyard-relay/owner ] && echo "owner=$(head -c 128 /etc/switchyard-relay/owner)"; true`
 
 // Uninstall stops and removes the relay service and files (idempotent).
 func Uninstall(ctx context.Context, run *Run, req UninstallRequest) error {
@@ -645,6 +737,21 @@ func Uninstall(ctx context.Context, run *Run, req UninstallRequest) error {
 		return err
 	}
 	defer ex.Close()
+
+	if req.Owner != "" {
+		out, _, code, err := runRoot(ctx, ex, ownerScript, nil, stepTimeout)
+		if err != nil {
+			return err
+		}
+		if o := parseKV(out)["owner"]; code == 0 && o != "" && o != req.Owner {
+			const msg = "已跳过：这台服务器上的服务已被另一条记录或另一个 Switchyard 重新部署，为避免影响它，没有卸载"
+			for _, st := range []string{StepStop, StepFirewall, StepCleanup} {
+				run.Begin(st, "")
+				run.End(st, StepSkipped, msg)
+			}
+			return nil
+		}
+	}
 
 	run.Begin(StepStop, "正在停止服务")
 	if _, errOut, code, err := runRoot(ctx, ex, stopScript, nil, stepTimeout); err != nil {

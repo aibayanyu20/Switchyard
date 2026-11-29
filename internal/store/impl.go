@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +26,8 @@ type impl struct {
 	// wmu serialises writers so concurrent transactions never race for the
 	// SQLite write lock (busy_timeout still covers external writers).
 	wmu sync.Mutex
+	// ext caches the resolved external-subscription rules (v10_ext.go).
+	ext extRuleCache
 }
 
 // migrations[i] upgrades user_version i -> i+1.
@@ -149,6 +152,21 @@ var migrations = []string{
 	);
 	ALTER TABLE nodes ADD COLUMN relay_id INTEGER REFERENCES relays(id);
 	CREATE INDEX nodes_relay ON nodes(relay_id);`,
+	// v0.9: 我的服务器 — a relays row may also (or only) carry exit inbounds
+	// whose generated nodes point back at it (nodes.server_id).
+	`ALTER TABLE relays ADD COLUMN role_relay INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE relays ADD COLUMN inbounds TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE relays ADD COLUMN inbound_secrets BLOB;
+	ALTER TABLE relays ADD COLUMN via_relay_id INTEGER REFERENCES relays(id);
+	ALTER TABLE relays ADD COLUMN firewall_auto INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE relays ADD COLUMN exit_allow_private INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE relays ADD COLUMN deployed_hash TEXT NOT NULL DEFAULT '';
+	ALTER TABLE nodes ADD COLUMN server_id INTEGER REFERENCES relays(id);
+	ALTER TABLE nodes ADD COLUMN server_inbound TEXT NOT NULL DEFAULT '';
+	ALTER TABLE nodes ADD COLUMN wrapper TEXT NOT NULL DEFAULT '';
+	CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL;`,
+	// v0.10: subscribers, rule profiles, external subscriptions, usage (v10.go).
+	migrationV10,
 }
 
 const (
@@ -337,7 +355,9 @@ func validateOutbound(n *model.Node) error {
 // ---------------------------------------------------------------------------
 
 const nodeCols = `id, name, source, protocol, server, port, transport, security, outbound,
-	share_link, enabled, latency_ms, latency_at, created_at, updated_at, relay_id`
+	share_link, enabled, latency_ms, latency_at, created_at, updated_at, relay_id,
+	server_id, server_inbound, wrapper, COALESCE((SELECT r.name FROM relays r WHERE r.id = nodes.server_id), ''),
+	ext_sub_id, ext_key, ext_removed, COALESCE((SELECT e.name FROM external_subs e WHERE e.id = nodes.ext_sub_id), '')`
 
 func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 	var (
@@ -347,16 +367,32 @@ func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 		latMs              sql.NullInt64
 		latAt              sql.NullString
 		createdAt, updated string
-		relayID            sql.NullInt64
+		relayID, serverID  sql.NullInt64
+		wrapper            string
+		extID              sql.NullInt64
+		extRemoved         int
 	)
 	if err := sc.Scan(&n.ID, &n.Name, &n.Source, &n.Protocol, &n.Server, &n.Port, &n.Transport,
-		&n.Security, &outbound, &n.ShareLink, &enabled, &latMs, &latAt, &createdAt, &updated, &relayID); err != nil {
+		&n.Security, &outbound, &n.ShareLink, &enabled, &latMs, &latAt, &createdAt, &updated, &relayID,
+		&serverID, &n.ServerInbound, &wrapper, &n.ServerName, &extID, &n.ExtKey, &extRemoved, &n.ExtSubName); err != nil {
 		return n, err
 	}
 	if relayID.Valid {
 		v := relayID.Int64
 		n.RelayID = &v
 	}
+	if serverID.Valid {
+		v := serverID.Int64
+		n.ServerID = &v
+	}
+	if wrapper != "" {
+		n.Wrapper = json.RawMessage(wrapper)
+	}
+	if extID.Valid {
+		v := extID.Int64
+		n.ExtSubID = &v
+	}
+	n.ExtRemoved = extRemoved != 0
 	n.Outbound = json.RawMessage(outbound)
 	n.Enabled = enabled != 0
 	if latMs.Valid {
@@ -414,7 +450,13 @@ func (s *Store) listNodes(ctx context.Context) ([]model.Node, error) {
 			out[i].Rules = append(out[i].Rules, r)
 		}
 	}
-	return out, rrows.Err()
+	if err := rrows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.attachExtRules(ctx, tx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) getNode(ctx context.Context, id int64) (model.Node, error) {
@@ -459,10 +501,11 @@ func (s *Store) createNodes(ctx context.Context, nodes []model.Node) ([]model.No
 			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO nodes
 				(name, source, protocol, server, port, transport, security, outbound, share_link,
-				 enabled, latency_ms, latency_at, created_at, updated_at, relay_id)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				 enabled, latency_ms, latency_at, created_at, updated_at, relay_id, server_id, server_inbound, wrapper)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				n.Name, n.Source, n.Protocol, n.Server, n.Port, n.Transport, n.Security,
-				string(n.Outbound), n.ShareLink, b2i(n.Enabled), latMs, latAt, fmtTime(t), fmtTime(t), relayArg(n.RelayID))
+				string(n.Outbound), n.ShareLink, b2i(n.Enabled), latMs, latAt, fmtTime(t), fmtTime(t), relayArg(n.RelayID),
+				relayArg(n.ServerID), n.ServerInbound, string(n.Wrapper))
 			if err != nil {
 				return mapRelayFK(err, n.RelayID)
 			}
@@ -584,7 +627,7 @@ func (s *Store) deleteNode(ctx context.Context, id int64) error {
 		if err != nil {
 			return err
 		}
-		inSettings := refersTo(string(st.RuleSetDetour), id)
+		inSettings := slices.ContainsFunc(st.RuleSetDownloadRefs(), func(r model.OutboundRef) bool { return refersTo(string(r), id) })
 		inGateway := refersTo(string(st.Gateway.UnknownOutbound), id)
 		if len(names) > 0 || len(nodeNames) > 0 || inGlobal || inSettings || inGateway {
 			var parts []string
@@ -1040,6 +1083,10 @@ func (s *Store) getSettings(ctx context.Context) (model.Settings, error) {
 func (s *Store) saveSettings(ctx context.Context, st model.Settings) error {
 	st.RuleSetDetour = canonRef(st.RuleSetDetour)
 	st.Gateway.UnknownOutbound = canonRef(st.Gateway.UnknownOutbound)
+	st.RuleSets = slices.Clone(st.RuleSets)
+	for i := range st.RuleSets {
+		st.RuleSets[i].Detour = canonRef(st.RuleSets[i].Detour)
+	}
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err

@@ -7,7 +7,7 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { refRelayId } from '@/utils/relay'
-import { LAYER_META, layerHitText } from '@/utils/layers'
+import { LAYER_META, layerHitText, uncertainNotes } from '@/utils/layers'
 import { describeOutbound } from '@/utils/rules'
 
 const props = defineProps<{ deviceId: number, dirty: boolean }>()
@@ -93,6 +93,23 @@ const uncertainText = computed(() => {
   }
   return `${list}规则用到了「网站分类（geosite）」，测试工具没法离线判断 ${r.host} 属不属于这个分类，所以先跳过了它们。实际上网时，如果 ${r.host} 属于那个分类，会先按${list}规则走。${tail}`
 })
+/**
+ * v0.9: the server's per-category notes (来源条件 / 流量类型 / 在线规则集 / IP 版本 …) as a list,
+ * turned into plain sentences; empty for older servers (then uncertainText applies).
+ */
+const NOTE_HINTS: Array<[RegExp, string]> = [
+  [/来源条件/, '来源条件：取决于是哪台设备/哪个端口发起的连接，测试工具不知道。'],
+  [/流量类型|浏览器类型/, '流量类型 / 浏览器类型：需要看到实际流量才能判断。'],
+  [/在线规则集/, '在线规则集：规则集内容在线下载，测试工具无法展开。'],
+  [/IP 版本/, 'IP 版本：你测的是域名，服务端不做 DNS 解析，不知道会解析成 IPv4 还是 IPv6。'],
+  [/geosite|geoip/, '网站分类 / IP 归属地：测试工具没法离线判断属不属于这个分类。'],
+  [/嗅探/, '网站条件：你测的是 IP，但真实上网时连接里通常带着网站名（Host / SNI），可能按网站名命中。'],
+]
+const notes = computed(() => uncertainNotes(result.value?.reason).map((n) => {
+  const who = n.split(/\s(?:依赖|含|使用)/)[0] ?? ''
+  const hint = NOTE_HINTS.find(([re]) => re.test(n))?.[1]
+  return hint ? `${who}：${hint}` : n
+}))
 /** 「命中：第 {i} 条例外规则」 for a device-layer hit */
 const hitLine = computed(() => {
   const r = result.value
@@ -159,7 +176,16 @@ function tryExample(x: string) {
           {{ why }}
         </div>
       </div>
-      <a-alert v-if="uncertainText" type="warning" show-icon title="结果可能不准" :description="uncertainText" />
+      <a-alert v-if="notes.length" type="warning" show-icon title="结果可能不准：下面这些规则测试时先跳过了，实际上网时可能会先命中">
+        <template #description>
+          <ul class="m-0 pl-4">
+            <li v-for="n in notes" :key="n">
+              {{ n }}
+            </li>
+          </ul>
+        </template>
+      </a-alert>
+      <a-alert v-else-if="uncertainText" type="warning" show-icon title="结果可能不准" :description="uncertainText" />
     </div>
   </SectionCard>
 </template>

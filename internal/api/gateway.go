@@ -396,7 +396,7 @@ func (s *Server) gatewayCheck(ctx context.Context, d model.Device, st model.Sett
 		return checkResult{}, &errCheck{http.StatusInternalServerError, "内部错误：" + err.Error()}
 	}
 	target := st.ExitCheckURL
-	ex := compiler.Explain(d, nodes, global, target)
+	ex := compiler.ExplainWithRuleSets(d, nodes, global, st.RuleSets, target)
 	res := checkResult{Mode: model.PathGateway, Target: ex.Host, Outbound: ex.Outbound, Reason: ex.Reason,
 		Layer: ex.Layer, LayerIndex: ex.LayerIndex, Note: ex.Note, Source: ex.Source}
 	now := s.now()

@@ -125,3 +125,26 @@ func (s *Sealer) Open(b []byte) (Credentials, error) {
 	err = json.Unmarshal(pt, &c)
 	return c, err
 }
+
+// SealBytes encrypts b with the given associated data (v0.10: subscriber
+// tokens and credentials, external subscription URLs).
+func (s *Sealer) SealBytes(aad string, b []byte) ([]byte, error) {
+	nonce := make([]byte, s.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	return s.aead.Seal(nonce, nonce, b, []byte(aad)), nil
+}
+
+// OpenBytes decrypts a SealBytes blob.
+func (s *Sealer) OpenBytes(aad string, b []byte) ([]byte, error) {
+	n := s.aead.NonceSize()
+	if len(b) < n {
+		return nil, errors.New("加密数据已损坏")
+	}
+	pt, err := s.aead.Open(nil, b[:n], b[n:], []byte(aad))
+	if err != nil {
+		return nil, errors.New("无法解密（密钥文件已更换？）")
+	}
+	return pt, nil
+}

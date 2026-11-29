@@ -3,6 +3,7 @@ import type { Relay, RelayCredentials } from '@/api/types'
 import type { SshForm } from '@/utils/relay'
 import { computed, ref, watch } from 'vue'
 import { credentialsOf, emptySshForm } from '@/utils/relay'
+import { isExitServer } from '@/utils/servers'
 import WizardSshStep from './WizardSshStep.vue'
 
 /**
@@ -32,6 +33,8 @@ watch(open, (v) => {
   form.value = f
 }, { immediate: true })
 
+/** 我的服务器 (exit protocols) vs 中转机 wording */
+const what = computed(() => (props.relay && isExitServer(props.relay) ? '服务器' : '中转机'))
 const ready = computed(() => form.value.authType === 'password' ? !!form.value.password : !!form.value.privateKey.trim())
 
 function submit() {
@@ -52,7 +55,7 @@ function submit() {
     @ok="submit"
   >
     <div class="text-body-sm color-ant-text-secondary mb-3">
-      面板没有保存这台中转机的 SSH 凭据，请再输入一次（登录 <span class="mono">{{ relay?.sshUser }}@{{ relay?.host }}:{{ relay?.sshPort }}</span>）。
+      面板没有保存这台{{ what }}的 SSH 凭据，请再输入一次（登录 <span class="mono">{{ relay?.sshUser }}@{{ relay?.host }}:{{ relay?.sshPort }}</span>）。
     </div>
     <a-alert v-if="error" type="error" show-icon :title="error" class="mb-3" />
     <WizardSshStep v-model="form" credentials-only :error-code="errorCode" @submit="submit" />

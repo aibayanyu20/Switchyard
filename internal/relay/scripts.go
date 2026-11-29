@@ -43,25 +43,31 @@ func checkHex(s string) {
 // probeScript gathers facts in one round trip (run as root).
 func probeScript(port int) string {
 	checkPort(port)
-	return strings.ReplaceAll(`echo kernel=$(uname -s)
+	return probeHead + strings.ReplaceAll(probePortLines, "@PORT@", fmt.Sprint(port)) + probeTail
+}
+
+const probeHead = `echo kernel=$(uname -s)
 echo arch=$(uname -m)
 if [ -r /etc/os-release ]; then . /etc/os-release; echo "os_id=$ID"; echo "os_ver=$VERSION_ID"; echo "os_pretty=$PRETTY_NAME"; fi
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then echo systemd=1; else echo systemd=0; fi
 echo freekb=$( (df -Pk /opt 2>/dev/null || df -Pk / 2>/dev/null) | awk 'NR==2{print $4}')
 for t in sha256sum tar gzip useradd ss curl wget systemctl; do command -v $t >/dev/null 2>&1 && echo "tool_$t=1"; done
-ours=0
+`
+
+const probePortLines = `ours=0
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet switchyard-relay 2>/dev/null && grep -Eq '"listen_port": *@PORT@([^0-9]|$)' /etc/switchyard-relay/config.json 2>/dev/null; then ours=1; fi
 echo port_ours=$ours
 if command -v ss >/dev/null 2>&1; then if ss -Hltnu "sport = :@PORT@" 2>/dev/null | grep -q .; then echo port_busy=1; else echo port_busy=0; fi; fi
-if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then echo fw=ufw
+`
+
+const probeTail = `if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then echo fw=ufw
 elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state 2>/dev/null | grep -q running; then echo fw=firewalld
 elif command -v iptables >/dev/null 2>&1 && iptables -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP'; then echo fw=iptables-drop; fi
 [ -f /etc/switchyard-relay/installed.sha256 ] && echo "installed=$(head -c 128 /etc/switchyard-relay/installed.sha256)"
 [ -f /etc/switchyard-relay/owner ] && echo "owner=$(head -c 128 /etc/switchyard-relay/owner)"
 echo now=$(date +%s)
 [ -f /proc/net/if_inet6 ] && echo ipv6=1
-true`, "@PORT@", fmt.Sprint(port))
-}
+true`
 
 // portBusyScript prints busy=1 when something other than our running unit
 // listens on port.
@@ -286,7 +292,7 @@ if [ $reload = 1 ]; then firewall-cmd --reload >/dev/null 2>&1 || true; fi
 rm -f "$f"
 echo fw=$fw`
 
-const cleanupScript = `rm -rf /opt/switchyard-relay /etc/switchyard-relay /var/lib/switchyard-relay
+const cleanupScript = extraCleanup + `rm -rf /opt/switchyard-relay /etc/switchyard-relay /var/lib/switchyard-relay
 if id sy-relay >/dev/null 2>&1; then pkill -9 -u sy-relay >/dev/null 2>&1 || true; userdel sy-relay >/dev/null 2>&1 || true; fi
 if getent group sy-relay >/dev/null 2>&1; then groupdel sy-relay >/dev/null 2>&1 || true; fi
 echo removed`

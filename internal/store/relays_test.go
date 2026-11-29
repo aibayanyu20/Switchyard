@@ -52,7 +52,7 @@ func TestMigrateFromV4(t *testing.T) {
 	defer s.Close()
 	var ver int
 	s.db.QueryRow("PRAGMA user_version").Scan(&ver)
-	if ver != 5 || len(migrations) != 5 {
+	if ver != len(migrations) || len(migrations) < 6 {
 		t.Fatalf("user_version = %d", ver)
 	}
 	ns, err := s.ListNodes(ctx)
@@ -277,4 +277,49 @@ func TestRelayChangeClearsNodeLatency(t *testing.T) {
 	if g, _ = s.UpdateNode(ctx, g); g.LatencyMs != nil {
 		t.Fatal("latency kept after the relay changed (update)")
 	}
+}
+
+// Upgraded pre-v0.9 databases may hold two relays sharing host:ssh_port; editing
+// one without touching its endpoint must not trip the duplicate-host guard.
+func TestUpdateRelayLegacyDuplicateHost(t *testing.T) {
+	s, _ := newStore(t)
+	a := mkRelay(t, s, "甲")
+	// simulate a legacy duplicate row (CreateRelay would refuse it)
+	if _, err := s.db.Exec(`INSERT INTO relays (name, host, ssh_port, ssh_user, auth_type, listen_port, psk, status, enabled, created_at, updated_at)
+		SELECT '乙', host, ssh_port, ssh_user, auth_type, listen_port, psk, status, enabled, created_at, updated_at FROM relays WHERE id=?`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.Name, a.Enabled, a.Credentials = "甲2", false, []byte{9, 9}
+	u, err := s.UpdateRelay(ctx, a)
+	if err != nil {
+		t.Fatalf("unchanged endpoint update: %v", err)
+	}
+	if u.Name != "甲2" || u.Enabled || !u.HasCredentials {
+		t.Fatalf("updated %+v", u)
+	}
+	// case-only host change is still the same endpoint
+	a.Host = strings.ToUpper(a.Host)
+	if _, err := s.UpdateRelay(ctx, a); err != nil {
+		t.Fatalf("same endpoint: %v", err)
+	}
+	// moving onto another relay's endpoint is still refused
+	b := mkRelayAt(t, s, "丙", "198.51.100.9")
+	b.Host = "203.0.113.7"
+	if _, err := s.UpdateRelay(ctx, b); !errors.Is(err, ErrConflict) {
+		t.Fatalf("endpoint change onto dup: %v", err)
+	}
+	// missing row
+	if _, err := s.UpdateRelay(ctx, model.Relay{ID: 9999, Name: "x", Host: "h", SSHPort: 22}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+func mkRelayAt(t *testing.T, s *Store, name, host string) model.Relay {
+	t.Helper()
+	r, err := s.CreateRelay(ctx, model.Relay{Name: name, Host: host, SSHPort: 22, SSHUser: "root",
+		AuthType: model.RelayAuthPassword, ListenPort: 34127, Key: "c2VjcmV0LXBzay0xNmJ5dA==", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

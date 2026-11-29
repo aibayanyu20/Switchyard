@@ -84,6 +84,14 @@ export function undoToast(label: string, onUndo: () => void | Promise<void>, dur
   })
 }
 
+/** key of the global "校验失败" problems notification (main.ts); editors close it on 撤销 */
+export const PROBLEMS_NOTICE_KEY = 'sy-problems'
+
+/** close a stale "校验失败" notification (the draft it complained about is gone) */
+export function closeProblemsNotice(): void {
+  holder.notification.destroy(PROBLEMS_NOTICE_KEY)
+}
+
 export const feedback = {
   get message(): MessageApi { return holder.message },
   get notification(): NotificationApi { return holder.notification },

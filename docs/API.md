@@ -1111,3 +1111,507 @@ CREATE INDEX nodes_relay ON nodes(relay_id);
 Existing nodes get `relay_id NULL` (direct). Settings need no migration
 (`githubMirror` defaults to ""); an existing `http://` latency URL keeps
 working until settings are saved, when it must be changed to https.
+
+### v0.9 additions (additive)
+
+A relays row is now a 「我的服务器」 record (see "我的服务器 / servers
+(v0.9)"): every `/api/relays/*` route is an alias of `/api/servers/*` on the
+same handler and returns a superset (`roleRelay`, `inbounds`, `viaRelayId`,
+`viaRelayName`, `firewallAuto`, `exitAllowPrivate`, `pendingDeploy`,
+`securityGroupPorts`, `generatedNodeCount`; create/PUT/test also return the
+object under `server`). Existing relays migrate as `roleRelay:true` with no
+inbounds and compile exactly as before. Deploy jobs have two more steps,
+`material` and `nodes`, which are `skipped` for relay-only records
+(`scripts/e2e-relay.sh` asserts steps by id and is unchanged). A relay-only
+deploy records `deployedHash` lazily. Creating a second record with the same
+`host` + `sshPort` is refused (409 `server_exists`). `relay:N` and
+`node.relayId=N` must point at a record with the relay role (「服务器 X 没有开启中转功能」).
+
+## Rules v0.9 (conditions, logical, drop, rule sets)
+
+Every rule layer (device, node, global — and the inline rules of a user
+rule set) shares one `match` shape. All new keys are optional and additive:
+rules stored before v0.9 decode, validate and compile exactly as before
+(configs without rule sets are byte-identical to v0.8). **No migration.**
+
+### `match` fields
+
+| key | type | sing-box | notes |
+|---|---|---|---|
+| `domain` / `domainSuffix` / `domainKeyword` / `domainRegex` | string[] | `domain` / `domain_suffix` / `domain_keyword` / `domain_regex` | unchanged (lowercased on emit) |
+| `geosite` / `geoip` | string[] | `rule_set` `geosite-<x>` / `geoip-<x>` | unchanged |
+| `ruleSet` | string[] | `rule_set` `user-<name>` (after the geo tags) | names of `settings.ruleSets`; must exist |
+| `ipCidr` | string[] | `ip_cidr` | unchanged |
+| `ipIsPrivate` | bool | `ip_is_private` | destination is private / LAN (sing-box `!IsPublicAddr`) |
+| `sourceIpCidr` | string[] | `source_ip_cidr` | prefix or bare IP |
+| `sourceIpIsPrivate` | bool | `source_ip_is_private` | |
+| `port` / `portRange` | int[] / string[] | `port` / `port_range` | unchanged |
+| `sourcePort` / `sourcePortRange` | int[] / string[] | `source_port` / `source_port_range` | same syntax as port / portRange |
+| `network` | "" \| tcp \| udp \| icmp | `network` | `icmp` only matches 旁路由 (tun) traffic: refused in device rules of a device without gateway identifiers (「ICMP（ping）只在旁路由模式下能分流」), allowed in node / global rules |
+| `ipVersion` | 0 \| 4 \| 6 | `ip_version` | |
+| `protocol` | string[] | `protocol` (sniffed) | tls http quic dns stun bittorrent dtls ssh rdp ntp |
+| `client` | string[] | `client` (sniffed) | chromium safari firefox quic-go (QUIC only) |
+| `invert` | bool | `invert` | the rule matches when its conditions do NOT hold |
+| `logical` | `{mode:"and"\|"or", rules:[match…]}` | `{"type":"logical","mode","rules":[…]}` | see below |
+
+Matching inside one (non-logical) match is sing-box's: (domain* ‖ ipCidr ‖
+ipIsPrivate ‖ geosite/geoip) && (port ‖ portRange) && (sourceIpCidr ‖
+sourceIpIsPrivate) && (sourcePort ‖ sourcePortRange) && every other field.
+A `ruleSet` cannot share a match with destination fields (domain*, ipCidr,
+ipIsPrivate, geosite, geoip): 「规则集请单独写一条规则，或放进「组合条件」里」.
+
+**Logical.** When `logical` is set only `invert` may be set next to it
+(「使用了组合条件时，其他条件要放进组合里」); `mode` is `and`/`or`; 1–16 non-empty
+children; nesting depth ≤ 3 (the root logical counts as 1); ≤ 64 leaf
+conditions per rule in total.
+
+**Strict decoding.** `match` objects (at any depth, and the inline rules of
+`settings.ruleSets`) are decoded strictly: an unknown key is a 400
+`不认识的匹配条件 "x"`. Client-only sing-box conditions (`process*`,
+`package*`, `user`, `userId`/`user_id`, `wifi*`, `networkType`,
+`networkIsExpensive`, `networkIsConstrained`, `clashMode`, `preferredBy`,
+`sourceMac*`, `sourceHostname`, any spelling) get the 400 message
+「进程名、应用包名、系统用户、WiFi、网络类型等条件只有在设备本机运行 sing-box 时才能判断，Switchyard 在路由器/服务器上统一分流，看不到这些信息，因此不支持」.
+The rest of the request bodies stay lenient.
+
+### Outbound `drop`
+
+`"drop"` is a new outbound ref, valid wherever `block` is (rule outbound,
+`defaultOutbound`, `gateway.unknownOutbound`): compiled as
+`{"action":"reject","method":"drop"}` — packets are silently dropped and the
+client waits for its own timeout. Invalid as `ruleSetDetour` or a rule set
+`detour`. Activity / topology / check treat it like `block` (sing-box logs
+`=> reject(drop)`).
+
+### Compiled config
+
+- **Scoping.** A plain match gets the device scope merged in (`auth_user`,
+  or `inbound` + `source_ip_cidr`/`source_mac_address` on the tun, or the
+  LAN CIDRs for the unknown-client layer) exactly as before. A match with
+  `invert`, `logical` or any `source*` condition is emitted as
+  `{"type":"logical","mode":"and","rules":[<scope>, <match>],…action}` so
+  the scope is never inverted or OR-ed. Sing-box prints it as
+  `auth_user=u && …`, so per-device attribution is unchanged.
+- **Sniff.** The proxy inbound still sniffs only IP destinations up front. A
+  device whose effective rules use `protocol` / `client` gets one
+  `{"inbound":["in-proxy"],"auth_user":[u],"action":"sniff"}` right before
+  its first such rule. Note: sniffing replaces the matched domain by the
+  sniffed TLS SNI / HTTP Host for the rest of that connection, so it is
+  never added for devices that do not use these conditions, and rules
+  before that point always match the requested name. Sniffing can add up
+  to 300 ms to new connections of server-speaks-first protocols. The tun
+  (旁路由) inbound already sniffs everything.
+- **Rule-set downloads (http_clients).** The deprecated
+  `download_detour` is gone. When at least one remote rule set (geo or
+  user) is emitted, the config gets top-level
+  `"http_clients":[{"tag":"dl-direct"},{"tag":"dl-node-3","detour":"node-3"},…]`
+  (sorted; the direct client never has a detour — a detour to a plain direct
+  outbound is fatal), each remote set gets `"http_client":"dl-<outbound tag>"`
+  and `route.default_http_client` is the `ruleSetDetour` client.
+- **Gateway DNS mirroring** (resolve a rule's domains through its node).
+  Plain rules keep the v0.8 shape (scope merged in; port / network
+  dropped). Inverted, logical, `source*` and `ruleSet` rules are mirrored as
+  `{"type":"logical","mode":"and","rules":[{device scope},{match}]}`.
+  Conditions unknown at query time (destination IP, ports, network,
+  `protocol`/`client`, `ipVersion`) are approximated: over-approximated for
+  node / relay outbounds (every domain the rule may send there resolves
+  through it), under-approximated for direct / block rules that use a v0.9
+  condition (so e.g. "google.com + QUIC → block" cannot shadow a later
+  "google.com → node" mirror). Rules with nothing domain-shaped left produce
+  no DNS rule.
+
+### User rule sets: `settings.ruleSets`
+
+```json
+"ruleSets": [
+  {"name":"ads","label":"我的广告","kind":"remote","url":"https://…/ads.srs",
+   "format":"","detour":"","updateInterval":"1d","note":""},
+  {"name":"work","kind":"inline","rules":[{"domainSuffix":["corp.example"]},{"ipCidr":["10.8.0.0/16"]}]}
+]
+```
+
+- `name` `^[a-z0-9][a-z0-9_-]{0,31}$`, unique; compiled tag `user-<name>`.
+  `label` ≤ 64 runes. At most 64 sets.
+- `kind:"remote"`: `url` http(s) ≤ 2048 chars, no `rules`; `format`
+  `binary`|`source`|"" (by extension: `.json` = source, else binary);
+  `detour` "" = `ruleSetDetour`, otherwise any ref except block/drop (counts as
+  a reference for node / relay delete); `updateInterval` "" = `1d`, else
+  `^[1-9][0-9]{0,3}[mhd]$`.
+- `kind:"inline"`: 1–256 `rules` in the headless subset — `domain*`,
+  `ipCidr`, `sourceIpCidr`, `port`, `portRange`, `sourcePort`,
+  `sourcePortRange`, `network` (tcp|udp), `invert`, `logical`. Not allowed:
+  `ipIsPrivate`, `ruleSet`, `geosite`, `geoip`, `protocol`, `client`,
+  `sourceIpIsPrivate`, `ipVersion`.
+- Only sets referenced by an emitted rule are compiled (sorted by tag, after
+  the geo sets).
+- `GET /api/settings` returns `ruleSets` (absent when empty).
+  `PUT /api/settings`: absent / `null` `ruleSets` keeps the stored list (old
+  clients never wipe it); a present list replaces it. Removing a set that
+  any rule (any layer, any depth, enabled or not) still references is a
+  **409** `{"code":"rule_set_in_use","error":"规则集 我的 正在被 设备 pc 的规则 #2、全局规则 #1 使用","ruleSet":"x","refs":[…]}`.
+
+### Explain (rule tester)
+
+Evaluation is three-valued (Kleene): `not unknown = unknown`, `and = min`,
+`or = max`. Decidable offline: `ipIsPrivate` / `ipVersion` on an IP
+target, `network` (tcp assumed), inline rule sets (expanded), and source IP
+conditions of a gateway-only device identified by exactly one address.
+`ipIsPrivate` on a domain target never matches (no DNS on the server; same
+note as ipCidr). Undecidable rules are listed in `uncertain` /
+`uncertainEffective` and the reason gets one note per category: geosite/geoip,
+domain condition on an IP target (sniff), 「取决于是哪台设备/哪个端口发起的连接」
+(source), 「需要看到实际流量才能判断」 (protocol / client),
+「规则集内容在线下载，测试器无法展开」 (remote set), IP version of a domain
+target. Server: `POST /api/devices/{id}/explain` and the device checks pass
+`settings.ruleSets` (`compiler.ExplainWithRuleSets`).
+
+## 我的服务器 / servers (v0.9)
+
+A VPS the user bought becomes an exit (and optionally a relay) in one
+wizard: the panel logs in over SSH (same TOFU host key, sealed credentials
+and job machinery as 中转机), deploys ONE sing-box under the existing
+`switchyard-relay` unit, and turns every exit inbound into a generated node.
+Modes: **直接当出口** (`roleRelay:false`, inbounds), **中转 + 出口**
+(exit record with `viaRelayId` = a relay record; its generated nodes are
+compiled with `"detour":"relay-<via>"`), **只当中转机** (the v0.7 relay:
+`roleRelay:true`, no inbounds). One host = one record = one sing-box; a
+record may have both roles (`ss-in` stays the first inbound, byte-identical).
+
+### Model (additive fields of the relay JSON)
+
+| field | type | meaning |
+|---|---|---|
+| `roleRelay` | bool | the ss2022 relay inbound `ss-in` is deployed (all pre-v0.9 rows: true) |
+| `inbounds` | InboundView[] | exit protocols (below) |
+| `viaRelayId` | int\|null | generated nodes dial through this relay record |
+| `viaRelayName` | string | its name |
+| `firewallAuto` | bool | open the ports in ufw/firewalld on deploy (default true) |
+| `exitAllowPrivate` | bool | default false: exit inbounds may not reach private/LAN IPs (server rule `{"inbound":["sy-*"],"ip_is_private":true,"action":"reject"}`) |
+| `pendingDeploy` | bool | the desired spec differs from what was last deployed (also true before the first deploy and after an uninstall) |
+| `securityGroupPorts` | string | e.g. `TCP/UDP 443、TCP/UDP 31234` — what to open in the cloud security group |
+| `generatedNodeCount` | int | nodes generated by this record |
+
+`InboundSpec` (stored as JSON in `relays.inbounds`):
+
+| field | protocols | notes |
+|---|---|---|
+| `key` | all | `^[a-z0-9][a-z0-9-]{0,31}$`, unique per server; assigned by the server on create (catalog id, then `-2`, `-3`…) and stable afterwards; server inbound tag `sy-<key>` |
+| `protocol` | | `vless vmess trojan shadowsocks hysteria2 hysteria tuic anytls shadowtls naive snell socks http mixed` |
+| `port` / `portAuto` | all | `0` on input = random free port 20000-60000 (`portAuto:true`, may be re-picked on deploy when busy); not the SSH port; conflicts are checked per (port, TCP/UDP) including the relay port |
+| `security` | vless vmess anytls http | `none`/`tls`/`reality` (trojan hysteria* tuic naive: always tls; reality: vless and anytls only) |
+| `tlsMode`, `domain`, `acmeEmail` | TLS | `self` (default: a self-signed ECDSA P-256 cert, 10 years, pinned in the client by SPKI `certificate_public_key_sha256`) or `acme` (top-level `certificate_providers`, never inline `tls.acme`; the domain must resolve to the server and 80/443 be reachable) |
+| `transport`, `path`, `serviceName` | vless vmess trojan | `tcp ws grpc httpupgrade http` (vmess/trojan: tcp ws grpc); default path `/` + 8 random chars, service name 8 random chars; vmess+grpc requires TLS |
+| `flow` | vless | `xtls-rprx-vision` only with transport tcp and TLS/Reality |
+| `method` | shadowsocks | `2022-blake3-aes-128-gcm` (default), `2022-blake3-aes-256-gcm`, `2022-blake3-chacha20-poly1305`, `aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`, `xchacha20-ietf-poly1305` |
+| `obfs`, `masquerade` | hysteria2 / hysteria | hysteria2 `""`/`salamander`/`gecko` + optional https masquerade URL; hysteria `on`/`""` |
+| `congestion` | tuic | `bbr` (default) `cubic` `new_reno` |
+| `upMbps`, `downMbps` | hysteria | default 100/100 (client 50 up / 100 down) |
+| `version` | snell | 5 (default, client speaks v4) or 6 |
+| `realityTarget` | reality | hostname (not an IP) the server can reach over TLS 1.3 on 443; default `www.microsoft.com` |
+| `handshakeSite`, `innerPort` | shadowtls | public site with a valid certificate (the client verifies it); `innerPort` = loopback ss2022 port, server-assigned |
+| `name` | | initial name of the generated node (default `<server> · <label>`) |
+
+The view adds `label`, `nodeId`, `nodeName`, `lastDelayMs`, `l4`
+(`["tcp"]`, `["udp"]`, `["tcp","udp"]`), `realityPublicKey` and
+`certNotAfter`. Keys, passwords, the Reality private key and certificate
+keys live in `relays.inbound_secrets` (AES-GCM sealed `ServerSecrets`, AAD
+`switchyard-server-inbounds:<id>`, same key file as SSH credentials) and are
+never returned or logged (job output is redacted). Material is generated
+when an inbound is added, kept for existing keys, never regenerated on
+redeploy (configs are deterministic), and dropped for removed keys at the
+next successful deploy. Naive uses its own self-signed cert valid 180 days
+(Cronet rejects longer ones); deploy re-issues it (same key) below 30 days,
+the health check warns below 14 days.
+
+L4 per protocol (firewall / security group; the service step waits for the
+listen-wait set): vless vmess trojan anytls shadowtls http snell → TCP;
+socks mixed → TCP+UDP (listen TCP); hysteria2 hysteria tuic → UDP;
+shadowsocks naive → TCP+UDP.
+
+Nodes gain `serverId`, `serverInbound`, `serverName` (generated nodes).
+Generated nodes are upserted in place on every deploy (id, name, enabled and
+rules are kept; outbound, summary, source and `relayId = viaRelayId` are
+overwritten). PUT `/api/nodes/{id}` on one may change only `name`/`enabled`
+(another outbound or relayId → 409 `server_managed`); DELETE and batch
+delete / setRelay are refused the same way. The ShadowTLS node is an ss2022
+outbound (`udp_over_tcp`) plus a wrapper compiled as `node-<id>-stls`
+(`detour` chain node → wrapper → relay); activity attributes `-stls` to the
+node.
+
+Naive nodes (imported or generated) need a sing-box that can run Cronet:
+CGO builds (Docker image, Homebrew) or `libcronet.so` next to the binary
+(the release tarball / install.sh now install it). Otherwise imports skip
+naive lines and the compiler rejects them with
+「本机的 sing-box 缺少 libcronet，无法使用 Naive 节点」 (`SWITCHYARD_NAIVE=1|0`
+forces the answer).
+
+### Catalog: `GET /api/servers/catalog`
+
+`{entries: CatalogEntry[], unsupported: string[], realityTargets: string[], naiveAvailable}`.
+An entry is `{id, protocol, label, short, tags, reason, recommended,
+preselected, l4, listenUDP, defaultPort, preset: InboundSpec, params,
+danger, available, unavailableReason, shareable}`. Order: `vless-reality`
+(推荐, preselected, 443), `hysteria2` (推荐, preselected, 443/udp,
+salamander), `ss2022` (推荐·备用), `tuic`, `anytls`, `vless` (custom), `vmess`,
+`trojan`, `shadowsocks`, `hysteria`, `shadowtls`, `naive` (`available` only
+with Cronet), `snell`, `socks`, `http`, `https`, `mixed` (danger,
+「不加密·不适合翻墙」). `unsupported`: Hysteria2 端口跳跃, WireGuard/Tailscale,
+SSH 免安装出口.
+
+### Endpoints (canonical prefix; `/api/relays/*` are aliases)
+
+| method | path | |
+|---|---|---|
+| GET | `/api/servers` | `{servers: View[], relays: View[]}` |
+| GET | `/api/servers/catalog` | above |
+| POST | `/api/servers/probe` | relay probe body + `roleRelay` (false = no relay port), `ports:[{port,tcp,udp}]` (≤64), `realityTargets:[host]` (≤8); response adds `ports:[{port,tcp,udp,busyTcp,busyUdp,ours}]` and `reality:[{host,ok,ms,detail}]` |
+| POST | `/api/servers` | 201 `{server, relay, apply}` (`/api/relays` keeps 200) |
+| GET | `/api/servers/binaries` | as relays |
+| GET | `/api/servers/jobs/{jobId}` · POST `…/cancel` | as relays |
+| GET / PUT / DELETE | `/api/servers/{id}` | |
+| POST | `/api/servers/{id}/deploy\|uninstall\|test\|suggest\|reality-check` | |
+| GET | `/api/nodes/{id}/share` | share links |
+
+**Create** body = the relay body plus
+`{"roleRelay":false,"inbounds":[{"catalogId":"vless-reality","port":443},{"protocol":"hysteria2","port":443,"obfs":"salamander"}],"viaRelayId":3,"firewallAuto":true,"exitAllowPrivate":false}`.
+Omitted `roleRelay` = true (old clients); valid only with `roleRelay` or at
+least one inbound; `listenPort` is refused without the relay role. An
+inbound may carry `catalogId` (the preset is applied, the given fields win).
+The server fills keys, auto ports and secrets.
+
+**PUT** = relay fields plus optional `roleRelay`, `viaRelayId` (presence
+aware: `null` clears), `firewallAuto`, `exitAllowPrivate` and `inbounds`
+(the FULL desired list matched by `key`; new entries have no key; `port`
+0/absent keeps the stored port). Removing an inbound whose node is used →
+409 `inbound_in_use` `{refs}`; switching the relay role off while used →
+409 `relay_in_use`. Changing `viaRelayId` re-points the generated nodes and
+applies immediately (no redeploy); protocol changes set `pendingDeploy`.
+
+**Deploy** body = relay deploy body + `regenerate` (new keys for every
+inbound after `secrets_lost`). Steps: `connect, system, binary, upload,
+material（准备密钥和证书）, config, service, firewall, nodes（生成节点）, verify`.
+`system` re-picks busy auto ports (explicit busy port → `port_busy`) and
+checks Reality/ShadowTLS targets (warn `reality_target_unreachable`).
+`service` installs the unit with `AmbientCapabilities=CAP_NET_BIND_SERVICE`
+only when a port is < 1024 and waits ≤15 s for every port. `firewall`
+opens the full set and removes recorded rules no longer in it
+(`firewallAuto:false` → skipped with the list to open). `nodes` upserts the
+generated nodes and applies. `verify` dials every TCP port and runs a Clash
+delay test on each generated node (and `relay-N`). Result
+`DeployResult.inbounds:[{key,label,port,nodeId,tcpOk,delayMs,error}]`.
+Partial success = done/warn 「2/3 个协议可用」.
+
+**Test** returns `{server, relay, tcp, delay, inbounds:[{key,nodeId,delayMs,error}]}`;
+the health loop checks the relay port (if any) plus ≤8 generated nodes:
+all fine → ready, none → unreachable, partial → ready with
+「N/M 个协议可用」.
+
+**reality-check** `{credentials?, targets[]}` → `{ok, results:[{host,ok,ms,error}]}`.
+
+**Uninstall** is unchanged; a plain uninstall keeps the generated nodes
+(the server shows 未部署 / `pendingDeploy`), `removeRecord` also deletes
+them (refused with `inbound_in_use` while any is referenced).
+
+**Share** `GET /api/nodes/{id}/share` →
+`{links:[{kind:"uri",text,warning?}], singbox, qr, warning?}`. Generated
+nodes get vless (reality: `security=reality&pbk&sid&fp=chrome&flow&sni`),
+vmess (base64 JSON), trojan, ss (SIP002, base64url `method:password`),
+hysteria2 (`sni=switchyard.local&insecure=1&pinSHA256=<hex sha256 of the
+cert DER>` + obfs), tuic, anytls (TLS), socks5 / http(s) links; self-signed
+TLS links carry `insecure=1` and the warning 「分享链接装不下证书指纹…」.
+hysteria v1, naive, snell, shadowtls and anytls+reality return `links:[]`
+with 「此协议没有通用分享链接，可复制 sing-box 配置」. Imported nodes return
+their original link. Every URI parses back through the importer to an
+equivalent outbound (test).
+
+### Error codes
+
+| code | status | meaning |
+|---|---|---|
+| `server_exists` | 409 | another record has the same host + SSH port (`serverId`) |
+| `inbound_in_use` | 409 | a generated node to be removed is still referenced (`refs`) |
+| `relay_in_use` | 409 | relay role off / delete while nodes or servers go through it |
+| `server_managed` | 409 | edit / delete / setRelay of a generated node |
+| `not_relay` | 409 | batch setRelay to a record without the relay role |
+| `secrets_lost` | 409 (deploy) / job | stored keys cannot be opened; deploy with `regenerate:true` |
+| `unreachable_port` | job | service runs, nothing reachable; hint lists the security-group ports |
+| `chain_unreachable` | job | direct TCP works but every node fails through `viaRelayId` (relay cannot reach the exit) |
+| `reality_target_unreachable` | warn (system step) | the server cannot reach the camouflage site over TLS 1.3 |
+
+### Migration (user_version 6)
+
+```sql
+ALTER TABLE relays ADD COLUMN role_relay INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE relays ADD COLUMN inbounds TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE relays ADD COLUMN inbound_secrets BLOB;
+ALTER TABLE relays ADD COLUMN via_relay_id INTEGER REFERENCES relays(id);
+ALTER TABLE relays ADD COLUMN firewall_auto INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE relays ADD COLUMN exit_allow_private INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE relays ADD COLUMN deployed_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN server_id INTEGER REFERENCES relays(id);
+ALTER TABLE nodes ADD COLUMN server_inbound TEXT NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN wrapper TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL;
+```
+Exit-only records keep a generated ss2022 PSK (NOT NULL `psk`) and
+`listen_port = 0`. `scripts/e2e-server.sh` exercises every protocol, the
+two modes, coexistence, redeploy, protocol changes, secrets and uninstall
+in Docker.
+
+## v0.10 订阅、用量工作台、外部订阅
+
+Design: `docs/plan-servers-subscriptions.md`. All routes below need the
+session cookie (and the CSRF header) like the rest of `/api/`, except the
+subscription port.
+
+### Servers: subscribers, camouflage, statistics, adoption
+
+- `InboundSpec.fallback`: `""` or `"nginx"` (trojan + tcp only). The deploy
+  installs nginx and serves a camouflage page on `127.0.0.1:18080`; non-trojan
+  TLS visitors are answered by it. Catalog entry `trojan-domain`
+  (「Trojan · 自己的域名」): trojan + acme + fallback nginx on 443.
+- Every exit inbound carries the owner user `u` plus one user `s<id>` per
+  active subscriber that may use the server (shadowsocks and snell inbounds
+  cannot carry subscribers and are left out of subscriptions).
+- `pendingDeploy` also becomes true when the subscriber set or the statistics
+  switch changed. After subscriber changes Switchyard redeploys by itself every
+  server that has saved SSH credentials, a trusted host key and a previous
+  deploy; others stay pending.
+- New deploy steps (present only when they apply): `legacy` 接管旧安装 (after
+  connect), `camouflage` 伪装站 (before config), `agent` 用量采集 (after
+  firewall; never fatal). Use the job's `steps` list as before.
+- `POST /api/servers/{id}/deploy` body adds `adoptLegacy: bool`.
+- `GET /api/server-extras` → `{"<serverId>": {trafficQuotaGb, trafficResetDay, statsEnabled}}`
+  (defaults when absent: 0, 1, true).
+- `PUT /api/server-extras/{id}` body `{trafficQuotaGb?, trafficResetDay? (1-28), statsEnabled?}` → the extras.
+  Turning statistics on/off makes the server pending (agent installed /
+  removed on the next deploy).
+- `POST /api/servers/{id}/adopt` body `{credentials?, apply: bool, acmeEmail?}`:
+  runs `detect_legacy.sh` over SSH. Response
+  `{legacy: {kind, domain, port, passwordCount, certNotAfter, service, owner, details}, adoptable: bool}`.
+  `kind`: A1 A2 (trojan-gfw), A3 (trojan-quickstart), A4 (Xray script), S
+  (standalone new layout), M (managed), none, unknown. With `apply:true` (and
+  `acmeEmail`, required for ACME) it also adds/updates a `trojan-domain`
+  inbound on 443 with the detected domain and creates one subscriber
+  「旧客户端（<server>）」 (or 「旧客户端 N（…）」) per old password, limited to this
+  server, keeping the old password: response adds `created: [names]`,
+  `inboundKey`. Then call deploy with `adoptLegacy: true`: the old service is
+  backed up (`/var/backups/trojan-adopt-<ts>.tgz`) and stopped first,
+  restarted if the deploy fails, disabled (plus its acme.sh / cert-renew jobs)
+  when it succeeds.
+
+### Subscribers
+
+`Subscriber` (view):
+
+| field | type | notes |
+|---|---|---|
+| `id`, `name`, `note` | | name 1-64 runes, unique |
+| `ruleProfileId` | int\|null | |
+| `ruleProfileName` | string | |
+| `enabled` | bool | |
+| `expiresAt` | RFC3339\|null | |
+| `quotaBytes` | int | 0 = unlimited |
+| `quotaResetDay` | int | 0 = never, 1-28 |
+| `periodStart` | RFC3339 | start of the current quota period |
+| `pausedReason` | `""`\|`quota`\|`expired` | set automatically; servers drop the user |
+| `active` | bool | enabled, not paused, not expired |
+| `includeExternal` | bool | default false: external nodes/rules are added to this user's subscription |
+| `allServers`, `serverIds` | | which servers the user may use |
+| `periodUp`, `periodDown` | int | bytes in the current period |
+| `serverCount` | int | |
+| `token` | string | |
+| `urls` | object | `auto` (by User-Agent), `clash`, `shadowrocket`, `quanx`, `singbox`, `links` |
+| `lastFetchAt`, `lastFetchUa`, `lastFetchIp` | | |
+
+- `GET /api/subscribers` → `Subscriber[]`; `GET /api/subscribers/{id}` → `Subscriber`.
+- `POST /api/subscribers` body: any of `{name, note, ruleProfileId (0 = none), enabled, expiresAt ("" = never), quotaBytes, quotaResetDay, includeExternal, allServers, serverIds}` → 201 `Subscriber`. Without `ruleProfileId` the first profile is used (「默认（国内直连）」 is created when there is none).
+- `PUT /api/subscribers/{id}` same body (partial) → `Subscriber`. Raising the
+  quota / moving the expiry resumes a paused user.
+- `DELETE /api/subscribers/{id}` → 204.
+- `POST /api/subscribers/{id}/token` → new token (old URLs stop working) → `Subscriber`.
+- `POST /api/subscribers/{id}/password` → new credentials on every server (redeploy) → `Subscriber`.
+- `POST /api/subscribers/{id}/renew` body `{days?, addBytes?, resetUsage?}` → resumes → `Subscriber`.
+- `GET /api/subscribers/{id}/preview?target=clash|shadowrocket|quanx|singbox|links` →
+  `{target, contentType, body, warnings: [{target, layer, index, proxy, message}], proxies, rules}`.
+  `layer`: `profile`, `global`, `external:<id>` (`index` 0-based) or `""`.
+
+### Rule profiles
+
+`RuleProfile`: `{id, name, inheritGlobal, finalTarget, rules: [{id, enabled, match: RuleMatch, target, note}], createdAt, updatedAt}`.
+Targets: `proxy` (节点选择), `auto` (自动选择), `direct`, `block`, `drop`,
+`server:<id>`, `ext:<id>`. `finalTarget` `""` = the first external
+subscription's MATCH, else `proxy`. Order in every subscription: profile
+rules → global rules (when `inheritGlobal`; their outbounds are mapped:
+nodes of a server → `server:<id>`, external nodes → `ext:<id>`, other nodes →
+`proxy`) → each external subscription's rules (list order) → final.
+
+- `GET /api/rule-profiles` → `RuleProfile[]`
+- `POST /api/rule-profiles` / `PUT /api/rule-profiles/{id}` body `RuleProfile` (without ids) → the profile (201 / 200); `problems` on 400.
+- `DELETE /api/rule-profiles/{id}` → 204 (subscribers fall back to none).
+
+### Subscription port (`-sub-listen`, default `0.0.0.0:8881`)
+
+Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
+404; per-IP rate limit → 429.
+
+- `GET /sub/{token}`: format by User-Agent (clash/mihomo/stash → clash,
+  Quantumult → quanx, sing-box/SFI/SFA → singbox, Shadowrocket / v2rayN /
+  unknown → links).
+- `GET /sub/{token}/{target}`: explicit format. Shadowrocket: add
+  `/sub/{token}` as the node subscription and `/sub/{token}/shadowrocket` as
+  the config (rules + groups).
+- `GET /sub/{token}/rules/{geosite-<n>|user-<n>}.{clash|shadowrocket|quanx}`:
+  converted rule sets (cached 24 h under `<data>/subscribe/rulesets`).
+- Headers: `subscription-userinfo` (period usage, quota, expiry),
+  `profile-update-interval: 12`, `content-disposition`.
+- `Settings.subscriptionBaseUrl` (new, optional): the address put into the UI
+  and into rule-set URLs, e.g. `https://sub.example.com`. Empty = the address
+  the client used.
+
+### External subscriptions
+
+`ExternalSub`: `{id, name, urlHint (masked; the URL itself is never returned), ua, intervalMin, enabled, position, importRules, applyLocal, finalGroup, lastFetchAt, lastOkAt, lastError, lastResult: {added, updated, removed, disabled, rules, warnings}, userinfo: {upload, download, total, expire}|null, nodeCount, ruleCount, warnCount}`.
+
+- `GET /api/external-subs` → `ExternalSub[]` (priority order).
+- `POST /api/external-subs` body `{name, url, ua?, intervalMin? (60-10080, default 720), enabled?, importRules? (default true), applyLocal? (default true)}` → 201 `{subscription, result, error?}` (first refresh included).
+- `GET /api/external-subs/{id}` → `{subscription, groups: ExtGroup[], providers: [{name, url, behavior, format}]}`.
+- `PUT /api/external-subs/{id}` same body (partial; a new `url` refreshes) → `{subscription, apply}`.
+- `DELETE /api/external-subs/{id}` → `{keptNodes: [names], apply}`: nodes still referenced become ordinary nodes.
+- `PUT /api/external-subs/order` body `{ids: [..]}` → `ExternalSub[]`.
+- `POST /api/external-subs/{id}/refresh` → `{subscription, result, error?}`.
+- `GET /api/external-subs/{id}/rules` → `{rules: [{id, position, raw, match|null, group, warning, target}], groups}`.
+- `PUT /api/external-subs/{id}/groups` body `{targets: {"<their group>": "<target>" | ""}}` (`""` = automatic) → `{groups, apply}`.
+  `ExtGroup`: `{name, target, auto, hint}`.
+
+Nodes: `extSubId`, `extSubName`, `extRemoved` (vanished from the subscription
+but still referenced: disabled instead of deleted). External nodes are
+refreshed by their subscription: PUT only changes name / enabled (409
+`ext_managed` otherwise), DELETE → 409 `ext_managed`.
+
+Local devices: new effective-rule layer `external` (after `global`): the
+rules of the external subscription the device's default node belongs to,
+when that subscription has `importRules` and `applyLocal`. Targets: their
+DIRECT/REJECT groups → direct/block, everything else → the device's default
+node. `source` carries `extSubId`, `extSubName`. Explain reasons read
+「命中外部订阅「X」的规则 #n」.
+
+### Usage workbench
+
+Statistics come from `sy-agent` on each server (pulled over SSH every 15 min;
+servers need saved SSH credentials). `range`: `24h` (hourly), `7d` (hourly),
+`30d` / `90d` (daily). Byte values are approximate (very short connections can
+be missed). Subscriber key `0` = 本机 (Switchyard's own nodes).
+
+- `GET /api/usage/summary?range=&by=subscriber|server` →
+  `{range, from, to, step, by, kpi: {today, month, rangeTotal, activeSubscribers, openAlerts}, series: [{key, name, total, points: [{at, key, up, down, conns, ips}]}]}` (series sorted by total desc).
+- `GET /api/usage/subscribers?range=` → `{rows: [{id, name, enabled, active, pausedReason, quotaBytes, periodStart, periodUsed, rangeUp, rangeDown, expiresAt, lastActive, peakIps24h, fetchIps24h, lastFetchAt, lastFetchUa}], owner: {up, down}}`.
+- `GET /api/usage/subscribers/{id}?range=` → `{subscriber, step, series (key = server id), fetchLog: FetchLog[]}`.
+- `GET /api/usage/servers?range=` → `{rows: [{id, name, statsEnabled, trafficQuotaGb, trafficResetDay, periodStart, periodTraffic, projected, rangeUsers, lastOkAt, lastError}], traffic: [{at, serverId, rx, tx}], step}`.
+- `GET /api/usage/fetch-log?subscriber=&limit=` → `[{id, subscriberId, at, ip, ua, target, status}]`.
+- `POST /api/usage/refresh` → `{results: [{serverId, name, ok, hours, error?}]}` (pulls now, then re-evaluates quotas / alerts).
+- `GET /api/usage/export.csv?range=&by=` → CSV (UTF-8 BOM).
+- `GET /api/alerts[?all=1]` → `[{id, kind, ref, level: info|warn|crit, message, createdAt, updatedAt, resolvedAt}]`.
+  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low`;
+  `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`.
+- `POST /api/alerts/{id}/resolve` → 204.

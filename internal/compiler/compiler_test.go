@@ -130,7 +130,7 @@ func TestCompileSnapshot(t *testing.T) {
 	for _, rs := range route["rule_set"].([]any) {
 		m := rs.(map[string]any)
 		rsTags = append(rsTags, m["tag"].(string))
-		if m["download_detour"] != "direct" || !strings.HasSuffix(m["url"].(string), m["tag"].(string)+".srs") {
+		if m["http_client"] != "dl-direct" || m["download_detour"] != nil || !strings.HasSuffix(m["url"].(string), m["tag"].(string)+".srs") {
 			t.Fatalf("bad rule_set %v", m)
 		}
 	}
@@ -256,7 +256,7 @@ func TestCompileNodeDetour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), `"download_detour": "node-5"`) || !strings.Contains(string(out), `"tag": "node-5"`) {
+	if !strings.Contains(string(out), `"http_client": "dl-node-5"`) || !strings.Contains(string(out), `"tag": "node-5"`) {
 		t.Fatalf("detour node missing:\n%s", out)
 	}
 	singboxCheck(t, out)
@@ -278,8 +278,11 @@ func TestValidation(t *testing.T) {
 			[]string{"规则 #1: 端口 0 无效", "规则 #1: 端口 70000 无效"}},
 		{"bad port ranges", dev(func(d *model.Device) { d.Rules[2].Match.PortRange = []string{"9:1", ":", "a:b", "80", "1:70000"} }),
 			[]string{`端口范围 "9:1"`, `端口范围 ":"`, `端口范围 "a:b"`, `端口范围 "80"`, `端口范围 "1:70000"`}},
-		{"bad network", dev(func(d *model.Device) { d.Rules[1].Match.Network = "icmp" }),
-			[]string{`网络类型 "icmp" 无效`}},
+		{"bad network", dev(func(d *model.Device) { d.Rules[1].Match.Network = "sctp" }),
+			[]string{`网络类型 "sctp" 无效`}},
+		{"icmp on proxy device", dev(func(d *model.Device) { d.Rules[1].Match.Network = "icmp" }),
+			[]string{"ICMP（ping）只在旁路由模式下能分流"}},
+		{"drop detour", func(in *Input) { in.Settings.RuleSetDetour = "drop" }, []string{"规则集下载出口不能为 drop"}},
 		{"empty rule", dev(func(d *model.Device) { d.Rules[0].Match = model.RuleMatch{} }),
 			[]string{"设备 vm-01 规则 #1: 没有任何匹配条件"}},
 		{"bad geosite", dev(func(d *model.Device) { d.Rules[0].Match.Geosite = []string{"Netflix"} }),

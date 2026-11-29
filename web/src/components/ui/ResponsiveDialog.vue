@@ -11,7 +11,10 @@ const props = withDefaults(defineProps<{
   width?: number
   maskClosable?: boolean
   beforeClose?: () => boolean | Promise<boolean>
-}>(), { width: 720, maskClosable: false })
+  /** desktop: pin the modal near the top so it grows downward (content that changes height
+   *  — wizards, builders — would otherwise make a centered modal jump under the pointer) */
+  top?: boolean
+}>(), { width: 720, maskClosable: false, top: false })
 const open = defineModel<boolean>('open', { required: true })
 const mobile = useMediaQuery('(max-width: 767px)')
 
@@ -48,7 +51,8 @@ async function onUpdate(v: boolean) {
     :width="width"
     :mask-closable="maskClosable"
     destroy-on-hidden
-    centered
+    :centered="!top"
+    :style="top ? { top: '48px', paddingBottom: '48px' } : undefined"
     @update:open="onUpdate"
   >
     <slot />

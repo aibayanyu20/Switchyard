@@ -25,6 +25,9 @@ var validLogLevels = map[string]bool{
 type validator struct {
 	problems []string
 	relays   map[int64]model.Relay // v0.7: relay:N existence
+	// ruleSets (v0.9): Settings.RuleSets by name, set by validateSettings
+	// (which runs before any rule is validated).
+	ruleSets map[string]model.UserRuleSet
 }
 
 func (v *validator) add(format string, args ...any) {
@@ -70,8 +73,8 @@ func (v *validator) validateSettings(s model.Settings, nodes map[int64]model.Nod
 	if s.LogLevel != "" && !validLogLevels[s.LogLevel] {
 		v.add("设置: 日志级别 %q 无效", s.LogLevel)
 	}
-	if s.RuleSetDetour == model.OutboundBlock {
-		v.add("设置: 规则集下载出口不能为 block")
+	if s.RuleSetDetour.IsReject() {
+		v.add("设置: 规则集下载出口不能为 %s", string(s.RuleSetDetour))
 	} else if s.RuleSetDetour != "" {
 		v.checkRef("设置: 规则集下载出口", s.RuleSetDetour, nodes)
 	}
@@ -84,6 +87,7 @@ func (v *validator) validateSettings(s model.Settings, nodes map[int64]model.Nod
 			v.add("设置: %s %q 不是合法的 http(s) URL", u.label, u.val)
 		}
 	}
+	v.validateRuleSets(s.RuleSets, nodes)
 }
 
 func (v *validator) validateDevices(all, enabled []model.Device, nodes map[int64]model.Node) {
@@ -111,7 +115,7 @@ func (v *validator) validateDevices(all, enabled []model.Device, nodes map[int64
 			if !r.Enabled {
 				continue
 			}
-			v.validateRule(fmt.Sprintf("%s 规则 #%d", dl, i+1), r, nodes)
+			v.validateRuleFor(fmt.Sprintf("%s 规则 #%d", dl, i+1), r, nodes, gatewayCapable(d))
 		}
 	}
 }
@@ -156,60 +160,6 @@ func passwordProblem(p string) string {
 		}
 	}
 	return ""
-}
-
-func (v *validator) validateRule(where string, r model.Rule, nodes map[int64]model.Node) {
-	m := r.Match
-	v.checkRef(where, r.Outbound, nodes)
-	if m.IsEmpty() {
-		v.add("%s: 没有任何匹配条件", where)
-		return
-	}
-	checkStrs := func(label string, list []string) {
-		for _, s := range list {
-			if strings.TrimSpace(s) == "" {
-				v.add("%s: %s 不能为空", where, label)
-			}
-		}
-	}
-	checkStrs("域名", m.Domain)
-	checkStrs("域名后缀", m.DomainSuffix)
-	checkStrs("域名关键字", m.DomainKeyword)
-	for _, re := range m.DomainRegex {
-		if _, err := regexp.Compile(re); err != nil || re == "" {
-			v.add("%s: 正则 %q 无效", where, re)
-		}
-	}
-	for _, c := range m.IPCIDR {
-		if !validCIDR(c) {
-			v.add("%s: IP 段 %q 无效", where, c)
-		}
-	}
-	for _, p := range m.Port {
-		if p < 1 || p > 65535 {
-			v.add("%s: 端口 %d 无效（1-65535）", where, p)
-		}
-	}
-	for _, pr := range m.PortRange {
-		if _, _, ok := parsePortRange(pr); !ok {
-			v.add("%s: 端口范围 %q 无效（格式 a:b、:b 或 a:）", where, pr)
-		}
-	}
-	switch m.Network {
-	case "", "tcp", "udp":
-	default:
-		v.add("%s: 网络类型 %q 无效（tcp 或 udp）", where, m.Network)
-	}
-	for _, g := range m.Geosite {
-		if !geoNameRe.MatchString(g) {
-			v.add("%s: geosite 名称 %q 无效", where, g)
-		}
-	}
-	for _, g := range m.GeoIP {
-		if !geoNameRe.MatchString(g) {
-			v.add("%s: geoip 名称 %q 无效", where, g)
-		}
-	}
 }
 
 // validCIDR accepts a prefix ("10.0.0.0/8") or a bare IP, as sing-box does.

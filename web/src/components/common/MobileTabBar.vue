@@ -5,9 +5,9 @@ import { RouterLink } from 'vue-router'
 import MoreSheet from './MoreSheet.vue'
 import { useNav } from './nav'
 
-/** Phone bottom tabs: 首页 / 设备 / 节点 / 旁路由 / 更多 (sheet with everything else). */
+/** Phone bottom tabs: 首页 / 设备 / 节点 / 服务器 / 旁路由 / 更多 (sheet with everything else). */
 const { items, active } = useNav()
-const tabs = computed(() => items.value.filter(i => i.group === 'main'))
+const tabs = computed(() => items.value.filter(i => i.group === 'main' && i.tab !== false))
 const moreActive = computed(() => !tabs.value.some(t => t.name === active.value))
 const moreOpen = ref(false)
 </script>
@@ -26,7 +26,7 @@ const moreOpen = ref(false)
         <component :is="t.icon" />
         <span v-if="t.alert || t.dot" class="sy-tb-dot" :class="t.alert ? 'sy-tone-bad' : `sy-tone-${t.dot}`" aria-hidden="true" />
       </span>
-      <span class="sy-tb-label">{{ t.label }}</span>
+      <span class="sy-tb-label">{{ t.short ?? t.label }}</span>
     </RouterLink>
     <button type="button" class="sy-tb-item" :class="{ 'sy-tb-item--on': moreActive }" aria-haspopup="dialog" @click="moreOpen = true">
       <span class="sy-tb-icon"><EllipsisOutlined /></span>

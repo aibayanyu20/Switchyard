@@ -150,3 +150,35 @@ func routeRules(t *testing.T, cfg []byte) []map[string]any {
 	}
 	return rs
 }
+
+// v0.9 finding #10: after the device's first protocol / client rule the
+// compiled config sniffs every connection of the device, so later domain
+// conditions match the sniffed SNI / Host. The tester keeps its verdict but
+// says so; rules before the sniff point get no note.
+func TestExplainSniffedNameNote(t *testing.T) {
+	const note = "域名条件实际按 TLS SNI / HTTP Host 匹配"
+	dev := model.Device{Username: "dev-01", DefaultOutbound: model.NodeRef(3), Enabled: true,
+		Rules: []model.Rule{
+			rule("block", model.RuleMatch{Protocol: []string{"bittorrent"}}),
+			rule("block", model.RuleMatch{DomainSuffix: []string{"blocked.com"}}),
+		}}
+	r := Explain(dev, nil, nil, "blocked.com:443")
+	if r.RuleIndex != 1 || r.Outbound != "block" || !strings.Contains(r.Reason, "设备规则 #2 前面有流量类型") || !strings.Contains(r.Reason, note) {
+		t.Fatalf("after sniff point: %+v", r)
+	}
+	// Default result also carries the note for the skipped domain rule.
+	if r := Explain(dev, nil, nil, "other.com"); r.RuleIndex != -1 || !strings.Contains(r.Reason, note) {
+		t.Fatalf("default after sniff point: %+v", r)
+	}
+	// Same domain rule before the protocol rule: no note.
+	dev.Rules = []model.Rule{dev.Rules[1], dev.Rules[0]}
+	if r := Explain(dev, nil, nil, "blocked.com:443"); r.RuleIndex != 0 || strings.Contains(r.Reason, note) {
+		t.Fatalf("before sniff point: %+v", r)
+	}
+	// Gateway-only device (no mixed inbound, tun always sniffs): no note.
+	dev.Rules = []model.Rule{dev.Rules[1], dev.Rules[0]}
+	dev.Access = model.AccessGateway
+	if r := Explain(dev, nil, nil, "blocked.com:443"); strings.Contains(r.Reason, note) {
+		t.Fatalf("gateway-only device: %+v", r)
+	}
+}

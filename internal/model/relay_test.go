@@ -20,13 +20,13 @@ func TestRelayRef(t *testing.T) {
 			t.Fatalf("%s accepted", bad)
 		}
 	}
-	for _, ok := range []OutboundRef{"direct", "block", "node:1", "relay:1"} {
+	for _, ok := range []OutboundRef{"direct", "block", "drop", "node:1", "relay:1"} {
 		if err := ok.Validate(); err != nil {
 			t.Fatalf("%s: %v", ok, err)
 		}
 	}
 	err := OutboundRef("group:1").Validate()
-	if err == nil || !strings.Contains(err.Error(), "want direct, block, node:<id> or relay:<id>") {
+	if err == nil || !strings.Contains(err.Error(), "want direct, block, drop, node:<id> or relay:<id>") {
 		t.Fatalf("%v", err)
 	}
 }

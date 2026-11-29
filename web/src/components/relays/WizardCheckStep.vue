@@ -6,7 +6,13 @@ import { useClipboard } from '@/composables/useClipboard'
 import { clockSkewText, firewallLabel, formatFingerprint, privilegeLabel, RELAY_SINGBOX_VERSION } from '@/utils/relay'
 
 /** Step 2 of 添加中转机: fingerprint + system check result. */
-const props = defineProps<{ probe: RelayProbeOk }>()
+const props = withDefaults(defineProps<{
+  probe: RelayProbeOk
+  /** v0.9 exit-only server: no 中转端口 row */
+  hideRelayPort?: boolean
+  /** v0.9: another record of this panel already uses this host (its name) */
+  knownAs?: string
+}>(), { hideRelayPort: false, knownAs: '' })
 const { copy } = useClipboard()
 
 const sys = computed(() => props.probe.system)
@@ -26,7 +32,7 @@ const installed = computed(() => {
     <div class="sy-fp">
       <div class="sy-row font-600 text-body">
         <SafetyCertificateOutlined class="text-sy-accent" />
-        {{ probe.trusted ? '服务器指纹与之前一致' : '第一次连接这台服务器，请确认指纹：' }}
+        {{ probe.trusted ? '服务器指纹与之前一致' : knownAs ? `「${knownAs}」用的也是这台服务器，请确认指纹：` : '第一次连接这台服务器，请确认指纹：' }}
       </div>
       <div class="sy-row mt-2 min-w-0">
         <code class="mono sy-break flex-1">{{ formatFingerprint(probe.fingerprint) }}</code>
@@ -84,7 +90,7 @@ const installed = computed(() => {
       <a-descriptions-item label="已安装">
         {{ installed }}
       </a-descriptions-item>
-      <a-descriptions-item label="中转端口">
+      <a-descriptions-item v-if="!hideRelayPort" label="中转端口">
         <span class="mono">{{ sys.port || '随机' }}</span>
         <span v-if="sys.portBusy" class="color-ant-warning">（已被占用，部署时会换一个）</span>
       </a-descriptions-item>
@@ -92,6 +98,7 @@ const installed = computed(() => {
         {{ sys.ipv6 ? '有' : '没有' }}
       </a-descriptions-item>
     </a-descriptions>
+    <slot />
   </div>
 </template>
 

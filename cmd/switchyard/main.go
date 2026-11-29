@@ -10,10 +10,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -42,6 +44,7 @@ func main() {
 
 func run() error {
 	listen := flag.String("listen", "0.0.0.0:8880", "address for the web UI / API")
+	subListen := flag.String("sub-listen", "0.0.0.0:8881", "address of the subscription port (only /sub/; \"\" = off)")
 	dataDir := flag.String("data", "./data", "data directory (switchyard.db, sing-box/)")
 	singBox := flag.String("sing-box", "", "path to the sing-box binary (default: look up \"sing-box\" in PATH)")
 	clashAPI := flag.String("clash-api", "127.0.0.1:9090", "loopback address for the sing-box Clash API")
@@ -141,7 +144,7 @@ Flags:
 	}
 
 	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox, Version: version,
-		DataDir: *dataDir})
+		DataDir: *dataDir, SubPort: portOf(*subListen)})
 
 	// Apply the current DB state once so the running config carries this
 	// process's Clash secret.
@@ -168,6 +171,9 @@ Flags:
 	go srv.RunActivityPoller(ctx)
 	// Relay (中转机) health checks; also resets relays left "deploying".
 	go srv.RunRelayHealth(ctx)
+	// v0.10: usage pulls from servers, external subscription refreshes.
+	go srv.RunUsagePuller(ctx)
+	go srv.RunExternalRefresh(ctx)
 
 	hs := &http.Server{
 		Addr:              *listen,
@@ -180,6 +186,24 @@ Flags:
 		log.Info("listening", "addr", *listen, "version", version)
 		errc <- hs.ListenAndServe()
 	}()
+
+	var subSrv *http.Server
+	if *subListen != "" {
+		subSrv = &http.Server{
+			Addr:              *subListen,
+			Handler:           srv.SubHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      2 * time.Minute,
+			IdleTimeout:       60 * time.Second,
+		}
+		go func() {
+			log.Info("subscription port listening", "addr", *subListen)
+			if err := subSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("subscription port", "err", err)
+			}
+		}()
+	}
 
 	select {
 	case err := <-errc:
@@ -194,7 +218,20 @@ Flags:
 	if err := hs.Shutdown(sctx); err != nil {
 		log.Warn("http shutdown", "err", err)
 	}
+	if subSrv != nil {
+		_ = subSrv.Shutdown(sctx)
+	}
 	return nil
+}
+
+// portOf returns the port of host:port (0 when absent or invalid).
+func portOf(addr string) int {
+	_, p, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(p)
+	return n
 }
 
 func seedAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {

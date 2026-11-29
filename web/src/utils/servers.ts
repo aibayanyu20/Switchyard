@@ -1,0 +1,488 @@
+// Pure helpers for 我的服务器 (self-hosted exit servers, v0.9). No Vue, no API calls
+// (unit-tested in tests/servers.test.ts). Mirrors internal/relay/catalog.go where noted.
+
+import type {
+  CatalogEntry,
+  CatalogParam,
+  InboundInput,
+  InboundSpec,
+  Relay,
+  ServerInboundResult,
+  ServerPortL4,
+  ServerPortState,
+  ServerProtocol,
+  ShareLink,
+} from '../api/types.ts'
+
+/** What the wizard sets up: 直接当出口 / 中转 + 出口 / 只当中转机 */
+export type ServerMode = 'exit' | 'chain' | 'relay'
+
+export const DEFAULT_REALITY_TARGETS = ['www.microsoft.com', 'www.apple.com', 'gateway.icloud.com', 'www.amazon.com', 'addons.mozilla.org']
+
+// ---- roles ----
+
+/** The record carries the ss2022 relay inbound (mirrors model.Relay.HasRelayRole). */
+export function hasRelayRole(r: Pick<Relay, 'roleRelay' | 'inbounds'>): boolean {
+  return r.roleRelay !== false || !(r.inbounds?.length)
+}
+
+/** The record has exit protocols (generates nodes). */
+export function isExitServer(r: Pick<Relay, 'inbounds'>): boolean {
+  return (r.inbounds?.length ?? 0) > 0
+}
+
+/** Role chips of a server card: 「出口 · 2 个协议」, 「中转」 */
+export function serverRoleChips(r: Pick<Relay, 'roleRelay' | 'inbounds'>): string[] {
+  const out: string[] = []
+  const n = r.inbounds?.length ?? 0
+  if (n)
+    out.push(`出口 · ${n} 个协议`)
+  if (hasRelayRole(r))
+    out.push('中转')
+  return out
+}
+
+// ---- L4 / ports (mirrors relay.L4Of / ServerPorts / fmtPorts) ----
+
+export function l4Of(protocol: ServerProtocol | string): { tcp: boolean, udp: boolean } {
+  switch (protocol) {
+    case 'hysteria2':
+    case 'hysteria':
+    case 'tuic':
+      return { tcp: false, udp: true }
+    case 'shadowsocks':
+    case 'naive':
+    case 'socks':
+    case 'mixed':
+      return { tcp: true, udp: true }
+    default:
+      return { tcp: true, udp: false }
+  }
+}
+
+/** "TCP" / "UDP" / "TCP+UDP" */
+export function l4Text(protocol: ServerProtocol | string): string {
+  const l = l4Of(protocol)
+  return l.tcp && l.udp ? 'TCP+UDP' : l.udp ? 'UDP' : 'TCP'
+}
+
+/** Merged per-port firewall set: the relay port (tcp+udp) first, then each inbound (port 0 = not chosen yet, skipped). */
+export function serverPortSet(opts: { roleRelay?: boolean, listenPort?: number | null, inbounds: readonly { port: number, protocol: string }[] }): ServerPortL4[] {
+  const m = new Map<number, ServerPortL4>()
+  const add = (p: ServerPortL4) => {
+    if (!p.port || p.port <= 0)
+      return
+    const x = m.get(p.port)
+    if (x) {
+      x.tcp = x.tcp || p.tcp
+      x.udp = x.udp || p.udp
+      return
+    }
+    m.set(p.port, { ...p })
+  }
+  if (opts.roleRelay && opts.listenPort)
+    add({ port: opts.listenPort, tcp: true, udp: true })
+  for (const sp of opts.inbounds)
+    add({ port: sp.port, ...l4Of(sp.protocol) })
+  return [...m.values()]
+}
+
+/** "TCP 443、UDP 443、TCP/UDP 31234" (same text as the server's securityGroupPorts) */
+export function formatPorts(set: readonly ServerPortL4[]): string {
+  return set.map(p => (p.tcp && p.udp ? `TCP/UDP ${p.port}` : p.tcp ? `TCP ${p.port}` : `UDP ${p.port}`)).join('、')
+}
+
+/** The always-shown security-group reminder. */
+export function securityGroupAlert(ports: string): string {
+  const list = ports || '你选的协议端口'
+  return `云服务器通常还有一道「安全组」，Switchyard 改不了。请到云厂商控制台放行：${list}。阿里云/腾讯云叫「安全组」，AWS 叫 Security Group，Vultr/DigitalOcean 叫 Firewall。`
+}
+
+/**
+ * Port problems per inbound ('' = ok). port 0 = 自动 (never conflicts). Conflicts are per
+ * (port, L4): TCP 443 + UDP 443 is fine; the relay port counts as TCP+UDP; the SSH port is reserved.
+ */
+export function portProblems(
+  inbounds: readonly { port: number, protocol: string, name?: string }[],
+  opts: { sshPort?: number, relayPort?: number | null } = {},
+): string[] {
+  return inbounds.map((sp, i) => {
+    const p = sp.port
+    if (!p)
+      return ''
+    if (!Number.isInteger(p) || p < 1 || p > 65535)
+      return '端口必须在 1-65535 之间'
+    if (opts.sshPort && p === opts.sshPort)
+      return `${p} 是 SSH 端口，请换一个`
+    const mine = l4Of(sp.protocol)
+    if (opts.relayPort && p === opts.relayPort)
+      return `${p} 已被中转功能使用（TCP+UDP）`
+    for (let j = 0; j < inbounds.length; j++) {
+      if (j === i || inbounds[j]!.port !== p)
+        continue
+      const other = l4Of(inbounds[j]!.protocol)
+      if ((mine.tcp && other.tcp) || (mine.udp && other.udp)) {
+        const both = mine.tcp && other.tcp ? 'TCP' : 'UDP'
+        const name = inbounds[j]!.name?.trim()
+        return `${both} ${p} 和${name ? ` ${name} ` : `第 ${j + 1} 个协议`}冲突`
+      }
+    }
+    return ''
+  })
+}
+
+/** `oursFree`: a port held by Switchyard's own service counts as free (redeploying the same
+ *  server); false for a NEW server record, where it means another record's service is there. */
+export interface PortStateOpts { oursFree?: boolean }
+
+/**
+ * Port state lines of a probe, e.g. 「443/TCP 可用」, 「443/UDP 已被其他程序占用」, and
+ * 「443/TCP 已被 Switchyard 自己的服务使用」 for a new server (oursFree: false).
+ */
+export function portStateLines(states: readonly ServerPortState[] | undefined, opts: PortStateOpts = {}): { text: string, ok: boolean }[] {
+  const out: { text: string, ok: boolean }[] = []
+  const oursFree = opts.oursFree ?? true
+  const line = (port: number, l4: string, busy: boolean, ours: boolean) => !busy || (ours && oursFree)
+    ? { text: `${port}/${l4} 可用`, ok: true }
+    : ours
+      ? { text: `${port}/${l4} 已被 Switchyard 自己的服务使用（继续部署会替换它）`, ok: false }
+      : { text: `${port}/${l4} 已被其他程序占用`, ok: false }
+  for (const s of states ?? []) {
+    if (s.tcp)
+      out.push(line(s.port, 'TCP', !!s.busyTcp, !!s.ours))
+    if (s.udp)
+      out.push(line(s.port, 'UDP', !!s.busyUdp, !!s.ours))
+  }
+  return out
+}
+
+/** 「检查端口是否被占用」 summary: '443/TCP、443/UDP 都空闲' or the busy ones ('' = not checked) */
+export function portCheckSummary(states: readonly ServerPortState[] | undefined, opts: PortStateOpts = {}): { text: string, ok: boolean } | null {
+  const lines = portStateLines(states, opts)
+  if (!lines.length)
+    return null
+  const bad = lines.filter(l => !l.ok)
+  if (!bad.length) {
+    const names = lines.map(l => l.text.replace(/ 可用$/, ''))
+    return { text: `${names.join('、')} ${names.length > 1 ? '都' : ''}空闲`, ok: true }
+  }
+  return { text: bad.map(l => l.text).join('；'), ok: false }
+}
+
+/** busy-by-another-program message of one inbound port ('' = free / unknown) */
+export function portBusyText(port: number, protocol: string, states: readonly ServerPortState[] | undefined, opts: PortStateOpts = {}): string {
+  if (!port)
+    return ''
+  const s = states?.find(x => x.port === port)
+  if (!s || (s.ours && (opts.oursFree ?? true)))
+    return ''
+  const l = l4Of(protocol)
+  const busy: string[] = []
+  if (l.tcp && s.busyTcp)
+    busy.push('TCP')
+  if (l.udp && s.busyUdp)
+    busy.push('UDP')
+  if (!busy.length)
+    return ''
+  return s.ours
+    ? `服务器上 ${busy.join('/')} ${port} 已被 Switchyard 自己的服务使用，继续部署会替换它，请换一个端口`
+    : `服务器上 ${busy.join('/')} ${port} 已被其他程序占用，请换一个端口`
+}
+
+// ---- catalog / specs ----
+
+export function cloneSpec<T extends Partial<InboundSpec>>(s: T): T {
+  return JSON.parse(JSON.stringify(s)) as T
+}
+
+/** New wizard entry from a catalog preset (port 0 = 自动). */
+export function specFromEntry(e: Pick<CatalogEntry, 'id' | 'preset' | 'defaultPort'>): InboundInput {
+  const s: InboundInput = { ...cloneSpec(e.preset), catalogId: e.id }
+  delete s.key
+  s.port = e.defaultPort || 0
+  s.portAuto = !e.defaultPort
+  return s
+}
+
+/** Catalog ids preselected in the wizard (推荐 + available). */
+export function defaultSelection(entries: readonly Pick<CatalogEntry, 'id' | 'preselected' | 'available'>[]): string[] {
+  return entries.filter(e => e.preselected && e.available).map(e => e.id)
+}
+
+/** The catalog entry an existing spec belongs to (drives its parameter list). */
+export function catalogIdOf(sp: Pick<InboundSpec, 'protocol' | 'security' | 'method' | 'transport' | 'flow'> & Partial<Pick<InboundSpec, 'fallback'>>): string {
+  switch (sp.protocol) {
+    case 'trojan':
+      // v0.10: a 伪装站 (set, even when switched off in the editor) = 「Trojan · 自己的域名」
+      return sp.fallback !== undefined && sp.fallback !== null ? 'trojan-domain' : 'trojan'
+    case 'vless':
+      return sp.security === 'reality' && (sp.transport || 'tcp') === 'tcp' && sp.flow === 'xtls-rprx-vision' ? 'vless-reality' : 'vless'
+    case 'shadowsocks':
+      return sp.method === '2022-blake3-aes-128-gcm' || !sp.method ? 'ss2022' : 'shadowsocks'
+    case 'http':
+      return sp.security === 'tls' ? 'https' : 'http'
+    default:
+      return sp.protocol
+  }
+}
+
+/** Short label (mirrors relay.InboundLabel), e.g. "VLESS Reality", "SS2022", "VMess ws TLS". */
+export function inboundLabel(sp: Pick<InboundSpec, 'protocol' | 'security' | 'method' | 'transport'>): string {
+  const NAMES: Record<string, string> = {
+    vless: 'VLESS',
+    vmess: 'VMess',
+    trojan: 'Trojan',
+    shadowsocks: 'Shadowsocks',
+    hysteria2: 'Hysteria2',
+    hysteria: 'Hysteria',
+    tuic: 'TUIC',
+    anytls: 'AnyTLS',
+    shadowtls: 'ShadowTLS',
+    naive: 'Naive',
+    snell: 'Snell',
+    socks: 'SOCKS5',
+    http: 'HTTP',
+    mixed: 'Mixed',
+  }
+  let l = NAMES[sp.protocol] ?? sp.protocol
+  if (sp.protocol === 'shadowsocks' && (sp.method ?? '').startsWith('2022-'))
+    return 'SS2022'
+  if (sp.protocol === 'http' && sp.security === 'tls')
+    return 'HTTPS'
+  if (sp.security === 'reality')
+    return `${l} Reality`
+  if (sp.protocol === 'vless' || sp.protocol === 'vmess' || sp.protocol === 'trojan') {
+    if (sp.transport && sp.transport !== 'tcp')
+      l += ` ${sp.transport}`
+    if (sp.security === 'tls' && sp.protocol !== 'trojan')
+      l += ' TLS'
+  }
+  return l
+}
+
+/** PUT body entry from a stored inbound view (view-only fields dropped, key kept). */
+export function toInboundInput(view: InboundSpec): InboundInput {
+  const v = view as unknown as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  const KEYS: (keyof InboundSpec)[] = ['key', 'protocol', 'port', 'portAuto', 'security', 'tlsMode', 'domain', 'acmeEmail', 'transport', 'path', 'serviceName', 'flow', 'method', 'obfs', 'masquerade', 'congestion', 'upMbps', 'downMbps', 'version', 'realityTarget', 'handshakeSite', 'innerPort', 'fallback', 'name']
+  for (const k of KEYS) {
+    if (v[k] !== undefined && v[k] !== '' && v[k] !== null)
+      out[k] = v[k]
+  }
+  return out as unknown as InboundInput
+}
+
+/** Whether a catalog parameter applies to the spec in its current shape. */
+export function paramVisible(field: string, sp: Partial<InboundSpec>): boolean {
+  const tls = sp.security === 'tls' || (!sp.security && ['trojan', 'hysteria2', 'hysteria', 'tuic', 'naive'].includes(sp.protocol ?? ''))
+  switch (field) {
+    case 'tlsMode':
+      return tls && sp.protocol !== 'naive'
+    case 'domain':
+    case 'acmeEmail':
+      return tls && sp.tlsMode === 'acme'
+    case 'realityTarget':
+      return sp.security === 'reality'
+    case 'flow':
+      return sp.protocol === 'vless' && (sp.transport || 'tcp') === 'tcp' && (sp.security === 'tls' || sp.security === 'reality')
+    case 'path':
+      return ['ws', 'httpupgrade', 'http'].includes(sp.transport ?? '')
+    case 'serviceName':
+      return sp.transport === 'grpc'
+    case 'fallback':
+      return sp.protocol === 'trojan' && (sp.transport || 'tcp') === 'tcp'
+    default:
+      return true
+  }
+}
+
+const SITE_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
+const IPV4ISH = /^[\d.]+$/
+
+/** Reality / ShadowTLS 伪装网站: a public hostname, not an IP (mirrors relay.ValidSiteHost). */
+export function isSiteHost(h: string): boolean {
+  const s = h.trim().toLowerCase()
+  return s.length > 0 && s.length <= 253 && !IPV4ISH.test(s) && !s.includes(':') && SITE_HOST.test(s)
+}
+
+const URL_PATH = /^\/[\w.~/-]{0,63}$/
+const SERVICE = /^[\w.-]{1,64}$/
+const EMAIL = /^[\w.%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/i
+
+/** Client-side checks of one spec (what the server also refuses), in plain Chinese. */
+export function specProblems(sp: Partial<InboundSpec>): string[] {
+  const p: string[] = []
+  const transport = sp.transport || 'tcp'
+  if (sp.flow === 'xtls-rprx-vision' && !(sp.protocol === 'vless' && transport === 'tcp' && (sp.security === 'tls' || sp.security === 'reality')))
+    p.push('Vision 流控只能用在 VLESS + TCP 传输 + TLS/Reality 上')
+  if (sp.protocol === 'vmess' && transport === 'grpc' && sp.security !== 'tls')
+    p.push('VMess 使用 gRPC 时必须开启 TLS')
+  if (sp.protocol === 'trojan' && !['tcp', 'ws', 'grpc'].includes(transport))
+    p.push('Trojan 只支持 TCP / ws / gRPC 传输')
+  if (sp.security === 'reality' && sp.protocol !== 'vless' && sp.protocol !== 'anytls')
+    p.push('只有 VLESS 和 AnyTLS 支持 Reality')
+  if (sp.security === 'reality' && !isSiteHost(sp.realityTarget ?? ''))
+    p.push('伪装网站请填一个域名（例如 www.microsoft.com），不能是 IP')
+  if (sp.protocol === 'shadowtls' && !isSiteHost(sp.handshakeSite ?? ''))
+    p.push('伪装网站请填一个域名（例如 www.microsoft.com），不能是 IP')
+  if (paramVisible('path', sp) && sp.path && !URL_PATH.test(sp.path))
+    p.push('路径要以 / 开头，只能包含字母、数字和 . _ ~ / -（最多 64 个字符）')
+  if (paramVisible('serviceName', sp) && sp.serviceName && !SERVICE.test(sp.serviceName))
+    p.push('gRPC 服务名只能包含字母、数字和 . _ -（最多 64 个字符）')
+  if (paramVisible('domain', sp)) {
+    if (!isSiteHost(sp.domain ?? ''))
+      p.push('请填写已解析到这台服务器的域名')
+    if (!EMAIL.test(sp.acmeEmail ?? ''))
+      p.push('请填写有效的邮箱（申请证书用）')
+  }
+  if (sp.fallback === 'nginx' && !paramVisible('fallback', sp))
+    p.push('伪装站只能用在 Trojan + TCP 传输上')
+  if (sp.masquerade && !/^https:\/\/\S+$/.test(sp.masquerade))
+    p.push('伪装网址要以 https:// 开头')
+  return p
+}
+
+// ---- parameter display ----
+
+const OPTION_LABELS: Record<string, Record<string, string>> = {
+  tlsMode: { self: '自动（自签名，推荐）', acme: '我有域名（自动申请证书）' },
+  security: { reality: 'Reality（推荐）', tls: 'TLS', none: '不加密' },
+  transport: { tcp: 'TCP（默认）', ws: 'WebSocket', grpc: 'gRPC', httpupgrade: 'HTTPUpgrade', http: 'HTTP/2' },
+  flow: { '': '不使用', 'xtls-rprx-vision': 'Vision（推荐）' },
+  obfs: { 'salamander': 'Salamander（推荐）', 'gecko': 'Gecko', '': '不混淆' },
+  congestion: { bbr: 'BBR（推荐）', cubic: 'Cubic', new_reno: 'New Reno' },
+  version: { 5: 'v5', 6: 'v6' },
+  fallback: { 'nginx': '开启（nginx 伪装站）', '': '关闭' },
+}
+
+export function optionLabel(field: string, value: string): string {
+  if (field === 'method')
+    return value.startsWith('2022-') ? value : `${value}（兼容旧客户端）`
+  if (field === 'security' && value === 'tls')
+    return 'TLS'
+  return OPTION_LABELS[field]?.[value] ?? (value || '不使用')
+}
+
+export function paramOptions(p: Pick<CatalogParam, 'field' | 'options'>): { label: string, value: string }[] {
+  return (p.options ?? []).map(v => ({ label: optionLabel(p.field, v), value: v }))
+}
+
+// ---- results / errors ----
+
+/** 「2/3 个协议可用」 ('' when nothing was tested) */
+export function inboundsOkText(items: readonly Pick<ServerInboundResult, 'delayMs'>[] | undefined): string {
+  if (!items?.length)
+    return ''
+  const ok = items.filter(i => i.delayMs >= 0).length
+  return `${ok}/${items.length} 个协议可用`
+}
+
+/** Short label of a failed connection test: refused vs timeout read very differently
+ *  (refused = nothing listens / firewall rejects; timeout = usually the security group). */
+export function failureLabel(error: string | null | undefined): string {
+  const e = (error ?? '').toLowerCase()
+  if (!e)
+    return '连接失败'
+  if (/refused|拒绝/.test(e))
+    return '连接被拒绝'
+  if (/timeout|timed out|deadline|超时/.test(e))
+    return '超时'
+  if (/reset|eof/.test(e))
+    return '连接被重置'
+  return '连接失败'
+}
+
+/** A deploy result is usable when the relay port answers or any generated node passed the delay test. */
+export function serverDeployUsable(r: { tcpOk: boolean, inbounds?: readonly Pick<ServerInboundResult, 'delayMs'>[] } | null | undefined): boolean {
+  if (!r)
+    return false
+  if (r.inbounds?.length)
+    return r.inbounds.some(i => i.delayMs >= 0) || r.tcpOk
+  return r.tcpOk !== false
+}
+
+/** Plain-Chinese help for the /api/servers error codes. */
+export function serverErrorHelp(code: string | null | undefined): string {
+  switch (code) {
+    case 'server_exists':
+      return '这台服务器已经添加过了，请在「我的服务器」里打开它，修改协议或开启中转。'
+    case 'inbound_in_use':
+      return '要移除的协议生成的节点还在被设备或规则使用，请先把它们改成别的出口。'
+    case 'relay_in_use':
+      return '还有节点或服务器经过这台中转机，请先改掉它们再关闭中转功能。'
+    case 'server_managed':
+      return '这个节点由「我的服务器」自动生成，请到服务器里修改协议。'
+    case 'unreachable_port':
+      return '服务已经在服务器上运行，但从这里连不上。请到云厂商控制台的「安全组/防火墙」放行上面列出的端口，再点「重新检测」。'
+    case 'chain_unreachable':
+      return '中转机连不上这台出口服务器。请检查出口服务器的安全组是否允许中转机的 IP 访问这些端口。'
+    case 'reality_target_unreachable':
+      return '服务器访问不到这个伪装网站，Reality 会连不上，请换一个伪装网站。'
+    case 'secrets_lost':
+      return '服务器密钥丢失（可能换过数据目录或加密密钥）。点「重新生成密钥并部署」即可，已生成的节点会自动更新，但之前分享出去的链接会失效。'
+    case 'not_relay':
+      return '这台服务器没有开启中转功能。'
+    default:
+      return ''
+  }
+}
+
+export const SHARE_NO_LINK = '此协议没有通用分享链接，可复制 sing-box 配置'
+
+/** Warnings to show above a share result (deduplicated). */
+export function shareWarnings(links: readonly ShareLink[], top?: string): string[] {
+  const out = new Set<string>()
+  if (top)
+    out.add(top)
+  for (const l of links) {
+    if (l.warning)
+      out.add(l.warning)
+  }
+  if (!links.length && !out.size)
+    out.add(SHARE_NO_LINK)
+  return [...out]
+}
+
+/** Display address of an exit server ("203.0.113.7"; the relay port is added when it relays). */
+export function serverDisplayAddress(r: Pick<Relay, 'host' | 'serverAddress' | 'listenPort' | 'roleRelay' | 'inbounds'>): string {
+  const h = r.serverAddress || r.host
+  if (isExitServer(r) && !hasRelayRole(r))
+    return h
+  if (!r.listenPort)
+    return h
+  return h.includes(':') ? `[${h}]:${r.listenPort}` : `${h}:${r.listenPort}`
+}
+
+// ---- v0.10 接管旧安装 ----
+
+/** what detect_legacy.sh found, in plain Chinese */
+export function legacyKindText(kind: string): string {
+  switch (kind) {
+    case 'A1':
+    case 'A2':
+      return '旧版 Trojan 一键脚本（trojan-gfw）'
+    case 'A3':
+      return 'Trojan 一键脚本（trojan-quickstart）'
+    case 'A4':
+      return 'Xray 一键脚本'
+    case 'S':
+      return '新版 Trojan 独立脚本'
+    case 'M':
+      return '已经由 Switchyard 管理'
+    case 'none':
+      return '没有找到旧的安装'
+    default:
+      return '有旧的安装，但识别不了'
+  }
+}
+
+/** why a detected install cannot be taken over ('' when it can) */
+export function legacyBlockedText(kind: string, adoptable: boolean): string {
+  if (adoptable)
+    return ''
+  if (kind === 'M')
+    return '这台服务器已经由 Switchyard 管理，不需要接管。'
+  if (kind === 'none')
+    return '服务器上没有旧的 Trojan 安装，直接部署就行。'
+  return '这种安装方式还不支持自动接管。可以先手动卸载旧服务，再部署。'
+}

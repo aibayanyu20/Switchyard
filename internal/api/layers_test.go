@@ -106,7 +106,7 @@ func TestLayeredRulesAPI(t *testing.T) {
 		{[]any{domainRule("proxy", "x.example")}, "出口 \"proxy\" 无效"},
 		{[]any{map[string]any{"match": map[string]any{"domainRegex": []string{"("}}, "outbound": "direct"}}, "正则"},
 		{[]any{map[string]any{"match": map[string]any{"port": []int{70000}}, "outbound": "direct"}}, "端口 70000 无效"},
-		{[]any{map[string]any{"match": map[string]any{"domain": []string{"a"}, "network": "icmp"}, "outbound": "direct"}}, "网络类型"},
+		{[]any{map[string]any{"match": map[string]any{"domain": []string{"a"}, "network": "sctp"}, "outbound": "direct"}}, "网络类型"}, // v0.9: icmp is valid in node/global rules
 	}
 	for _, c := range bad {
 		var eb errorBody

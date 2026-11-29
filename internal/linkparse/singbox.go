@@ -94,7 +94,8 @@ var singBoxFields = map[string][]string{
 	"hysteria":    {"server_ports", "hop_interval", "up", "up_mbps", "down", "down_mbps", "obfs", "auth", "auth_str", "recv_window_conn", "recv_window", "disable_mtu_discovery", "network", "tls"},
 	"vless":       {"uuid", "flow", "network", "tls", "packet_encoding", "multiplex", "transport"},
 	"tuic":        {"uuid", "password", "congestion_control", "udp_relay_mode", "udp_over_stream", "zero_rtt_handshake", "heartbeat", "network", "tls"},
-	"hysteria2":   {"server_ports", "hop_interval", "up_mbps", "down_mbps", "obfs", "password", "network", "tls", "brutal_debug"},
+	"hysteria2":   {"server_ports", "hop_interval", "hop_interval_max", "up_mbps", "down_mbps", "obfs", "password", "network", "tls", "brutal_debug", "bbr_profile", "disable_chrome_parrot"},
+	"snell":       {"version", "psk", "userkey", "reuse", "network", "obfs_mode", "obfs_host", "mode"},
 	"anytls":      {"password", "idle_session_check_interval", "idle_session_timeout", "min_idle_session", "tls"},
 	"ssh":         {"user", "password", "private_key", "private_key_passphrase", "host_key", "host_key_algorithms", "client_version"},
 }

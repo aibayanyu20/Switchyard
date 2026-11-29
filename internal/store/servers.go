@@ -1,0 +1,339 @@
+package store
+
+// 我的服务器 (v0.9): the exit-inbound part of a relays row and the nodes it
+// generates (nodes.server_id / server_inbound / wrapper, migration 6).
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"switchyard/internal/model"
+)
+
+// ServerExistsError is returned (wrapping ErrConflict) when another record
+// already uses the same SSH host and port.
+type ServerExistsError struct {
+	ID   int64
+	Name string
+}
+
+func (e *ServerExistsError) Error() string {
+	return fmt.Sprintf("%s: 这台服务器已经添加过了（%s），请在它的设置里添加协议或打开「中转」", ErrConflict.Error(), e.Name)
+}
+
+func (e *ServerExistsError) Unwrap() error { return ErrConflict }
+
+// InboundInUseError (wrapping ErrConflict) lists the references to generated
+// nodes that block removing them.
+type InboundInUseError struct {
+	Refs []string
+}
+
+func (e *InboundInUseError) Error() string {
+	return ErrConflict.Error() + ": " + strings.Join(e.Refs, "；")
+}
+
+func (e *InboundInUseError) Unwrap() error { return ErrConflict }
+
+func inboundsJSON(in []model.InboundSpec) (string, error) {
+	if in == nil {
+		in = []model.InboundSpec{}
+	}
+	b, err := json.Marshal(in)
+	return string(b), err
+}
+
+func blobArg(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+func checkDuplicateHost(ctx context.Context, tx *sql.Tx, host string, sshPort int, self int64) error {
+	var id int64
+	var name string
+	err := tx.QueryRowContext(ctx, `SELECT id, name FROM relays WHERE lower(host)=lower(?) AND ssh_port=? AND id<>? LIMIT 1`,
+		host, sshPort, self).Scan(&id, &name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &ServerExistsError{ID: id, Name: name}
+}
+
+// ServerConfig is the desired-state part of a server (SetServerConfig).
+type ServerConfig struct {
+	RoleRelay        bool
+	Inbounds         []model.InboundSpec
+	ViaRelayID       *int64
+	FirewallAuto     bool
+	ExitAllowPrivate bool
+	// Secrets: nil = keep; otherwise the new sealed blob (empty slice = clear).
+	Secrets []byte
+	// ListenPort: nil = keep.
+	ListenPort *int
+}
+
+func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (model.Relay, error) {
+	var result model.Relay
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		inb, err := inboundsJSON(c.Inbounds)
+		if err != nil {
+			return err
+		}
+		sets := []string{"role_relay=?", "inbounds=?", "via_relay_id=?", "firewall_auto=?", "exit_allow_private=?", "updated_at=?"}
+		args := []any{b2i(c.RoleRelay), inb, relayArg(c.ViaRelayID), b2i(c.FirewallAuto), b2i(c.ExitAllowPrivate), fmtTime(now())}
+		if c.Secrets != nil {
+			sets, args = append(sets, "inbound_secrets=?"), append(args, blobArg(c.Secrets))
+		}
+		if c.ListenPort != nil {
+			sets, args = append(sets, "listen_port=?"), append(args, *c.ListenPort)
+		}
+		args = append(args, id)
+		res, err := tx.ExecContext(ctx, `UPDATE relays SET `+strings.Join(sets, ", ")+` WHERE id=?`, args...)
+		if err != nil {
+			return mapRelayFK(err, c.ViaRelayID)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: 服务器 %d", ErrNotFound, id)
+		}
+		// Generated nodes follow the server's relay (中转 + 出口).
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=?1,
+			latency_ms=CASE WHEN relay_id IS ?1 THEN latency_ms ELSE NULL END,
+			latency_at=CASE WHEN relay_id IS ?1 THEN latency_at ELSE NULL END
+			WHERE server_id=?2`, relayArg(c.ViaRelayID), id); err != nil {
+			return mapRelayFK(err, c.ViaRelayID)
+		}
+		result, err = getRelayQ(ctx, tx, id)
+		return err
+	})
+	return result, err
+}
+
+func (s *Store) setServerSecrets(ctx context.Context, id int64, blob []byte) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE relays SET inbound_secrets=? WHERE id=?`, blobArg(blob), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: 服务器 %d", ErrNotFound, id)
+		}
+		return nil
+	})
+}
+
+func (s *Store) setDeployedHash(ctx context.Context, id int64, hash string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE relays SET deployed_hash=? WHERE id=?`, hash, id)
+		return err
+	})
+}
+
+// GeneratedNode is one node a server deploy produces (UpsertServerNodes).
+type GeneratedNode struct {
+	InboundKey string
+	Name       string // used on create only (a stored name is kept)
+	Outbound   json.RawMessage
+	Wrapper    json.RawMessage // nil = none
+	RelayID    *int64          // = the server's ViaRelayID
+}
+
+// nodeRefParts lists the references to node:id (devices, node rules, global
+// rules, settings) in the nodeRefMessage style; nil when there are none.
+func nodeRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) {
+	ref := string(model.NodeRef(id))
+	var parts []string
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM devices WHERE default_outbound=?1
+		UNION SELECT d.name FROM devices d JOIN rules r ON r.device_id = d.id WHERE r.outbound=?1`, ref)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for rows.Next() {
+		var nm string
+		if err := rows.Scan(&nm); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, nm)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		parts = append(parts, "设备 "+strings.Join(names, ", "))
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_rules WHERE outbound=? AND node_id<>?`, ref, id).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		parts = append(parts, "「其他节点的规则」")
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM global_rules WHERE outbound=?`, ref).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		parts = append(parts, "「全局规则」")
+	}
+	st, err := getSettingsQ(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(st.RuleSetDownloadRefs(), func(r model.OutboundRef) bool { return canonRef(r) == model.OutboundRef(ref) }) {
+		parts = append(parts, "设置「规则集下载出口」")
+	}
+	if canonRef(st.Gateway.UnknownOutbound) == model.OutboundRef(ref) {
+		parts = append(parts, "旁路由设置「未知设备默认出口」")
+	}
+	return parts, nil
+}
+
+// generatedRefs returns, per generated node of server that is referenced,
+// "节点 X：设备 a" strings (only nodes whose key is not in keep, nil keep =
+// every generated node).
+func generatedRefs(ctx context.Context, tx *sql.Tx, server int64, keep map[string]bool) ([]string, []int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, name, server_inbound FROM nodes WHERE server_id=? ORDER BY id`, server)
+	if err != nil {
+		return nil, nil, err
+	}
+	type gn struct {
+		id        int64
+		name, key string
+	}
+	var list []gn
+	for rows.Next() {
+		var g gn
+		if err := rows.Scan(&g.id, &g.name, &g.key); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		list = append(list, g)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	var refs []string
+	var ids []int64
+	for _, g := range list {
+		if keep != nil && keep[g.key] {
+			continue
+		}
+		ids = append(ids, g.id)
+		parts, err := nodeRefParts(ctx, tx, g.id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(parts) > 0 {
+			refs = append(refs, fmt.Sprintf("节点「%s」正被 %s 使用", g.name, strings.Join(parts, "、")))
+		}
+	}
+	return refs, ids, nil
+}
+
+func (s *Store) generatedNodeRefs(ctx context.Context, server int64, keep map[string]bool) ([]string, error) {
+	var refs []string
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var err error
+		refs, _, err = generatedRefs(ctx, tx, server, keep)
+		return err
+	})
+	return refs, err
+}
+
+func deleteNodesTx(ctx context.Context, tx *sql.Tx, ids []int64) error {
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id=?`, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) upsertServerNodes(ctx context.Context, serverID int64, gen []GeneratedNode) (created, updated, removed []int64, err error) {
+	created, updated, removed = []int64{}, []int64{}, []int64{}
+	prepared := make([]model.Node, len(gen))
+	for i, g := range gen {
+		n := model.Node{Name: g.Name, Outbound: g.Outbound}
+		if err := validateOutbound(&n); err != nil {
+			return nil, nil, nil, fmt.Errorf("generated node %s: %w", g.InboundKey, err)
+		}
+		prepared[i] = n
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
+		srv, err := getRelayQ(ctx, tx, serverID)
+		if err != nil {
+			return err
+		}
+		keep := map[string]bool{}
+		for _, g := range gen {
+			keep[g.InboundKey] = true
+		}
+		refs, gone, err := generatedRefs(ctx, tx, serverID, keep)
+		if err != nil {
+			return err
+		}
+		if len(refs) > 0 {
+			return &InboundInUseError{Refs: refs}
+		}
+		if err := deleteNodesTx(ctx, tx, gone); err != nil {
+			return err
+		}
+		removed = append(removed, gone...)
+		t := fmtTime(now())
+		for i, g := range gen {
+			n := prepared[i]
+			var id int64
+			err := tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE server_id=? AND server_inbound=?`, serverID, g.InboundKey).Scan(&id)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				res, err := tx.ExecContext(ctx, `INSERT INTO nodes
+					(name, source, protocol, server, port, transport, security, outbound, share_link,
+					 enabled, latency_ms, latency_at, created_at, updated_at, relay_id, server_id, server_inbound, wrapper)
+					VALUES (?,?,?,?,?,?,?,?,'',1,NULL,NULL,?,?,?,?,?,?)`,
+					g.Name, srv.Name, n.Protocol, n.Server, n.Port, n.Transport, n.Security, string(n.Outbound),
+					t, t, relayArg(g.RelayID), serverID, g.InboundKey, string(g.Wrapper))
+				if err != nil {
+					return mapRelayFK(err, g.RelayID)
+				}
+				nid, err := res.LastInsertId()
+				if err != nil {
+					return err
+				}
+				created = append(created, nid)
+			case err != nil:
+				return err
+			default:
+				if _, err := tx.ExecContext(ctx, `UPDATE nodes SET source=?, protocol=?, server=?, port=?, transport=?,
+					security=?, outbound=?, wrapper=?,
+					latency_ms=CASE WHEN relay_id IS ? AND outbound=? THEN latency_ms ELSE NULL END,
+					latency_at=CASE WHEN relay_id IS ? AND outbound=? THEN latency_at ELSE NULL END,
+					relay_id=?, updated_at=? WHERE id=?`,
+					srv.Name, n.Protocol, n.Server, n.Port, n.Transport, n.Security, string(n.Outbound), string(g.Wrapper),
+					relayArg(g.RelayID), string(n.Outbound), relayArg(g.RelayID), string(n.Outbound),
+					relayArg(g.RelayID), t, id); err != nil {
+					return mapRelayFK(err, g.RelayID)
+				}
+				updated = append(updated, id)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return created, updated, removed, nil
+}

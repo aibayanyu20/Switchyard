@@ -1,0 +1,539 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "dns-direct",
+        "server": "223.5.5.5"
+      },
+      {
+        "type": "tcp",
+        "tag": "dns-via-node-1",
+        "server": "1.1.1.1",
+        "detour": "node-1"
+      },
+      {
+        "type": "tcp",
+        "tag": "dns-via-node-3",
+        "server": "1.1.1.1",
+        "detour": "node-3"
+      }
+    ],
+    "rules": [
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.10/32",
+          "192.168.1.64/28"
+        ],
+        "domain_suffix": [
+          "example.com"
+        ],
+        "action": "route",
+        "server": "dns-via-node-3"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.10/32",
+          "192.168.1.64/28"
+        ],
+        "domain_suffix": [
+          "example.org"
+        ],
+        "action": "route",
+        "server": "dns-via-node-3"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.10/32",
+          "192.168.1.64/28"
+        ],
+        "action": "route",
+        "server": "dns-direct"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.99/32"
+        ],
+        "action": "route",
+        "server": "dns-direct"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_mac_address": [
+          "02:42:ac:1f:32:0b"
+        ],
+        "domain": [
+          "ads.example"
+        ],
+        "action": "route",
+        "server": "dns-direct"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_mac_address": [
+          "02:42:ac:1f:32:0b"
+        ],
+        "action": "route",
+        "server": "dns-via-node-1"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.0/24"
+        ],
+        "domain_suffix": [
+          "example.org"
+        ],
+        "action": "route",
+        "server": "dns-via-node-3"
+      }
+    ],
+    "final": "dns-direct"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "in-proxy",
+      "listen": "0.0.0.0",
+      "listen_port": 1080,
+      "users": [
+        {
+          "username": "dev-01",
+          "password": "s3cret!#"
+        },
+        {
+          "username": "laptop",
+          "password": "abcd1234"
+        },
+        {
+          "username": "blk",
+          "password": "yyyy"
+        },
+        {
+          "username": "phone",
+          "password": "pw-phone"
+        }
+      ]
+    },
+    {
+      "type": "tun",
+      "tag": "in-tun",
+      "interface_name": "sy-tun0",
+      "address": [
+        "198.18.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "mtu": 9000,
+      "auto_route": true,
+      "auto_redirect": true,
+      "strict_route": true,
+      "exclude_uid_range": [
+        "0:4294967294"
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "vless",
+      "tag": "node-1",
+      "flow": "xtls-rprx-vision",
+      "server": "la1.example.net",
+      "server_port": 443,
+      "tls": {
+        "enabled": true,
+        "server_name": "www.apple.com",
+        "utls": {
+          "enabled": true,
+          "fingerprint": "chrome"
+        },
+        "reality": {
+          "enabled": true,
+          "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+          "short_id": "0123abcd"
+        }
+      },
+      "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811"
+    },
+    {
+      "type": "shadowsocks",
+      "tag": "node-2",
+      "method": "2022-blake3-aes-128-gcm",
+      "password": "8JCsPssfgS8tiRwiMlhARg==",
+      "server": "1.2.3.4",
+      "server_port": 8388
+    },
+    {
+      "type": "trojan",
+      "tag": "node-3",
+      "password": "pw",
+      "server": "tj.example.net",
+      "server_port": 443,
+      "tls": {
+        "enabled": true,
+        "server_name": "tj.example.net"
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "node-4",
+      "password": "x",
+      "server": "hy.example.net",
+      "server_port": 8443,
+      "tls": {
+        "enabled": true,
+        "server_name": "hy.example.net"
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "node-6",
+      "password": "p",
+      "server": "tu.example.net",
+      "server_port": 443,
+      "tls": {
+        "enabled": true,
+        "server_name": "tu.example.net",
+        "alpn": [
+          "h3"
+        ]
+      },
+      "uuid": "b831381d-6324-4d53-ad4f-8cda48b30811"
+    },
+    {
+      "type": "socks",
+      "tag": "node-7",
+      "server": "10.0.0.9",
+      "server_port": 1080,
+      "version": "5"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "in-proxy"
+        ],
+        "domain": [
+          "localhost"
+        ],
+        "domain_suffix": [
+          ".localhost"
+        ],
+        "ip_cidr": [
+          "127.0.0.0/8",
+          "::1/128"
+        ],
+        "action": "reject"
+      },
+      {
+        "inbound": [
+          "in-proxy"
+        ],
+        "ip_cidr": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
+        "action": "sniff"
+      },
+      {
+        "auth_user": [
+          "dev-01"
+        ],
+        "domain": [
+          "api.example.com"
+        ],
+        "domain_regex": [
+          "^.*\\.netflix\\.(com|net)$"
+        ],
+        "port": [
+          443
+        ],
+        "port_range": [
+          "8000:9000"
+        ],
+        "action": "route",
+        "outbound": "node-3"
+      },
+      {
+        "auth_user": [
+          "dev-01"
+        ],
+        "ip_cidr": [
+          "10.0.0.0/8",
+          "fd00::/8",
+          "1.1.1.1"
+        ],
+        "network": "udp",
+        "action": "reject"
+      },
+      {
+        "auth_user": [
+          "dev-01"
+        ],
+        "port_range": [
+          ":1024",
+          "60000:"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "auth_user": [
+          "dev-01"
+        ],
+        "action": "route",
+        "outbound": "node-1"
+      },
+      {
+        "auth_user": [
+          "laptop"
+        ],
+        "domain": [
+          "x.example"
+        ],
+        "action": "reject"
+      },
+      {
+        "auth_user": [
+          "laptop"
+        ],
+        "domain_suffix": [
+          "openai.com"
+        ],
+        "domain_keyword": [
+          "chatgpt"
+        ],
+        "action": "route",
+        "outbound": "node-4"
+      },
+      {
+        "auth_user": [
+          "laptop"
+        ],
+        "domain": [
+          "x.example"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "auth_user": [
+          "laptop"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "auth_user": [
+          "blk"
+        ],
+        "action": "reject"
+      },
+      {
+        "auth_user": [
+          "phone"
+        ],
+        "ip_cidr": [
+          "10.9.0.0/16"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "auth_user": [
+          "phone"
+        ],
+        "domain": [
+          "ads.example"
+        ],
+        "port": [
+          443
+        ],
+        "action": "reject"
+      },
+      {
+        "auth_user": [
+          "phone"
+        ],
+        "action": "route",
+        "outbound": "node-1"
+      },
+      {
+        "inbound": [
+          "in-proxy"
+        ],
+        "action": "reject"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "action": "sniff"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "protocol": [
+          "dns"
+        ],
+        "action": "hijack-dns"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.10/32",
+          "192.168.1.64/28"
+        ],
+        "domain_suffix": [
+          "example.com"
+        ],
+        "action": "route",
+        "outbound": "node-3"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.10/32",
+          "192.168.1.64/28"
+        ],
+        "domain_suffix": [
+          "example.org"
+        ],
+        "action": "route",
+        "outbound": "node-3"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.10/32",
+          "192.168.1.64/28"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.99/32"
+        ],
+        "action": "reject"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_mac_address": [
+          "02:42:ac:1f:32:0b"
+        ],
+        "ip_cidr": [
+          "10.9.0.0/16"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_mac_address": [
+          "02:42:ac:1f:32:0b"
+        ],
+        "domain": [
+          "ads.example"
+        ],
+        "port": [
+          443
+        ],
+        "action": "reject"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_mac_address": [
+          "02:42:ac:1f:32:0b"
+        ],
+        "action": "route",
+        "outbound": "node-1"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.0/24"
+        ],
+        "domain_suffix": [
+          "example.org"
+        ],
+        "action": "route",
+        "outbound": "node-3"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "source_ip_cidr": [
+          "192.168.1.0/24"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      },
+      {
+        "inbound": [
+          "in-tun"
+        ],
+        "action": "route",
+        "outbound": "direct"
+      }
+    ],
+    "default_domain_resolver": "dns-direct",
+    "auto_detect_interface": true,
+    "find_neighbor": true
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": "sekret"
+    },
+    "cache_file": {
+      "enabled": true,
+      "path": "cache.db"
+    }
+  }
+}

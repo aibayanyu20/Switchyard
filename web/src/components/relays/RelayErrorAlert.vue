@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { formatFingerprint, relayErrorHelp } from '@/utils/relay'
+import { serverErrorHelp } from '@/utils/servers'
 
 /** Inline error of a probe / deploy / uninstall with code-specific help. */
 const props = defineProps<{
@@ -13,7 +14,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ retrust: [] }>()
 
-const help = computed(() => relayErrorHelp(props.code))
+const help = computed(() => relayErrorHelp(props.code) || serverErrorHelp(props.code))
 const mismatch = computed(() => props.code === 'host_key_mismatch')
 </script>
 

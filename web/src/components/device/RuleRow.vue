@@ -4,6 +4,8 @@ import { ArrowRightOutlined, EllipsisOutlined, HolderOutlined } from '@antdv-nex
 import { computed, ref } from 'vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useRuleSetsStore } from '@/stores/ruleSets'
+import { ruleSetNames, usesSniff } from '@/utils/ruleTree'
 import { describeRule, geoipName, geositeName, ruleChips } from '@/utils/rules'
 
 const props = withDefaults(defineProps<{
@@ -24,7 +26,24 @@ const MAX_CHIPS = 8
 const expanded = ref(false)
 const shownChips = computed(() => expanded.value ? chips.value : chips.value.slice(0, MAX_CHIPS))
 const hidden = computed(() => chips.value.length - shownChips.value.length)
-const description = computed(() => describeRule(props.rule, nodesStore.label))
+const ruleSetsStore = useRuleSetsStore()
+if (ruleSetNames(props.rule.match).length)
+  void ruleSetsStore.ensure()
+const description = computed(() => describeRule(props.rule, nodesStore.label, ruleSetsStore.label))
+/** v0.9 tags: 组合条件 · 并且 · N 组 / 取反 / 拦截·静默 / 识别流量 */
+const tags = computed(() => {
+  const m = props.rule.match
+  const out: Array<{ text: string, tone: string, title?: string }> = []
+  if (m.logical)
+    out.push({ text: `组合条件 · ${m.logical.mode === 'or' ? '或者' : '并且'} · ${m.logical.rules.length} 组`, tone: 'accent' })
+  if (m.invert)
+    out.push({ text: '取反', tone: 'signal', title: '不满足这些条件时才生效' })
+  if (props.rule.outbound === 'drop')
+    out.push({ text: '拦截·静默', tone: 'bad', title: '静默丢弃，对方会一直等到超时' })
+  if (usesSniff(m))
+    out.push({ text: '识别流量', tone: 'plain', title: '需要先识别流量，每条新连接最多多等 0.3 秒' })
+  return out
+})
 
 const menuItems = computed(() => [
   { key: 'edit', label: '编辑' },
@@ -54,6 +73,7 @@ function onMenu(e: { key: string | number }) {
         <span v-if="!rule.enabled" class="sy-off-tag">已停用</span>
       </div>
       <div class="sy-chips">
+        <span v-for="t in tags" :key="t.text" class="sy-rtag" :class="`sy-chip-${t.tone}`" :title="t.title">{{ t.text }}</span>
         <span v-for="(c, i) in shownChips" :key="i" class="sy-chip" :class="`k-${c.key}`" :title="c.friendly || undefined"><i>{{ c.label }}</i>{{ c.value }}</span>
         <a v-if="hidden > 0" class="sy-more" @click.prevent="expanded = true">还有 {{ hidden }} 项</a>
         <a v-else-if="expanded && chips.length > MAX_CHIPS" class="sy-more" @click.prevent="expanded = false">收起</a>
@@ -114,6 +134,15 @@ function onMenu(e: { key: string | number }) {
 }
 .sy-chip i { font-style: normal; font-family: var(--sy-font-body); color: var(--sy-faint); }
 .sy-chip.k-geosite i, .sy-chip.k-geoip i { color: var(--sy-signal); }
+.sy-rtag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--sy-radius-sm);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
 .sy-arrow { color: var(--sy-faint); font-size: 12px; }
 .sy-target { max-width: 180px; }
 

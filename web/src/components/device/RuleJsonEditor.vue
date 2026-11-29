@@ -4,6 +4,7 @@ import { computed, ref, watch } from 'vue'
 import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
+import { useRuleSetsStore } from '@/stores/ruleSets'
 import { buildRulesSchema } from '@/utils/jsonSchemas'
 import { parseRulesJson, rulesToJson } from '@/utils/layers'
 
@@ -20,7 +21,11 @@ const relaysStore = useRelaysStore()
 void relaysStore.ensure()
 // relay:<id> existence is only checked once the relay list is known
 const relayIds = computed(() => (relaysStore.loaded ? new Set(relaysStore.relays.map(r => r.id)) : undefined))
-const parsed = computed(() => parseRulesJson(text.value, props.nodeIds, relayIds.value))
+const ruleSetsStore = useRuleSetsStore()
+void ruleSetsStore.ensure()
+// v0.9: rule-set names are only checked once the list is known
+const ruleSetNames = computed(() => (ruleSetsStore.loaded ? ruleSetsStore.ruleSets.map(s => s.name) : undefined))
+const parsed = computed(() => parseRulesJson(text.value, props.nodeIds, relayIds.value, ruleSetNames.value))
 
 watch(text, () => {
   const p = parsed.value
@@ -54,7 +59,7 @@ const example = `[
 <template>
   <div class="grid gap-2">
     <div class="text-caption color-ant-text-tertiary leading-5">
-      一个规则数组，从上到下依次匹配。每条：<span class="mono">match</span>（domain / domainSuffix / domainKeyword / domainRegex / geosite / geoip / ipCidr / port / portRange / network）、<span class="mono">outbound</span>（<span class="mono">direct</span>、<span class="mono">block</span> 或 <span class="mono">node:编号</span>）、可选 <span class="mono">note</span> 备注和 <span class="mono">enabled</span>（默认 true）。
+      一个规则数组，从上到下依次匹配。每条：<span class="mono">match</span>（domainSuffix / domain / ipCidr / port / sourceIpCidr / protocol … 输入时有提示；<span class="mono">invert</span> 取反，<span class="mono">logical</span> 组合条件）、<span class="mono">outbound</span>（<span class="mono">direct</span>、<span class="mono">block</span>、<span class="mono">drop</span> 静默拦截 或 <span class="mono">node:编号</span>）、可选 <span class="mono">note</span> 备注和 <span class="mono">enabled</span>（默认 true）。
       <a-popover title="示例" placement="bottom">
         <template #content>
           <pre class="mono text-caption m-0">{{ example }}</pre>

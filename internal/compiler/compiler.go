@@ -31,6 +31,10 @@ type Input struct {
 	// Policy / unknown outbound / remoteDns / tunAddress come from
 	// Settings.Gateway.
 	Gateway GatewayInput
+	// NaiveUnavailable (v0.9): the local sing-box cannot run naive
+	// outbounds (purego build without libcronet.so); naive nodes are then
+	// rejected instead of breaking the whole config at start.
+	NaiveUnavailable bool
 }
 
 // GatewayInput is the resolved runtime part of gateway mode.
@@ -82,7 +86,15 @@ func OutboundTag(r model.OutboundRef) string { return outboundTag(r) }
 // compiled config rejects it before any device rule. (The proxy listen IP and
 // Clash API IP are rejected too, but Explain does not see Settings.)
 func Explain(d model.Device, nodes []model.Node, global []model.Rule, target string) ExplainResult {
-	return explain(d, nodes, global, target)
+	return explain(d, nodes, global, nil, target)
+}
+
+// ExplainWithRuleSets is Explain with the user rule sets (v0.9,
+// Settings.RuleSets) known: inline sets are evaluated, remote ones are
+// uncertain. Inverted and logical ("组合条件") rules are evaluated in
+// three-valued logic (not unknown = unknown; and = min; or = max).
+func ExplainWithRuleSets(d model.Device, nodes []model.Node, global []model.Rule, ruleSets []model.UserRuleSet, target string) ExplainResult {
+	return explain(d, nodes, global, ruleSets, target)
 }
 
 type ExplainResult struct {

@@ -1,0 +1,105 @@
+import type { UsageSubscriberRow } from '../src/api/types.ts'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  alertRef,
+  bytesToGb,
+  clientName,
+  compareUsageRows,
+  expiryText,
+  gbToBytes,
+  intervalText,
+  isSubTarget,
+  quotaPercent,
+  subscriberStatus,
+  subTargetLabel,
+  subTargetOptions,
+  userinfoSummary,
+  warningLayerText,
+} from '../src/utils/subscriptions.ts'
+
+test('GB conversion', () => {
+  assert.equal(gbToBytes(1), 1024 ** 3)
+  assert.equal(gbToBytes(0), 0)
+  assert.equal(gbToBytes(null), 0)
+  assert.equal(bytesToGb(gbToBytes(12.5)), 12.5)
+  assert.equal(bytesToGb(0), 0)
+})
+
+test('subscriberStatus', () => {
+  const now = Date.parse('2026-11-29T00:00:00Z')
+  assert.equal(subscriberStatus({ enabled: false, pausedReason: '' }, now).label, '已停用')
+  assert.equal(subscriberStatus({ enabled: true, pausedReason: 'quota' }, now).label, '已暂停（流量用完）')
+  assert.equal(subscriberStatus({ enabled: true, pausedReason: 'expired' }, now).label, '已暂停（已到期）')
+  assert.equal(subscriberStatus({ enabled: true, pausedReason: '', expiresAt: '2026-11-01T00:00:00Z' }, now).label, '已暂停（已到期）')
+  assert.equal(subscriberStatus({ enabled: true, pausedReason: '', active: true, expiresAt: null }, now).label, '正常')
+})
+
+test('quotaPercent', () => {
+  assert.equal(quotaPercent(5, 0), 0)
+  assert.equal(quotaPercent(50, 100), 50)
+  assert.equal(quotaPercent(500, 100), 100)
+})
+
+test('expiryText', () => {
+  const now = Date.parse('2026-11-29T00:00:00Z')
+  assert.equal(expiryText(null, now).left, '长期有效')
+  assert.equal(expiryText('2026-11-28T00:00:00Z', now).left, '已到期')
+  assert.equal(expiryText('2026-12-02T00:00:00Z', now).left, '还剩 3 天')
+  assert.equal(expiryText('2026-12-02T00:00:00Z', now).tone, 'warn')
+})
+
+test('subTargetLabel', () => {
+  const names = { server: (id: number) => (id === 1 ? '东京' : undefined), ext: (id: number) => (id === 2 ? '机场' : undefined) }
+  assert.equal(subTargetLabel('proxy'), '节点选择')
+  assert.equal(subTargetLabel('auto'), '自动选择')
+  assert.equal(subTargetLabel('drop'), '丢弃')
+  assert.equal(subTargetLabel('server:1', names), '服务器：东京')
+  assert.equal(subTargetLabel('ext:2', names), '外部订阅：机场')
+  assert.equal(subTargetLabel('ext:9', names), '外部订阅：#9（已删除）')
+  assert.equal(subTargetLabel(''), '自动')
+  assert.ok(isSubTarget('server:3'))
+  assert.ok(!isSubTarget('node:3'))
+})
+
+test('subTargetOptions groups', () => {
+  const g = subTargetOptions([{ id: 1, name: 'A' }], [], { auto: true })
+  assert.equal(g.length, 2)
+  assert.equal(g[0]!.options[0]!.value, '')
+  assert.equal(g[1]!.options[0]!.value, 'server:1')
+  assert.equal(subTargetOptions([], []).length, 1)
+})
+
+test('clientName', () => {
+  assert.equal(clientName('clash-verge/v2.0.0'), 'Clash Verge')
+  assert.equal(clientName('Shadowrocket/2070 CFNetwork'), 'Shadowrocket')
+  assert.equal(clientName('Quantumult%20X/1.4'), 'Quantumult X')
+  assert.equal(clientName('SFI/1.10 (sing-box 1.10)'), 'sing-box')
+  assert.equal(clientName(''), '')
+})
+
+test('userinfoSummary / intervalText / warningLayerText / alertRef', () => {
+  assert.equal(userinfoSummary(null), null)
+  const u = userinfoSummary({ upload: 1, download: 3, total: 8, expire: 0 })!
+  assert.equal(u.used, 4)
+  assert.equal(u.pct, 50)
+  assert.equal(u.expire, '')
+  assert.equal(intervalText(720), '每 12 小时')
+  assert.equal(intervalText(1440), '每 1 天')
+  assert.equal(intervalText(90), '每 90 分钟')
+  assert.equal(warningLayerText('profile', 2), '规则方案 #3')
+  assert.equal(warningLayerText('external:4', 0, () => 'X'), '外部订阅「X」 #1')
+  assert.equal(warningLayerText('', -1), '')
+  assert.deepEqual(alertRef('server:2/trojan'), { kind: 'server', id: 2 })
+  assert.deepEqual(alertRef('bogus'), { kind: '', id: 0 })
+})
+
+test('compareUsageRows puts nulls last', () => {
+  const row = (name: string, lastActive: string | null): UsageSubscriberRow => ({
+    id: 1, name, enabled: true, active: true, pausedReason: '', quotaBytes: 0, periodStart: '', periodUsed: 0, rangeUp: 0, rangeDown: 0,
+    expiresAt: null, lastActive, peakIps24h: 0, fetchIps24h: 0, lastFetchAt: null, lastFetchUa: '',
+  })
+  const rows = [row('b', null), row('a', '2026-11-01T00:00:00Z'), row('c', '2026-11-02T00:00:00Z')]
+  rows.sort((x, y) => compareUsageRows(x, y, 'lastActive'))
+  assert.deepEqual(rows.map(r => r.name), ['a', 'c', 'b'])
+})

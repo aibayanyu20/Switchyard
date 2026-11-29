@@ -59,6 +59,12 @@ export const PAD = 16
 /** The four rule layers, in evaluation order. */
 export const TOPO_LAYERS: readonly TopoRouteLayer[] = ['device', 'node', 'global', 'default']
 
+/** v0.10: the layers to draw — TOPO_LAYERS plus 外部订阅 (before default) when a client routes through it. */
+export function topoLayers(t: Pick<TopologyResponse, 'clients'>): TopoRouteLayer[] {
+  const ext = t.clients.some(c => c.routes.some(r => r.layer === 'external'))
+  return ext ? ['device', 'node', 'global', 'external', 'default'] : [...TOPO_LAYERS]
+}
+
 export type TopoBoxKind = 'client' | 'collapsed' | 'more' | 'inbound' | 'layer' | 'relay' | 'outbound' | 'internet'
 
 export interface TopoBox {
@@ -195,6 +201,8 @@ export function outboundLabelOf(t: Pick<TopologyResponse, 'outbounds' | 'relays'
     return '直连'
   if (ref === 'block')
     return '拦截'
+  if (ref === 'drop')
+    return '拦截·静默'
   const m = /^node:(\d+)$/.exec(ref)
   if (m)
     return `节点 #${m[1]}（已删除）`
@@ -282,6 +290,7 @@ function relaySub(r: TopoRelay): string {
 }
 
 export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}): TopoLayout {
+  const layers = topoLayers(t)
   const selected = opts.selected ?? null
   const collapseOver = opts.collapseOfflineOver ?? 60
   const compact = !!opts.compact
@@ -337,7 +346,7 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
   const counts: Record<TopoCol, number> = {
     client: clientRows.length,
     inbound: t.inbounds.length,
-    layer: TOPO_LAYERS.length,
+    layer: layers.length,
     relay: relayBoxes.length,
     outbound: t.outbounds.length,
     internet: compact ? 0 : 1,
@@ -380,7 +389,7 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
   for (const c of t.clients) {
     for (const l of new Set(c.routes.map(r => r.layer))) layerUsers.set(l, (layerUsers.get(l) ?? 0) + 1)
   }
-  TOPO_LAYERS.forEach((l, i) => {
+  layers.forEach((l, i) => {
     const n = layerUsers.get(l) ?? 0
     add({ id: `layer:${l}`, col: 'layer', kind: 'layer', label: LAYER_META[l].name, title: LAYER_META[l].name, sub: n ? `${n} 台在用` : '没有在用', tone: l, online: n > 0, dashed: false, selectable: true }, i)
   })
@@ -420,13 +429,13 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
   }
   // inbound → layer (static, all clients including collapsed ones)
   for (const inb of t.inbounds) {
-    for (const l of TOPO_LAYERS) {
+    for (const l of layers) {
       if (t.clients.some(c => c.inbounds.includes(inb.id) && c.routes.some(r => r.layer === l)))
         link(`in:${inb.id}`, `layer:${l}`, 1.5, 'idle', false)
     }
   }
   // layer → outbound (static union); chained nodes go layer → relay → node
-  for (const l of TOPO_LAYERS) {
+  for (const l of layers) {
     for (const o of t.outbounds) {
       if (t.clients.some(c => c.routes.some(r => r.layer === l && r.outbound === o.ref))) {
         const via = chain.get(o.ref)

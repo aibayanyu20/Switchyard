@@ -1,0 +1,250 @@
+import type { CatalogEntry, ServerPortState } from '../src/api/types.ts'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  catalogIdOf,
+  defaultSelection,
+  formatPorts,
+  hasRelayRole,
+  inboundLabel,
+  inboundsOkText,
+  isExitServer,
+  isSiteHost,
+  l4Of,
+  l4Text,
+  optionLabel,
+  paramVisible,
+  portBusyText,
+  portProblems,
+  portStateLines,
+  portCheckSummary,
+  failureLabel,
+  securityGroupAlert,
+  serverDeployUsable,
+  serverDisplayAddress,
+  serverErrorHelp,
+  serverPortSet,
+  serverRoleChips,
+  SHARE_NO_LINK,
+  shareWarnings,
+  specFromEntry,
+  specProblems,
+  toInboundInput,
+} from '../src/utils/servers.ts'
+
+test('l4Of mirrors the Go catalog L4 sets', () => {
+  assert.deepEqual(l4Of('vless'), { tcp: true, udp: false })
+  assert.deepEqual(l4Of('snell'), { tcp: true, udp: false })
+  assert.deepEqual(l4Of('hysteria2'), { tcp: false, udp: true })
+  assert.deepEqual(l4Of('tuic'), { tcp: false, udp: true })
+  assert.deepEqual(l4Of('shadowsocks'), { tcp: true, udp: true })
+  assert.deepEqual(l4Of('mixed'), { tcp: true, udp: true })
+  assert.deepEqual(l4Of('naive'), { tcp: true, udp: true })
+  assert.equal(l4Text('hysteria'), 'UDP')
+  assert.equal(l4Text('socks'), 'TCP+UDP')
+})
+
+test('port set merges per port, relay port first, skips auto ports', () => {
+  const set = serverPortSet({
+    roleRelay: true,
+    listenPort: 31234,
+    inbounds: [
+      { protocol: 'vless', port: 443 },
+      { protocol: 'hysteria2', port: 443 },
+      { protocol: 'tuic', port: 0 },
+    ],
+  })
+  assert.deepEqual(set, [
+    { port: 31234, tcp: true, udp: true },
+    { port: 443, tcp: true, udp: true },
+  ])
+  assert.equal(formatPorts(set), 'TCP/UDP 31234、TCP/UDP 443')
+  assert.equal(formatPorts(serverPortSet({ inbounds: [{ protocol: 'vless', port: 443 }, { protocol: 'hysteria2', port: 8443 }] })), 'TCP 443、UDP 8443')
+  // relay port ignored without the relay role
+  assert.equal(serverPortSet({ roleRelay: false, listenPort: 5000, inbounds: [] }).length, 0)
+})
+
+test('security group text', () => {
+  const t = securityGroupAlert('TCP 443、UDP 443')
+  assert.ok(t.includes('放行：TCP 443、UDP 443。'))
+  assert.ok(t.includes('Security Group'))
+})
+
+test('portProblems: per-L4 conflicts, ssh and relay ports, range', () => {
+  // vless tcp 443 + hysteria2 udp 443 is fine
+  assert.deepEqual(portProblems([{ protocol: 'vless', port: 443 }, { protocol: 'hysteria2', port: 443 }]), ['', ''])
+  // two tcp on 443 conflict
+  const p = portProblems([{ protocol: 'vless', port: 443 }, { protocol: 'trojan', port: 443 }])
+  assert.match(p[0]!, /TCP 443 和第 2 个协议冲突/)
+  assert.match(portProblems([{ protocol: 'hysteria2', port: 443, name: 'Hysteria2' }, { protocol: 'tuic', port: 443, name: 'TUIC' }])[0]!, /UDP 443 和 TUIC 冲突/)
+  assert.match(p[1]!, /第 1 个/)
+  // ss (tcp+udp) vs tuic (udp) conflict on UDP
+  assert.match(portProblems([{ protocol: 'shadowsocks', port: 9000 }, { protocol: 'tuic', port: 9000 }])[0]!, /UDP 9000/)
+  // auto ports never conflict
+  assert.deepEqual(portProblems([{ protocol: 'vless', port: 0 }, { protocol: 'trojan', port: 0 }]), ['', ''])
+  assert.match(portProblems([{ protocol: 'vless', port: 22 }], { sshPort: 22 })[0]!, /SSH/)
+  assert.match(portProblems([{ protocol: 'hysteria2', port: 31234 }], { relayPort: 31234 })[0]!, /中转/)
+  assert.match(portProblems([{ protocol: 'vless', port: 70000 }])[0]!, /1-65535/)
+})
+
+test('port state lines and busy text', () => {
+  const st: ServerPortState[] = [
+    { port: 443, tcp: true, udp: true, busyTcp: false, busyUdp: true, ours: false },
+    { port: 8443, tcp: true, udp: false, busyTcp: true, busyUdp: false, ours: true },
+  ]
+  assert.deepEqual(portStateLines(st), [
+    { text: '443/TCP 可用', ok: true },
+    { text: '443/UDP 已被其他程序占用', ok: false },
+    { text: '8443/TCP 可用', ok: true },
+  ])
+  assert.equal(portBusyText(443, 'vless', st), '')
+  assert.match(portBusyText(443, 'hysteria2', st), /UDP 443 已被其他程序占用/)
+  assert.equal(portBusyText(8443, 'vless', st), '')
+  assert.equal(portBusyText(0, 'vless', st), '')
+  // a NEW server record: a port held by Switchyard's own service is not free
+  assert.deepEqual(portStateLines(st, { oursFree: false })[2], { text: '8443/TCP 已被 Switchyard 自己的服务使用（继续部署会替换它）', ok: false })
+  assert.match(portBusyText(8443, 'vless', st, { oursFree: false }), /Switchyard 自己的服务/)
+  assert.deepEqual(portCheckSummary([{ port: 443, tcp: true, udp: true, busyTcp: false, busyUdp: false, ours: false }]), { text: '443/TCP、443/UDP 都空闲', ok: true })
+  assert.equal(portCheckSummary([]), null)
+  assert.equal(failureLabel('dial tcp 1.2.3.4:443: connect: connection refused'), '连接被拒绝')
+  assert.equal(failureLabel('i/o timeout'), '超时')
+  assert.equal(failureLabel(''), '连接失败')
+})
+
+const entry = (over: Partial<CatalogEntry>): CatalogEntry => ({
+  id: 'x',
+  protocol: 'vless',
+  label: '',
+  short: '',
+  tags: [],
+  reason: '',
+  recommended: false,
+  preselected: false,
+  l4: ['tcp'],
+  listenUDP: false,
+  defaultPort: 0,
+  preset: { protocol: 'vless', port: 0 },
+  params: [],
+  danger: false,
+  available: true,
+  shareable: true,
+  ...over,
+})
+
+test('specFromEntry: preset clone, catalogId, auto port', () => {
+  const e = entry({ id: 'vless-reality', defaultPort: 443, preset: { key: 'zz', protocol: 'vless', port: 443, security: 'reality', realityTarget: 'www.microsoft.com' } })
+  const s = specFromEntry(e)
+  assert.equal(s.catalogId, 'vless-reality')
+  assert.equal(s.port, 443)
+  assert.equal(s.portAuto, false)
+  assert.equal(s.key, undefined)
+  s.realityTarget = 'www.apple.com'
+  assert.equal(e.preset.realityTarget, 'www.microsoft.com')
+  const a = specFromEntry(entry({ id: 'tuic', preset: { protocol: 'tuic', port: 0 } }))
+  assert.equal(a.port, 0)
+  assert.equal(a.portAuto, true)
+})
+
+test('defaultSelection: preselected and available only', () => {
+  assert.deepEqual(defaultSelection([
+    entry({ id: 'vless-reality', preselected: true }),
+    entry({ id: 'hysteria2', preselected: true }),
+    entry({ id: 'naive', preselected: true, available: false }),
+    entry({ id: 'ss2022' }),
+  ]), ['vless-reality', 'hysteria2'])
+})
+
+test('catalogIdOf and inboundLabel', () => {
+  assert.equal(catalogIdOf({ protocol: 'vless', security: 'reality', transport: 'tcp', flow: 'xtls-rprx-vision' }), 'vless-reality')
+  assert.equal(catalogIdOf({ protocol: 'vless', security: 'tls', transport: 'ws' }), 'vless')
+  assert.equal(catalogIdOf({ protocol: 'shadowsocks', method: '2022-blake3-aes-128-gcm' }), 'ss2022')
+  assert.equal(catalogIdOf({ protocol: 'shadowsocks', method: 'aes-256-gcm' }), 'shadowsocks')
+  assert.equal(catalogIdOf({ protocol: 'http', security: 'tls' }), 'https')
+  assert.equal(catalogIdOf({ protocol: 'hysteria2' }), 'hysteria2')
+  assert.equal(inboundLabel({ protocol: 'vless', security: 'reality' }), 'VLESS Reality')
+  assert.equal(inboundLabel({ protocol: 'vmess', security: 'tls', transport: 'ws' }), 'VMess ws TLS')
+  assert.equal(inboundLabel({ protocol: 'trojan', security: 'tls', transport: 'grpc' }), 'Trojan grpc')
+  assert.equal(inboundLabel({ protocol: 'shadowsocks', method: '2022-blake3-aes-256-gcm' }), 'SS2022')
+  assert.equal(inboundLabel({ protocol: 'http', security: 'tls' }), 'HTTPS')
+})
+
+test('paramVisible follows security / transport / tls mode', () => {
+  assert.equal(paramVisible('flow', { protocol: 'vless', transport: 'tcp', security: 'reality' }), true)
+  assert.equal(paramVisible('flow', { protocol: 'vless', transport: 'ws', security: 'tls' }), false)
+  assert.equal(paramVisible('path', { transport: 'ws' }), true)
+  assert.equal(paramVisible('path', { transport: 'grpc' }), false)
+  assert.equal(paramVisible('serviceName', { transport: 'grpc' }), true)
+  assert.equal(paramVisible('realityTarget', { protocol: 'anytls', security: 'tls' }), false)
+  assert.equal(paramVisible('tlsMode', { protocol: 'vmess', security: 'none' }), false)
+  assert.equal(paramVisible('tlsMode', { protocol: 'hysteria2', security: 'tls' }), true)
+  assert.equal(paramVisible('domain', { protocol: 'trojan', security: 'tls', tlsMode: 'self' }), false)
+  assert.equal(paramVisible('domain', { protocol: 'trojan', security: 'tls', tlsMode: 'acme' }), true)
+  assert.equal(paramVisible('port', { protocol: 'socks' }), true)
+})
+
+test('specProblems', () => {
+  assert.deepEqual(specProblems({ protocol: 'vless', security: 'reality', transport: 'tcp', flow: 'xtls-rprx-vision', realityTarget: 'www.microsoft.com' }), [])
+  assert.equal(specProblems({ protocol: 'vless', security: 'tls', transport: 'ws', flow: 'xtls-rprx-vision' }).length, 1)
+  assert.match(specProblems({ protocol: 'vmess', security: 'none', transport: 'grpc' })[0]!, /gRPC/)
+  assert.match(specProblems({ protocol: 'vless', security: 'reality', realityTarget: '1.2.3.4' })[0]!, /不能是 IP/)
+  assert.match(specProblems({ protocol: 'vless', security: 'tls', transport: 'ws', path: 'nope' })[0]!, /路径/)
+  const acme = specProblems({ protocol: 'trojan', security: 'tls', tlsMode: 'acme', domain: '', acmeEmail: 'x' })
+  assert.equal(acme.length, 2)
+  assert.deepEqual(specProblems({ protocol: 'trojan', security: 'tls', tlsMode: 'acme', domain: 'vps.example.com', acmeEmail: 'me@example.com' }), [])
+  assert.match(specProblems({ protocol: 'hysteria2', masquerade: 'http://x' })[0]!, /https/)
+})
+
+test('isSiteHost', () => {
+  assert.equal(isSiteHost('www.microsoft.com'), true)
+  assert.equal(isSiteHost('reality.e2e.test'), true)
+  assert.equal(isSiteHost('1.1.1.1'), false)
+  assert.equal(isSiteHost('localhost'), false)
+  assert.equal(isSiteHost('a b.com'), false)
+})
+
+test('toInboundInput keeps spec fields only', () => {
+  const v = { key: 'vless-reality', protocol: 'vless' as const, port: 443, security: 'reality' as const, label: 'VLESS Reality', nodeId: 3, nodeName: 'x', lastDelayMs: 20, l4: ['tcp'], realityPublicKey: 'pub', path: '' }
+  assert.deepEqual(toInboundInput(v), { key: 'vless-reality', protocol: 'vless', port: 443, security: 'reality' })
+})
+
+test('roles, chips and address', () => {
+  assert.equal(hasRelayRole({ roleRelay: undefined, inbounds: undefined }), true)
+  assert.equal(hasRelayRole({ roleRelay: false, inbounds: [] }), true)
+  const exit = { roleRelay: false, inbounds: [{ key: 'a', protocol: 'vless' as const, port: 443, label: '', nodeId: 1, nodeName: '', lastDelayMs: null, l4: ['tcp' as const] }] }
+  assert.equal(hasRelayRole(exit), false)
+  assert.equal(isExitServer(exit), true)
+  assert.deepEqual(serverRoleChips(exit), ['出口 · 1 个协议'])
+  assert.deepEqual(serverRoleChips({ ...exit, roleRelay: true }), ['出口 · 1 个协议', '中转'])
+  assert.equal(serverDisplayAddress({ host: '203.0.113.7', serverAddress: '', listenPort: 0, ...exit }), '203.0.113.7')
+  assert.equal(serverDisplayAddress({ host: '203.0.113.7', serverAddress: '', listenPort: 31000, roleRelay: true, inbounds: [] }), '203.0.113.7:31000')
+})
+
+test('deploy results', () => {
+  assert.equal(inboundsOkText([{ delayMs: 20 }, { delayMs: -1 }, { delayMs: 50 }]), '2/3 个协议可用')
+  assert.equal(inboundsOkText([]), '')
+  // UDP-only exit: tcpOk false but a delay passed
+  assert.equal(serverDeployUsable({ tcpOk: false, inbounds: [{ delayMs: 30 }] }), true)
+  assert.equal(serverDeployUsable({ tcpOk: false, inbounds: [{ delayMs: -1 }] }), false)
+  assert.equal(serverDeployUsable({ tcpOk: true, inbounds: [] }), true)
+  assert.equal(serverDeployUsable(null), false)
+})
+
+test('error help covers every server code', () => {
+  for (const c of ['server_exists', 'inbound_in_use', 'relay_in_use', 'server_managed', 'unreachable_port', 'chain_unreachable', 'reality_target_unreachable', 'secrets_lost', 'not_relay'])
+    assert.ok(serverErrorHelp(c), c)
+  assert.equal(serverErrorHelp('nope'), '')
+})
+
+test('share warnings', () => {
+  assert.deepEqual(shareWarnings([]), [SHARE_NO_LINK])
+  assert.deepEqual(shareWarnings([{ kind: 'uri', text: 'vless://x', warning: 'w' }, { kind: 'uri', text: 'y', warning: 'w' }]), ['w'])
+  assert.deepEqual(shareWarnings([{ kind: 'uri', text: 'ss://x' }]), [])
+  assert.deepEqual(shareWarnings([], SHARE_NO_LINK), [SHARE_NO_LINK])
+})
+
+test('option labels', () => {
+  assert.equal(optionLabel('tlsMode', 'self'), '自动（自签名，推荐）')
+  assert.equal(optionLabel('method', 'aes-256-gcm'), 'aes-256-gcm（兼容旧客户端）')
+  assert.equal(optionLabel('method', '2022-blake3-aes-128-gcm'), '2022-blake3-aes-128-gcm')
+  assert.equal(optionLabel('obfs', ''), '不混淆')
+})

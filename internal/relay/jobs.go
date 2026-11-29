@@ -273,6 +273,14 @@ func (e *jobEntry) red(s string) string { return redact(s, e.secrets...) }
 // ID returns the job id.
 func (r *Run) ID() string { return r.id }
 
+// Redact removes every secret registered with the job so far (start
+// secrets and AddSecrets) from s — for messages persisted outside the job
+// log.
+func (r *Run) Redact(s string) string {
+	r.update(func(e *jobEntry) { s = e.red(s) })
+	return s
+}
+
 // AddSecrets adds values to redact from now on.
 func (r *Run) AddSecrets(secrets ...string) {
 	r.update(func(e *jobEntry) {

@@ -51,12 +51,20 @@ func relayTag(id int64) string { return model.RelayTagPrefix + strconv.FormatInt
 // ---------------------------------------------------------------------------
 
 type sbConfig struct {
-	Log          sbLog             `json:"log"`
-	DNS          sbDNS             `json:"dns"`
-	Inbounds     []sbInbound       `json:"inbounds"`
-	Outbounds    []json.RawMessage `json:"outbounds"`
-	Route        sbRoute           `json:"route"`
-	Experimental *sbExperimental   `json:"experimental,omitempty"`
+	Log       sbLog             `json:"log"`
+	DNS       sbDNS             `json:"dns"`
+	Inbounds  []sbInbound       `json:"inbounds"`
+	Outbounds []json.RawMessage `json:"outbounds"`
+	Route     sbRoute           `json:"route"`
+	// HTTPClients (v0.9) replaces the deprecated rule-set download_detour;
+	// emitted only when a remote rule set exists.
+	HTTPClients  []sbHTTPClient  `json:"http_clients,omitempty"`
+	Experimental *sbExperimental `json:"experimental,omitempty"`
+}
+
+type sbHTTPClient struct {
+	Tag    string `json:"tag"`
+	Detour string `json:"detour,omitempty"` // never set for direct (fatal in sing-box)
 }
 
 type sbLog struct {
@@ -71,16 +79,26 @@ type sbDNS struct {
 }
 
 type sbDNSRule struct {
-	Inbound          []string `json:"inbound,omitempty"`
-	SourceIPCIDR     []string `json:"source_ip_cidr,omitempty"`
-	SourceMACAddress []string `json:"source_mac_address,omitempty"`
-	Domain           []string `json:"domain,omitempty"`
-	DomainSuffix     []string `json:"domain_suffix,omitempty"`
-	DomainKeyword    []string `json:"domain_keyword,omitempty"`
-	DomainRegex      []string `json:"domain_regex,omitempty"`
-	RuleSet          []string `json:"rule_set,omitempty"`
-	Action           string   `json:"action"`
-	Server           string   `json:"server"`
+	// Logical (v0.9 gateway mirror of inverted / logical rules). A logical
+	// rule carries only type/mode/rules/invert (+ action at top level).
+	Type  string      `json:"type,omitempty"`
+	Mode  string      `json:"mode,omitempty"`
+	Rules []sbDNSRule `json:"rules,omitempty"`
+
+	Inbound           []string `json:"inbound,omitempty"`
+	SourceIPCIDR      []string `json:"source_ip_cidr,omitempty"`
+	SourceIPIsPrivate bool     `json:"source_ip_is_private,omitempty"`
+	SourceMACAddress  []string `json:"source_mac_address,omitempty"`
+	Domain            []string `json:"domain,omitempty"`
+	DomainSuffix      []string `json:"domain_suffix,omitempty"`
+	DomainKeyword     []string `json:"domain_keyword,omitempty"`
+	DomainRegex       []string `json:"domain_regex,omitempty"`
+	RuleSet           []string `json:"rule_set,omitempty"`
+	Invert            bool     `json:"invert,omitempty"`
+	// Omitted only in nested (logical sub-) rules, where sing-box rejects
+	// any action; top-level rules always set both.
+	Action string `json:"action,omitempty"`
+	Server string `json:"server,omitempty"`
 }
 
 type sbDNSServer struct {
@@ -124,34 +142,51 @@ type sbRoute struct {
 	DefaultDomainResolver string      `json:"default_domain_resolver"`
 	AutoDetectInterface   bool        `json:"auto_detect_interface,omitempty"`
 	FindNeighbor          bool        `json:"find_neighbor,omitempty"`
+	DefaultHTTPClient     string      `json:"default_http_client,omitempty"`
 }
 
+// sbRule is a route rule, a nested (action-less) rule of a logical rule,
+// or a headless rule of an inline rule set. Field order = output order; the
+// v0.9 fields are all omitempty, so rules written before v0.9 serialize
+// exactly as they did.
 type sbRule struct {
-	Inbound          []string `json:"inbound,omitempty"`
-	AuthUser         []string `json:"auth_user,omitempty"`
-	SourceIPCIDR     []string `json:"source_ip_cidr,omitempty"`
-	SourceMACAddress []string `json:"source_mac_address,omitempty"`
-	Protocol         []string `json:"protocol,omitempty"`
-	Domain           []string `json:"domain,omitempty"`
-	DomainSuffix     []string `json:"domain_suffix,omitempty"`
-	DomainKeyword    []string `json:"domain_keyword,omitempty"`
-	DomainRegex      []string `json:"domain_regex,omitempty"`
-	IPCIDR           []string `json:"ip_cidr,omitempty"`
-	RuleSet          []string `json:"rule_set,omitempty"`
-	Port             []int    `json:"port,omitempty"`
-	PortRange        []string `json:"port_range,omitempty"`
-	Network          string   `json:"network,omitempty"`
-	Action           string   `json:"action"`
-	Outbound         string   `json:"outbound,omitempty"`
+	Type              string   `json:"type,omitempty"` // "logical" or "" (default rule)
+	Mode              string   `json:"mode,omitempty"` // logical: and | or
+	Rules             []sbRule `json:"rules,omitempty"`
+	Inbound           []string `json:"inbound,omitempty"`
+	AuthUser          []string `json:"auth_user,omitempty"`
+	SourceIPCIDR      []string `json:"source_ip_cidr,omitempty"`
+	SourceIPIsPrivate bool     `json:"source_ip_is_private,omitempty"`
+	SourceMACAddress  []string `json:"source_mac_address,omitempty"`
+	SourcePort        []int    `json:"source_port,omitempty"`
+	SourcePortRange   []string `json:"source_port_range,omitempty"`
+	Protocol          []string `json:"protocol,omitempty"`
+	Client            []string `json:"client,omitempty"`
+	Domain            []string `json:"domain,omitempty"`
+	DomainSuffix      []string `json:"domain_suffix,omitempty"`
+	DomainKeyword     []string `json:"domain_keyword,omitempty"`
+	DomainRegex       []string `json:"domain_regex,omitempty"`
+	IPCIDR            []string `json:"ip_cidr,omitempty"`
+	IPIsPrivate       bool     `json:"ip_is_private,omitempty"`
+	RuleSet           []string `json:"rule_set,omitempty"`
+	Port              []int    `json:"port,omitempty"`
+	PortRange         []string `json:"port_range,omitempty"`
+	Network           string   `json:"network,omitempty"`
+	IPVersion         int      `json:"ip_version,omitempty"`
+	Invert            bool     `json:"invert,omitempty"`
+	Action            string   `json:"action,omitempty"`
+	Outbound          string   `json:"outbound,omitempty"`
+	Method            string   `json:"method,omitempty"` // reject: "drop"
 }
 
 type sbRuleSet struct {
-	Type           string `json:"type"`
-	Tag            string `json:"tag"`
-	Format         string `json:"format"`
-	URL            string `json:"url"`
-	DownloadDetour string `json:"download_detour"`
-	UpdateInterval string `json:"update_interval"`
+	Type           string   `json:"type"`
+	Tag            string   `json:"tag"`
+	Format         string   `json:"format,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	HTTPClient     string   `json:"http_client,omitempty"`
+	UpdateInterval string   `json:"update_interval,omitempty"`
+	Rules          []sbRule `json:"rules,omitempty"` // inline
 }
 
 type sbExperimental struct {
@@ -190,6 +225,7 @@ func compile(in Input) ([]byte, error) {
 	v.validateSettings(s, nodesByID)
 	v.validateDevices(in.Devices, enabled, nodesByID)
 	v.validateLayerRules(in.Nodes, in.GlobalRules, nodesByID)
+	v.validateServers(in, relaysByID)
 
 	// Each enabled device's enabled effective rules (device → node → global),
 	// in evaluation order; this is exactly what gets emitted below.
@@ -248,6 +284,22 @@ func compile(in Input) ([]byte, error) {
 			markRef(r)
 		}
 	}
+	// User rule sets (v0.9) referenced by the emitted rules.
+	var userSetNames []string
+	for i := range devices {
+		for _, r := range emitted[i] {
+			userSetNames = append(userSetNames, r.Match.RuleSetNames()...)
+		}
+	}
+	if gw != nil {
+		userSetNames = append(userSetNames, gw.ruleSets...)
+	}
+	userSets := referencedUserSets(s, uniqSorted(userSetNames))
+	for _, rs := range userSets {
+		if rs.Kind == model.RuleSetRemote && rs.Detour != "" {
+			markRef(rs.Detour)
+		}
+	}
 	nodes := slices.Clone(in.Nodes)
 	slices.SortFunc(nodes, func(a, b model.Node) int { return cmpInt64(a.ID, b.ID) })
 	outbounds := []json.RawMessage{json.RawMessage(`{"type":"direct","tag":"direct"}`)}
@@ -255,7 +307,10 @@ func compile(in Input) ([]byte, error) {
 		if !n.Enabled && !referenced[n.ID] {
 			continue
 		}
-		raw, err := nodeOutbound(n)
+		if p := naiveProblem(in, n); p != "" {
+			v.add("%s", p)
+		}
+		raws, err := nodeOutbounds(n)
 		if err != nil {
 			v.add("节点 #%d %s: %v", n.ID, n.Name, err)
 			continue
@@ -269,13 +324,20 @@ func compile(in Input) ([]byte, error) {
 			}
 			relayUsed[*n.RelayID] = true
 		}
-		outbounds = append(outbounds, raw)
+		outbounds = append(outbounds, raws...)
 	}
 	// Relays (v0.7), by id: enabled ones plus every referenced one (a
 	// chained node never silently goes direct because its relay is off).
 	relays := slices.Clone(in.Relays)
 	slices.SortFunc(relays, func(a, b model.Relay) int { return cmpInt64(a.ID, b.ID) })
 	for _, r := range relays {
+		if !r.HasRelayRole() {
+			// v0.9: an exit-only server has no relay inbound to dial.
+			if relayUsed[r.ID] {
+				v.add("服务器 %s 没有开启中转功能，不能用作中转或 relay:%d 出口", relayLabel(r), r.ID)
+			}
+			continue
+		}
 		if !r.Enabled && !relayUsed[r.ID] {
 			continue
 		}
@@ -291,8 +353,9 @@ func compile(in Input) ([]byte, error) {
 	var geosites, geoips []string
 	for i := range devices {
 		for _, r := range emitted[i] {
-			geosites = append(geosites, r.Match.Geosite...)
-			geoips = append(geoips, r.Match.GeoIP...)
+			gs, gi := r.Match.GeoNames()
+			geosites = append(geosites, gs...)
+			geoips = append(geoips, gi...)
 		}
 	}
 	if gw != nil {
@@ -311,19 +374,17 @@ func compile(in Input) ([]byte, error) {
 		return nil, &ValidationError{Problems: v.problems}
 	}
 
-	detour := outboundTag(s.RuleSetDetour)
-	if s.RuleSetDetour == "" {
-		detour = "direct"
-	}
+	dl := newDownloadClients(s.RuleSetDetour)
 	var ruleSets []sbRuleSet
 	for _, name := range geosites {
 		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geosite-" + name, Format: "binary",
-			URL: strings.ReplaceAll(s.GeositeURL, "{name}", name), DownloadDetour: detour, UpdateInterval: "1d"})
+			URL: strings.ReplaceAll(s.GeositeURL, "{name}", name), HTTPClient: dl.use(""), UpdateInterval: "1d"})
 	}
 	for _, name := range geoips {
 		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geoip-" + name, Format: "binary",
-			URL: strings.ReplaceAll(s.GeoIPURL, "{name}", name), DownloadDetour: detour, UpdateInterval: "1d"})
+			URL: strings.ReplaceAll(s.GeoIPURL, "{name}", name), HTTPClient: dl.use(""), UpdateInterval: "1d"})
 	}
+	ruleSets = append(ruleSets, userRuleSets(userSets, dl)...)
 
 	cfg := sbConfig{
 		Log:       sbLog{Level: logLevel(s.LogLevel), Timestamp: true},
@@ -335,6 +396,10 @@ func compile(in Input) ([]byte, error) {
 			RuleSet:               ruleSets,
 			DefaultDomainResolver: dnsDirectTag,
 		},
+	}
+	if clients := dl.clients(); len(clients) > 0 {
+		cfg.HTTPClients = clients
+		cfg.Route.DefaultHTTPClient = dl.defaultTag()
 	}
 
 	// SECURITY: a mixed inbound with no users is an open proxy. With zero
@@ -362,7 +427,17 @@ func compile(in Input) ([]byte, error) {
 		for i, d := range devices {
 			// One auth_user per emitted rule (the activity poller relies on
 			// it); inherited node/global rules are duplicated per device.
+			sniffed := false
 			for _, r := range emitted[i] {
+				if !sniffed && r.Match.UsesSniff() {
+					// v0.9: protocol / client conditions need the sniffed
+					// protocol. Sniff every connection of THIS device from
+					// here on (sniff overwrites the matched domain with the
+					// sniffed SNI / Host, so it is never done earlier or for
+					// devices that do not use these conditions).
+					rules = append(rules, sbRule{Inbound: []string{inboundTag}, AuthUser: []string{d.Username}, Action: "sniff"})
+					sniffed = true
+				}
 				rules = append(rules, buildRule(d.Username, r))
 			}
 			fb := sbRule{AuthUser: []string{d.Username}}
@@ -405,32 +480,7 @@ func compile(in Input) ([]byte, error) {
 }
 
 func buildRule(username string, r model.Rule) sbRule {
-	out := matchRule(r)
-	out.AuthUser = []string{username}
-	return out
-}
-
-// matchRule converts a rule's matchers + outbound (no auth_user / inbound).
-func matchRule(r model.Rule) sbRule {
-	m := r.Match
-	out := sbRule{
-		Domain:        lowerAll(m.Domain),
-		DomainSuffix:  lowerAll(m.DomainSuffix),
-		DomainKeyword: lowerAll(m.DomainKeyword),
-		DomainRegex:   m.DomainRegex,
-		IPCIDR:        m.IPCIDR,
-		Port:          m.Port,
-		PortRange:     m.PortRange,
-		Network:       m.Network,
-	}
-	for _, g := range m.Geosite {
-		out.RuleSet = append(out.RuleSet, "geosite-"+g)
-	}
-	for _, g := range m.GeoIP {
-		out.RuleSet = append(out.RuleSet, "geoip-"+g)
-	}
-	setAction(&out, r.Outbound)
-	return out
+	return scopedRule(sbRule{AuthUser: []string{username}}, r)
 }
 
 // lowerAll lowercases domain matcher values: sing-box lowercases the
@@ -448,8 +498,12 @@ func lowerAll(list []string) []string {
 }
 
 func setAction(r *sbRule, ref model.OutboundRef) {
-	if ref == model.OutboundBlock {
+	switch ref {
+	case model.OutboundBlock:
 		r.Action = "reject"
+		return
+	case model.OutboundDrop:
+		r.Action, r.Method = "reject", "drop"
 		return
 	}
 	r.Action = "route"

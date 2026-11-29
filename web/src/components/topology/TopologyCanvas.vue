@@ -255,6 +255,8 @@ function ariaLabel(b: TopoBox): string {
 .kind-layer.tone-node .topo-label { fill: var(--sy-signal); }
 .kind-layer.tone-global .topo-rect { fill: var(--sy-ok-soft); stroke: var(--sy-ok); }
 .kind-layer.tone-global .topo-label { fill: var(--sy-ok); }
+.kind-layer.tone-external .topo-rect { fill: var(--sy-surface); stroke: var(--sy-line-strong); }
+.kind-layer.tone-external .topo-label { fill: var(--sy-fg); }
 .kind-layer.tone-default .topo-rect { fill: var(--sy-sunken); stroke: var(--sy-line); }
 .kind-layer.tone-default .topo-label { fill: var(--sy-muted); }
 

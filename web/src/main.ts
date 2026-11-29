@@ -6,7 +6,7 @@ import { useApplyStore } from '@/stores/apply'
 import { useAuthStore } from '@/stores/auth'
 import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
-import { feedback } from '@/utils/feedback'
+import { feedback, PROBLEMS_NOTICE_KEY } from '@/utils/feedback'
 import App from './App.vue'
 import 'antdv-next/dist/reset.css'
 // Fonts are bundled (latin subsets only; CJK uses system fonts) so the UI
@@ -33,9 +33,12 @@ configureHttp({
   },
   onError: (err) => {
     if (err.problems.length) {
+      const hint = err.problems.some(p => p.includes('正则')) ? ['（正则用 Go RE2 语法：不支持 (?=…) 等前后瞻和 \\1 反向引用）'] : []
       feedback.notification.error({
+        // one key: a newer error replaces it, and 撤销修改 can close it (PROBLEMS_NOTICE_KEY)
+        key: PROBLEMS_NOTICE_KEY,
         title: err.message,
-        description: err.problems.join('\n'),
+        description: [...err.problems, ...hint].join('\n'),
         duration: 8,
         style: { whiteSpace: 'pre-line' },
       })

@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { useRelaysStore } from '@/stores/relays'
 import { relayStatusMeta } from '@/utils/relay'
+import { hasRelayRole } from '@/utils/servers'
 
 /** "经由中转机" picker: value 0 = 不经过中转 (or no choice when `noneLabel` is ''). */
 const props = withDefaults(defineProps<{
@@ -16,7 +17,8 @@ onMounted(() => { void relays.ensure() })
 
 const options = computed(() => [
   ...(props.noneLabel ? [{ label: props.noneLabel, value: 0, status: '', enabled: true }] : []),
-  ...relays.relays.map(r => ({ label: r.name, value: r.id, status: r.status, enabled: r.enabled })),
+  // v0.9: exit-only servers (no relay role) cannot chain nodes
+  ...relays.relays.filter(hasRelayRole).map(r => ({ label: r.name, value: r.id, status: r.status, enabled: r.enabled })),
 ])
 </script>
 
@@ -33,7 +35,7 @@ const options = computed(() => [
     <template #notFoundContent>
       <div class="py-2 text-center text-body-sm color-ant-text-tertiary">
         还没有中转机，
-        <router-link :to="{ name: 'relays' }">
+        <router-link :to="{ name: 'servers' }">
           去添加
         </router-link>
       </div>

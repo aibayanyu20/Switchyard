@@ -25,6 +25,7 @@ import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useUndoToast } from '@/composables/useUndoToast'
+import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useAdvanced, useAdvancedForced } from '@/stores/prefs'
 import { toDeviceCheck } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
@@ -42,6 +43,12 @@ const mobile = useMediaQuery('(max-width: 767px)')
 const { apply } = useUndoToast()
 
 const editOpen = ref(false)
+// global rules that also route this device (shown under its own 例外, so 0 例外 isn't misleading)
+const globalRules = useGlobalRulesStore()
+void globalRules.ensure()
+const inheritedGlobal = computed(() => device.value && device.value.inheritGlobalRules !== false
+  ? globalRules.rules.filter(r => r.enabled).length
+  : 0)
 const proxy = computed(() => !!device.value && hasProxyAccess(device.value))
 const viaGateway = computed(() => !!device.value && (device.value.access === 'gateway' || isGatewayIdentified(device.value)))
 /** first plain IPv4 identifier, for the per-OS commands */
@@ -269,12 +276,18 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
           :default-outbound="device.defaultOutbound"
           :saving="rulesAction.pending.value"
           :highlight="highlight"
+          :gateway="viaGateway"
+          :proxy="proxy"
           :simple="!advanced"
           :title="`例外（${ruleCount} 条）`"
           subtitle="特定网站单独指定怎么走，越靠上越优先"
+          :inherited-count="inheritedGlobal"
           @save="rulesAction.exec"
           @dirty-change="(v: boolean) => (rulesDirty = v)"
         />
+        <RouterLink v-if="inheritedGlobal > 0" :to="{ name: 'rules' }" class="sy-dd-inherited text-body-sm">
+          另外还有 {{ inheritedGlobal }} 条全局规则对这台设备生效（排在例外之后）→
+        </RouterLink>
       </div>
 
       <!-- 诊断 -->
@@ -305,6 +318,14 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
 </template>
 
 <style scoped>
+.sy-dd-inherited {
+  display: block;
+  padding: 10px 12px;
+  border: 1px dashed var(--sy-line-strong);
+  border-radius: var(--sy-radius-md);
+  color: var(--sy-muted);
+}
+.sy-dd-inherited:hover { color: var(--sy-accent); }
 .sy-dd-tabs :deep(.ant-tabs-nav) {
   margin-bottom: 16px;
 }

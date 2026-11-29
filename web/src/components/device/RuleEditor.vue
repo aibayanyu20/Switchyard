@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import type { OutboundRef, Rule } from '@/api/types'
+import type { OutboundRef, Rule, RuleMatch } from '@/api/types'
 import type { RuleContext } from '@/utils/layers'
 import type { RulePack } from '@/utils/presets'
-import { ArrowRightOutlined, SettingOutlined } from '@antdv-next/icons'
+import { ArrowRightOutlined } from '@antdv-next/icons'
 import { computed, ref, useTemplateRef, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import OutboundTag from '@/components/common/OutboundTag.vue'
@@ -11,7 +11,7 @@ import UnsavedBar from '@/components/ui/UnsavedBar.vue'
 import { countChanges } from '@/composables/useDraft'
 import { useNodesStore } from '@/stores/nodes'
 import { useAdvanced } from '@/stores/prefs'
-import { feedback } from '@/utils/feedback'
+import { closeProblemsNotice, feedback } from '@/utils/feedback'
 import { rulesSnapshot } from '@/utils/layers'
 import { addPack } from '@/utils/presets'
 import { cloneRules } from '@/utils/rules'
@@ -46,7 +46,13 @@ const props = withDefaults(defineProps<{
   modeToggle?: boolean
   /** v0.8: the parent renders its own UnsavedBar (use the exposed save / undo / count) */
   hideSaveBar?: boolean
-}>(), { defaultOutbound: undefined, context: 'device', highlight: null, title: undefined, subtitle: undefined, bare: false, simple: false, modeToggle: true, hideSaveBar: false })
+  /** v0.9 device rules: reached through 旁路由 (ICMP / source conditions apply) */
+  gateway?: boolean
+  /** v0.9 device rules: has a proxy account */
+  proxy?: boolean
+  /** device rules: enabled global rules that also apply to this device (empty-state wording) */
+  inheritedCount?: number
+}>(), { defaultOutbound: undefined, context: 'device', highlight: null, title: undefined, subtitle: undefined, bare: false, simple: false, modeToggle: true, hideSaveBar: false, gateway: undefined, proxy: undefined, inheritedCount: 0 })
 const emit = defineEmits<{ save: [rules: Rule[]], dirtyChange: [dirty: boolean] }>()
 
 const nodesStore = useNodesStore()
@@ -88,20 +94,31 @@ const labels = computed(() => LABELS[props.context])
 const editOpen = ref(false)
 const editingUid = ref<number | null>(null)
 const editingRule = computed(() => items.value.find(i => i.uid === editingUid.value)?.rule ?? null)
+/** v0.9: conditions handed over from the simple input (「用高级编辑」) */
+const startMatch = ref<RuleMatch | null>(null)
+const startOutbound = ref<OutboundRef>()
 
-function openNew() {
+/** 高级编辑 from the simple input: a new rule starting from what was typed */
+function openAdvanced(match: RuleMatch | null, outbound: OutboundRef) {
   editingUid.value = null
+  startMatch.value = match
+  startOutbound.value = outbound
   editOpen.value = true
 }
 function openEdit(uid: number) {
   editingUid.value = uid
+  startMatch.value = null
   editOpen.value = true
 }
 function onSaveRule(r: Rule) {
   const i = items.value.findIndex(x => x.uid === editingUid.value)
-  if (i >= 0)
+  if (i >= 0) {
     items.value[i] = { uid: items.value[i]!.uid, rule: r }
-  else items.value.push({ uid: ++uidSeq, rule: r })
+    return
+  }
+  // new rules go first, like the simple input, so they win over broader ones below
+  items.value.unshift({ uid: ++uidSeq, rule: r })
+  feedback.message.success('已添加到第 1 条，点「保存并生效」后生效')
 }
 /** 智能输入: new rules go first so they win over broader ones below */
 function onSmartAdd(r: Rule) {
@@ -124,6 +141,7 @@ function toggleAt(i: number, enabled: boolean) {
   items.value[i]!.rule.enabled = enabled
 }
 function undo() {
+  closeProblemsNotice()
   items.value = toItems(props.rules)
   jsonProblems.value = []
   jsonKey.value++
@@ -203,17 +221,9 @@ const canDrag = computed(() => items.value.length >= 2)
       />
 
       <div v-else class="sy-stack">
-        <SmartRuleInput ref="smart" :default-outbound="defaultOutbound" :context="context" @add="onSmartAdd" />
+        <SmartRuleInput ref="smart" :default-outbound="defaultOutbound" :context="context" @add="onSmartAdd" @advanced="openAdvanced" />
         <div class="sy-re-packs">
           <QuickPacks :rules="items.map(i => i.rule)" :default-outbound="defaultOutbound" :context="context" @add="onPackAdd" />
-          <a-tooltip v-if="!simple" title="手动填写所有匹配条件（域名正则、协议等）">
-            <a-button size="small" type="text" @click="openNew">
-              <template #icon>
-                <SettingOutlined />
-              </template>
-              高级添加
-            </a-button>
-          </a-tooltip>
         </div>
 
         <div>
@@ -234,7 +244,10 @@ const canDrag = computed(() => items.value.length >= 2)
             />
           </VueDraggable>
           <div v-if="!items.length" class="sy-re-empty text-body-sm">
-            <template v-if="context === 'device'">
+            <template v-if="context === 'device' && inheritedCount > 0">
+              这台设备还没有自己的例外，网站会先按 {{ inheritedCount }} 条全局规则走，其余按默认方式走。
+            </template>
+            <template v-else-if="context === 'device'">
               还没有例外，所有网站都按默认方式走。
             </template>
             <template v-else>
@@ -265,7 +278,17 @@ const canDrag = computed(() => items.value.length >= 2)
 
     <UnsavedBar v-if="!hideSaveBar" :count="count" :saving="saving" @undo="undo" @save="save" />
 
-    <RuleEditModal v-model:open="editOpen" :rule="editingRule" :default-outbound="context === 'node' ? defaultOutbound : undefined" @save="onSaveRule" />
+    <RuleEditModal
+      v-model:open="editOpen"
+      :rule="editingRule"
+      :default-outbound="context === 'node' ? defaultOutbound : undefined"
+      :context="context"
+      :gateway="gateway"
+      :proxy="proxy"
+      :initial-match="startMatch"
+      :initial-outbound="startOutbound"
+      @save="onSaveRule"
+    />
   </div>
 </template>
 

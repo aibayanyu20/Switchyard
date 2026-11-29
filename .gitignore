@@ -9,3 +9,4 @@
 /dist/
 /cmd/switchyard/switchyard
 /switchyard
+/internal/relay/agentbin/sy-agent-*

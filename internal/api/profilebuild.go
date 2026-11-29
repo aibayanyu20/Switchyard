@@ -1,0 +1,206 @@
+package api
+
+// Building the client-neutral subscribe.Profile of one subscriber.
+
+import (
+	"context"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"switchyard/internal/compiler"
+	"switchyard/internal/extsub"
+	"switchyard/internal/model"
+	"switchyard/internal/relay"
+	"switchyard/internal/subscribe"
+)
+
+func init() { subscribe.MatchJSON = compiler.MatchJSON }
+
+// globalTarget maps a local rule outbound to a subscription target.
+func globalTarget(ref model.OutboundRef, nodes map[int64]model.Node) string {
+	switch ref {
+	case model.OutboundDirect:
+		return subscribe.OutDirect
+	case model.OutboundBlock:
+		return subscribe.OutBlock
+	case model.OutboundDrop:
+		return subscribe.OutDrop
+	}
+	if id, ok := ref.NodeID(); ok {
+		if n, ok := nodes[id]; ok {
+			if n.ServerID != nil {
+				return subscribe.ServerTarget(*n.ServerID)
+			}
+			if n.ExtSubID != nil {
+				return subscribe.ExtTarget(*n.ExtSubID)
+			}
+		}
+	}
+	return subscribe.OutProxy
+}
+
+// buildProfile assembles everything subscriber x gets. base / token build
+// the rule-set URLs.
+func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, token string) (subscribe.Profile, error) {
+	var p subscribe.Profile
+	st, err := s.st.GetSettings(ctx)
+	if err != nil {
+		return p, err
+	}
+	rls, err := s.st.ListRelays(ctx)
+	if err != nil {
+		return p, err
+	}
+	nodes, err := s.st.ListNodes(ctx)
+	if err != nil {
+		return p, err
+	}
+	byID := map[int64]model.Node{}
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	// only stored credentials: an inbound whose subscriber credentials were
+	// never deployed is not on the server yet
+	creds := s.storedCreds(x)
+	p.Name = x.Name
+	for _, r := range rls {
+		if !r.IsExit() || !r.Enabled || !x.UsesServer(r.ID) || r.DeployedAt == nil {
+			continue
+		}
+		sec, err := s.sealer.OpenSecrets(r.ID, r.InboundSecrets)
+		if err != nil {
+			continue
+		}
+		view := relay.UserView(r, sec, creds)
+		for _, sp := range relay.SortedInbounds(r) {
+			if _, ok := view.Inbounds[sp.Key]; !ok {
+				continue
+			}
+			ob, wr, err := relay.ClientOutbound(r, sp, view)
+			if err != nil {
+				continue
+			}
+			name := r.Name + " · " + relay.InboundLabel(sp)
+			for _, n := range nodes {
+				if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key {
+					name = n.Name
+				}
+			}
+			px := subscribe.Proxy{Name: name, Outbound: ob, Wrapper: wr, ServerID: r.ID, ServerName: r.Name}
+			if links, _ := ShareLinks(r, sp, view, name); len(links) > 0 {
+				px.Link = links[0].Text
+			}
+			if sp.Security == "tls" && sp.TLSMode != "acme" && sp.Protocol != "naive" && sec.Cert != nil {
+				px.CertSHA256 = relay.CertDERSHA256(sec.Cert.CertPEM)
+			}
+			p.Proxies = append(p.Proxies, px)
+		}
+	}
+	var ext []subscribe.ExtSource
+	if x.IncludeExternal {
+		subs, err := s.st.ListExternalSubs(ctx)
+		if err != nil {
+			return p, err
+		}
+		for _, e := range subs {
+			if !e.Enabled {
+				continue
+			}
+			src := subscribe.ExtSource{ID: e.ID, Name: e.Name}
+			for _, n := range nodes {
+				if n.ExtSubID != nil && *n.ExtSubID == e.ID && n.Enabled && !n.ExtRemoved {
+					src.Proxies = append(src.Proxies, subscribe.Proxy{Name: n.Name, Outbound: n.Outbound, Wrapper: n.Wrapper, Link: n.ShareLink})
+				}
+			}
+			if e.ImportRules {
+				rules, err := s.st.ExtRules(ctx, e.ID)
+				if err != nil {
+					return p, err
+				}
+				groups, err := s.st.ExtGroups(ctx, e.ID)
+				if err != nil {
+					return p, err
+				}
+				self := subscribe.ExtTarget(e.ID)
+				for _, m := range extsub.Resolve(rules, groups, self) {
+					src.Rules = append(src.Rules, subscribe.Rule{Match: m.Match, Target: m.Target, Note: m.Raw})
+				}
+				src.Final = extsub.TargetOf(e.FinalGroup, groups, self)
+			}
+			ext = append(ext, src)
+		}
+	}
+	var profRules, globalRules []subscribe.Rule
+	final := ""
+	if x.RuleProfileID != nil {
+		prof, err := s.st.GetRuleProfile(ctx, *x.RuleProfileID)
+		if err == nil {
+			for _, r := range prof.Rules {
+				if r.Enabled {
+					profRules = append(profRules, subscribe.Rule{Match: r.Match, Target: r.Target, Note: r.Note})
+				}
+			}
+			final = prof.FinalTarget
+			if prof.InheritGlobal {
+				g, err := s.st.GetGlobalRules(ctx)
+				if err != nil {
+					return p, err
+				}
+				for _, r := range g {
+					if r.Enabled {
+						globalRules = append(globalRules, subscribe.Rule{Match: r.Match, Target: globalTarget(r.Outbound, byID), Note: r.Note})
+					}
+				}
+			}
+		}
+	}
+	p.External = ext
+	p.Rules, p.Final = subscribe.Merge(profRules, globalRules, ext, final)
+	p.GeositeURL, p.GeoIPURL, p.TestURL = st.GeositeURL, st.GeoIPURL, st.LatencyTestURL
+	p.UserRuleSets = map[string]subscribe.RuleSetRef{}
+	for _, rs := range st.RuleSets {
+		ref := subscribe.RuleSetRef{Name: rs.Name}
+		switch rs.Kind {
+		case model.RuleSetRemote:
+			f := rs.Format
+			if f == "" {
+				f = "binary"
+				if strings.HasSuffix(strings.ToLower(rs.URL), ".json") {
+					f = "source"
+				}
+			}
+			ref.SingBox = map[string]any{"type": "remote", "format": f, "url": rs.URL, "download_detour": subscribe.GroupSelect, "update_interval": "1d"}
+		case model.RuleSetInline:
+			var rules []any
+			for _, m := range rs.Rules {
+				rules = append(rules, compiler.MatchJSON(m))
+			}
+			ref.SingBox = map[string]any{"type": "inline", "rules": rules}
+		}
+		p.UserRuleSets[rs.Name] = ref
+	}
+	p.RuleSetURL = func(name, format string) string {
+		if format == "shadowrocket-conf" {
+			return base + "/sub/" + token + "/" + subscribe.TargetShadowrocket
+		}
+		return base + "/sub/" + token + "/rules/" + url.PathEscape(name) + "." + format
+	}
+	p.UpdateHours = 12
+	return p, nil
+}
+
+// subscriptionUserinfo is the subscription-userinfo header of x.
+func (s *Server) subscriptionUserinfo(ctx context.Context, x model.Subscriber) string {
+	up, down, _ := s.st.SubscriberPeriodUsage(ctx, x.ID, x.PeriodStart)
+	parts := []string{"upload=" + strconv.FormatInt(up, 10), "download=" + strconv.FormatInt(down, 10)}
+	if x.QuotaBytes > 0 {
+		parts = append(parts, "total="+strconv.FormatInt(x.QuotaBytes, 10))
+	} else {
+		parts = append(parts, "total=0")
+	}
+	if x.ExpiresAt != nil {
+		parts = append(parts, "expire="+strconv.FormatInt(x.ExpiresAt.Unix(), 10))
+	}
+	return strings.Join(parts, "; ")
+}

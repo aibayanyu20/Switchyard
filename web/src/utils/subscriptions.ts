@@ -1,0 +1,352 @@
+// v0.10 订阅用户 / 规则方案 / 外部订阅 / 提醒: pure wording and conversion helpers.
+// No Vue / API imports (unit-tested with node:test).
+
+import type { Alert, ExtUserinfo, SubFormat, Subscriber, SubTarget, UsageSubscriberRow } from '../api/types.ts'
+import type { Tone, ToneLabel } from './status.ts'
+
+export const GB = 1024 ** 3
+
+/** bytes → GB for a quota input (0 stays 0 = unlimited); rounded to 2 decimals */
+export function bytesToGb(b: number | null | undefined): number {
+  if (!b || b <= 0)
+    return 0
+  return Math.round((b / GB) * 100) / 100
+}
+
+/** GB (may be fractional) → bytes; empty / ≤ 0 = 0 (unlimited) */
+export function gbToBytes(gb: number | null | undefined): number {
+  if (!gb || !Number.isFinite(gb) || gb <= 0)
+    return 0
+  return Math.round(gb * GB)
+}
+
+// ---------------------------------------------------------------------------
+// subscriber status
+// ---------------------------------------------------------------------------
+
+type StatusInput = Pick<Subscriber, 'enabled' | 'pausedReason'> & Partial<Pick<Subscriber, 'active' | 'expiresAt'>>
+
+/** 正常 / 已暂停（流量用完 / 已到期）/ 已停用 */
+export function subscriberStatus(s: StatusInput, now = Date.now()): ToneLabel {
+  if (!s.enabled)
+    return { tone: 'neutral', label: '已停用' }
+  if (s.pausedReason === 'quota')
+    return { tone: 'bad', label: '已暂停（流量用完）' }
+  const expired = s.pausedReason === 'expired' || (!!s.expiresAt && Date.parse(s.expiresAt) <= now)
+  if (expired)
+    return { tone: 'bad', label: '已暂停（已到期）' }
+  if (s.active === false)
+    return { tone: 'warn', label: '已暂停' }
+  return { tone: 'ok', label: '正常' }
+}
+
+/** 0..100 share of the quota used (0 when unlimited) */
+export function quotaPercent(used: number, quota: number): number {
+  if (!quota || quota <= 0)
+    return 0
+  return Math.min(100, Math.max(0, Math.round((used / quota) * 100)))
+}
+
+/** progress tone for a quota bar */
+export function quotaTone(pct: number): Tone {
+  if (pct >= 100)
+    return 'bad'
+  if (pct >= 80)
+    return 'warn'
+  return 'ok'
+}
+
+/** "到期：2026-12-31（还剩 32 天）" pieces: '' = never */
+export function expiryText(iso: string | null | undefined, now = Date.now()): { date: string, left: string, tone: Tone } {
+  if (!iso)
+    return { date: '', left: '长期有效', tone: 'neutral' }
+  const t = Date.parse(iso)
+  if (Number.isNaN(t))
+    return { date: '', left: '长期有效', tone: 'neutral' }
+  const d = new Date(t)
+  const p = (x: number) => String(x).padStart(2, '0')
+  const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  const days = Math.ceil((t - now) / 86_400_000)
+  if (t <= now)
+    return { date, left: '已到期', tone: 'bad' }
+  if (days <= 7)
+    return { date, left: `还剩 ${days} 天`, tone: 'warn' }
+  return { date, left: `还剩 ${days} 天`, tone: 'neutral' }
+}
+
+/** Short client name from a User-Agent ("Clash Verge Rev", "Shadowrocket", …); '' for none. */
+export function clientName(ua: string | null | undefined): string {
+  const u = (ua ?? '').trim()
+  if (!u)
+    return ''
+  const l = u.toLowerCase()
+  if (l.includes('clash-verge') || l.includes('clash verge'))
+    return 'Clash Verge'
+  if (l.includes('mihomo') || l.includes('clash.meta') || l.includes('clashmeta'))
+    return 'Clash Meta'
+  if (l.includes('stash'))
+    return 'Stash'
+  if (l.includes('clash'))
+    return 'Clash'
+  if (l.includes('shadowrocket'))
+    return 'Shadowrocket'
+  if (l.includes('quantumult'))
+    return 'Quantumult X'
+  if (l.includes('sing-box') || l.includes('sfi') || l.includes('sfa') || l.includes('sfm'))
+    return 'sing-box'
+  if (l.includes('v2rayn'))
+    return 'v2rayN'
+  if (l.includes('curl'))
+    return 'curl'
+  return u.length > 24 ? `${u.slice(0, 24)}…` : u
+}
+
+// ---------------------------------------------------------------------------
+// subscription targets (rule profiles, external groups)
+// ---------------------------------------------------------------------------
+
+export interface NameLookup {
+  server?: (id: number) => string | undefined
+  ext?: (id: number) => string | undefined
+}
+
+const FIXED_TARGETS: Readonly<Record<string, string>> = {
+  proxy: '节点选择',
+  auto: '自动选择',
+  direct: '直连',
+  block: '拒绝',
+  drop: '丢弃',
+}
+
+/** "节点选择" / "服务器：东京VPS" / "外部订阅：某机场" / "#3（已删除）" */
+export function subTargetLabel(t: string | null | undefined, names: NameLookup = {}): string {
+  const v = t ?? ''
+  if (!v)
+    return '自动'
+  if (FIXED_TARGETS[v])
+    return FIXED_TARGETS[v]
+  const m = /^(server|ext):(\d+)$/.exec(v)
+  if (m) {
+    const id = Number(m[2])
+    const n = m[1] === 'server' ? names.server?.(id) : names.ext?.(id)
+    return `${m[1] === 'server' ? '服务器' : '外部订阅'}：${n ?? `#${id}（已删除）`}`
+  }
+  return v
+}
+
+export function subTargetKind(t: string | null | undefined): 'proxy' | 'direct' | 'block' {
+  if (t === 'direct')
+    return 'direct'
+  if (t === 'block' || t === 'drop')
+    return 'block'
+  return 'proxy'
+}
+
+const TARGET_RE = /^(?:proxy|auto|direct|block|drop|server:\d+|ext:\d+)$/
+export function isSubTarget(t: string): t is SubTarget {
+  return TARGET_RE.test(t)
+}
+
+export interface TargetOption { label: string, value: string }
+export interface TargetOptionGroup { label: string, options: TargetOption[] }
+
+/** select options: 内置 → 我的服务器 → 外部订阅 */
+export function subTargetOptions(
+  servers: readonly { id: number, name: string }[],
+  exts: readonly { id: number, name: string }[],
+  opts: { auto?: boolean, autoLabel?: string } = {},
+): TargetOptionGroup[] {
+  const builtin: TargetOption[] = [
+    ...(opts.auto ? [{ label: opts.autoLabel ?? '自动', value: '' }] : []),
+    ...Object.entries(FIXED_TARGETS).map(([value, label]) => ({ label, value })),
+  ]
+  const out: TargetOptionGroup[] = [{ label: '内置', options: builtin }]
+  if (servers.length)
+    out.push({ label: '某台服务器', options: servers.map(s => ({ label: s.name, value: `server:${s.id}` })) })
+  if (exts.length)
+    out.push({ label: '某个外部订阅', options: exts.map(e => ({ label: e.name, value: `ext:${e.id}` })) })
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// client how-to
+// ---------------------------------------------------------------------------
+
+export interface ClientGuide {
+  key: string
+  name: string
+  /** URL kinds to show, in order (with a label each) */
+  links: { kind: 'auto' | SubFormat, label: string }[]
+  steps: string[]
+}
+
+export const CLIENT_GUIDES: readonly ClientGuide[] = [
+  {
+    key: 'clash',
+    name: 'Clash Verge Rev / Clash Meta',
+    links: [{ kind: 'auto', label: '订阅链接' }],
+    steps: ['打开「订阅」，粘贴链接后点「导入」', '选中这个订阅，打开「系统代理」即可'],
+  },
+  {
+    key: 'shadowrocket',
+    name: 'Shadowrocket（小火箭）',
+    links: [{ kind: 'auto', label: '节点订阅' }, { kind: 'shadowrocket', label: '分流配置' }],
+    steps: ['首页右上角「+」→ 类型选 Subscribe，粘贴「节点订阅」', '「配置」页右上角「+」，粘贴「分流配置」并下载，点它选「使用配置」'],
+  },
+  {
+    key: 'quanx',
+    name: 'Quantumult X',
+    links: [{ kind: 'quanx', label: '订阅链接' }],
+    steps: ['右下角风车 →「配置文件」→「下载」，粘贴链接', '回到首页打开开关'],
+  },
+  {
+    key: 'singbox',
+    name: 'sing-box（SFI / SFA / SFM）',
+    links: [{ kind: 'singbox', label: '订阅链接' }],
+    steps: ['「Profiles」→「New Profile」，类型选 Remote，粘贴链接', '回到「Dashboard」选中并启动'],
+  },
+]
+
+export const PREVIEW_TABS: readonly { key: SubFormat, label: string, language: 'json' | 'plaintext' }[] = [
+  { key: 'clash', label: 'Clash', language: 'plaintext' },
+  { key: 'shadowrocket', label: 'Shadowrocket', language: 'plaintext' },
+  { key: 'quanx', label: 'Quantumult X', language: 'plaintext' },
+  { key: 'singbox', label: 'sing-box', language: 'json' },
+]
+
+/** where a preview warning came from: "规则方案 #3" / "全局规则 #2" / "外部订阅「X」#5" / "" */
+export function warningLayerText(layer: string, index: number, extName?: (id: number) => string | undefined): string {
+  const n = index >= 0 ? ` #${index + 1}` : ''
+  if (layer === 'profile')
+    return `规则方案${n}`
+  if (layer === 'global')
+    return `全局规则${n}`
+  const m = /^external:(\d+)$/.exec(layer)
+  if (m)
+    return `外部订阅「${extName?.(Number(m[1])) ?? `#${m[1]}`}」${n}`
+  return ''
+}
+
+// ---------------------------------------------------------------------------
+// external subscriptions
+// ---------------------------------------------------------------------------
+
+/** provider usage: used / total / expiry from subscription-userinfo */
+export function userinfoSummary(u: ExtUserinfo | null | undefined): { used: number, total: number, pct: number, expire: string } | null {
+  if (!u)
+    return null
+  const used = (u.upload || 0) + (u.download || 0)
+  const total = u.total || 0
+  let expire = ''
+  if (u.expire > 0) {
+    const d = new Date(u.expire * 1000)
+    const p = (x: number) => String(x).padStart(2, '0')
+    expire = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  }
+  return { used, total, pct: quotaPercent(used, total), expire }
+}
+
+/** "每 12 小时" / "每 30 分钟" / "每 2 天" */
+export function intervalText(min: number): string {
+  if (min >= 1440 && min % 1440 === 0)
+    return `每 ${min / 1440} 天`
+  if (min >= 60 && min % 60 === 0)
+    return `每 ${min / 60} 小时`
+  return `每 ${min} 分钟`
+}
+
+export const INTERVAL_OPTIONS = [
+  { label: '每小时', value: 60 },
+  { label: '每 6 小时', value: 360 },
+  { label: '每 12 小时（推荐）', value: 720 },
+  { label: '每天', value: 1440 },
+  { label: '每 3 天', value: 4320 },
+  { label: '每周', value: 10080 },
+]
+
+// ---------------------------------------------------------------------------
+// alerts
+// ---------------------------------------------------------------------------
+
+export function alertTone(level: Alert['level']): Tone {
+  return level === 'crit' ? 'bad' : level === 'warn' ? 'warn' : 'info'
+}
+
+export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
+  quota_near: '流量快用完',
+  quota_used: '流量用完',
+  expire_near: '快到期',
+  expired: '已到期',
+  sharing: '疑似共享',
+  server_quota: '服务器流量',
+  agent_stale: '用量采集中断',
+  cert_expiring: '证书快过期',
+  ext_failed: '外部订阅更新失败',
+  ext_low: '外部订阅快用完',
+}
+
+/** what the alert is about: { kind, id } of its ref ("server:2/trojan" → server 2) */
+export function alertRef(ref: string): { kind: 'subscriber' | 'server' | 'ext' | '', id: number } {
+  const m = /^(subscriber|server|ext):(\d+)/.exec(ref)
+  if (!m)
+    return { kind: '', id: 0 }
+  return { kind: m[1] as 'subscriber' | 'server' | 'ext', id: Number(m[2]) }
+}
+
+// ---------------------------------------------------------------------------
+// tables
+// ---------------------------------------------------------------------------
+
+export type UsageSortKey = 'name' | 'periodUsed' | 'range' | 'expiresAt' | 'lastActive' | 'peakIps24h'
+
+/** comparator for the 用户表 (nulls last, then by name) */
+export function compareUsageRows(a: UsageSubscriberRow, b: UsageSubscriberRow, key: UsageSortKey): number {
+  const num = (r: UsageSubscriberRow): number | null => {
+    switch (key) {
+      case 'periodUsed':
+        return r.periodUsed
+      case 'range':
+        return r.rangeUp + r.rangeDown
+      case 'peakIps24h':
+        return r.peakIps24h
+      case 'expiresAt':
+        return r.expiresAt ? Date.parse(r.expiresAt) : null
+      case 'lastActive':
+        return r.lastActive ? Date.parse(r.lastActive) : null
+      default:
+        return null
+    }
+  }
+  if (key === 'name')
+    return a.name.localeCompare(b.name, 'zh-CN')
+  const x = num(a)
+  const y = num(b)
+  if (x === null && y === null)
+    return a.name.localeCompare(b.name, 'zh-CN')
+  if (x === null)
+    return 1
+  if (y === null)
+    return -1
+  return x - y
+}
+
+/** "2026-12-31T23:59:59+08:00"-style end of a local date picked in the UI (YYYY-MM-DD) */
+export function endOfLocalDay(date: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!m)
+    return ''
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59)
+  return d.toISOString()
+}
+
+/** local YYYY-MM-DD of an ISO time ('' for none) */
+export function localDate(iso: string | null | undefined): string {
+  if (!iso)
+    return ''
+  const t = Date.parse(iso)
+  if (Number.isNaN(t))
+    return ''
+  const d = new Date(t)
+  const p = (x: number) => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}

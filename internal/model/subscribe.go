@@ -1,0 +1,222 @@
+package model
+
+// v0.10: subscribers, rule profiles, external subscriptions, usage
+// (docs/plan-servers-subscriptions.md §5–§7).
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Subscriber pause reasons.
+const (
+	PauseNone    = ""
+	PauseQuota   = "quota"
+	PauseExpired = "expired"
+)
+
+// Subscriber is one person who gets a subscription URL.
+type Subscriber struct {
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Note            string     `json:"note"`
+	RuleProfileID   *int64     `json:"ruleProfileId"`
+	Enabled         bool       `json:"enabled"`
+	ExpiresAt       *time.Time `json:"expiresAt"`
+	QuotaBytes      int64      `json:"quotaBytes"`    // 0 = unlimited
+	QuotaResetDay   int        `json:"quotaResetDay"` // 0 = never; 1..28 = day of month
+	PeriodStart     time.Time  `json:"periodStart"`   // start of the current quota period
+	PausedReason    string     `json:"pausedReason"`  // "" | quota | expired
+	IncludeExternal bool       `json:"includeExternal"`
+	AllServers      bool       `json:"allServers"`
+	ServerIDs       []int64    `json:"serverIds"` // when !AllServers
+	LastFetchAt     *time.Time `json:"lastFetchAt"`
+	LastFetchUA     string     `json:"lastFetchUa"`
+	LastFetchIP     string     `json:"lastFetchIp"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+	// server-side only
+	TokenSealed   []byte `json:"-"`
+	TokenHash     string `json:"-"`
+	SecretsSealed []byte `json:"-"`
+}
+
+// Active reports whether s may connect (enabled, not paused, not expired at now).
+func (s Subscriber) Active(now time.Time) bool {
+	if !s.Enabled || s.PausedReason != "" {
+		return false
+	}
+	return s.ExpiresAt == nil || now.Before(*s.ExpiresAt)
+}
+
+// UsesServer reports whether s may use server id.
+func (s Subscriber) UsesServer(id int64) bool {
+	if s.AllServers {
+		return true
+	}
+	for _, x := range s.ServerIDs {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// RuleProfile is a set of subscription rules.
+type RuleProfile struct {
+	ID            int64         `json:"id"`
+	Name          string        `json:"name"`
+	InheritGlobal bool          `json:"inheritGlobal"`
+	FinalTarget   string        `json:"finalTarget"` // "" = external MATCH, then proxy
+	Rules         []ProfileRule `json:"rules"`
+	CreatedAt     time.Time     `json:"createdAt"`
+	UpdatedAt     time.Time     `json:"updatedAt"`
+}
+
+// ProfileRule is one subscription rule (Target: proxy auto direct block
+// drop server:<id> ext:<id>).
+type ProfileRule struct {
+	ID      int64     `json:"id"`
+	Enabled bool      `json:"enabled"`
+	Match   RuleMatch `json:"match"`
+	Target  string    `json:"target"`
+	Note    string    `json:"note"`
+}
+
+// SubUserinfo is a subscription-userinfo header.
+type SubUserinfo struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire"`
+}
+
+// ExternalSub is a third-party subscription refreshed periodically.
+type ExternalSub struct {
+	ID          int64           `json:"id"`
+	Name        string          `json:"name"`
+	URLHint     string          `json:"urlHint"` // masked URL for display
+	UA          string          `json:"ua"`      // "" = Settings.SubscriptionUA
+	IntervalMin int             `json:"intervalMin"`
+	Enabled     bool            `json:"enabled"`
+	Position    int             `json:"position"`
+	ImportRules bool            `json:"importRules"`
+	ApplyLocal  bool            `json:"applyLocal"` // its rules also route local devices (external layer)
+	FinalGroup  string          `json:"finalGroup"` // its MATCH policy (their group name)
+	LastFetchAt *time.Time      `json:"lastFetchAt"`
+	LastOKAt    *time.Time      `json:"lastOkAt"`
+	LastError   string          `json:"lastError"`
+	LastResult  json.RawMessage `json:"lastResult"` // {"added":n,"updated":n,"removed":n,"disabled":n,"rules":n,"warnings":n}
+	Userinfo    *SubUserinfo    `json:"userinfo"`
+	NodeCount   int             `json:"nodeCount"`
+	RuleCount   int             `json:"ruleCount"`
+	WarnCount   int             `json:"warnCount"`
+	CreatedAt   time.Time       `json:"createdAt"`
+	UpdatedAt   time.Time       `json:"updatedAt"`
+	// server-side only
+	URLSealed []byte `json:"-"`
+}
+
+// ExtGroup maps one of their policy groups to our target.
+type ExtGroup struct {
+	Name   string `json:"name"`
+	Target string `json:"target"` // direct block drop proxy auto server:<id> ext:<id>
+	Auto   bool   `json:"auto"`   // still the automatic default (refresh may re-guess it)
+	Hint   string `json:"hint"`   // e.g. "成员全是 DIRECT"
+}
+
+// ExtRule is one imported rule: the original line and its conversion.
+type ExtRule struct {
+	ID       int64      `json:"id"`
+	Position int        `json:"position"`
+	Raw      string     `json:"raw"`
+	Match    *RuleMatch `json:"match"` // nil = skipped
+	Group    string     `json:"group"` // their policy
+	Warning  string     `json:"warning"`
+}
+
+// ExtRuleProvider is one of their rule-providers.
+type ExtRuleProvider struct {
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Behavior string `json:"behavior"` // domain | ipcidr | classical
+	Format   string `json:"format"`   // yaml | text | mrs
+	Path     string `json:"path,omitempty"`
+	Interval int    `json:"interval,omitempty"`
+}
+
+// ExtNode is one parsed node of a refresh.
+type ExtNode struct {
+	Key       string
+	Name      string
+	Outbound  json.RawMessage
+	ShareLink string
+}
+
+// ExtRefresh is what one successful refresh stores.
+type ExtRefresh struct {
+	Nodes      []ExtNode
+	Rules      []ExtRule
+	Groups     []ExtGroup // automatic guesses; user-set targets are kept
+	Providers  []ExtRuleProvider
+	FinalGroup string
+	Userinfo   *SubUserinfo
+}
+
+// ExtRefreshResult counts what a refresh changed.
+type ExtRefreshResult struct {
+	Added    int `json:"added"`
+	Updated  int `json:"updated"`
+	Removed  int `json:"removed"`
+	Disabled int `json:"disabled"` // vanished but referenced
+	Rules    int `json:"rules"`
+	Warnings int `json:"warnings"`
+}
+
+// UsagePoint is one bucket of a usage series.
+type UsagePoint struct {
+	At    time.Time `json:"at"`
+	Key   int64     `json:"key"` // subscriber id (0 = 本机) or server id
+	Up    int64     `json:"up"`
+	Down  int64     `json:"down"`
+	Conns int64     `json:"conns"`
+	IPs   int       `json:"ips"`
+}
+
+// ServerTrafficPoint is one bucket of interface traffic.
+type ServerTrafficPoint struct {
+	At       time.Time `json:"at"`
+	ServerID int64     `json:"serverId"`
+	RX       int64     `json:"rx"`
+	TX       int64     `json:"tx"`
+}
+
+// FetchLog is one subscription fetch.
+type FetchLog struct {
+	ID           int64     `json:"id"`
+	SubscriberID int64     `json:"subscriberId"`
+	At           time.Time `json:"at"`
+	IP           string    `json:"ip"`
+	UA           string    `json:"ua"`
+	Target       string    `json:"target"`
+	Status       int       `json:"status"`
+}
+
+// Alert levels.
+const (
+	AlertInfo = "info"
+	AlertWarn = "warn"
+	AlertCrit = "crit"
+)
+
+// Alert is one reminder on the usage workbench.
+type Alert struct {
+	ID         int64      `json:"id"`
+	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low
+	Ref        string     `json:"ref"`  // "subscriber:3", "server:2", "ext:1"
+	Level      string     `json:"level"`
+	Message    string     `json:"message"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
+	ResolvedAt *time.Time `json:"resolvedAt"`
+}

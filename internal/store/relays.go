@@ -7,8 +7,10 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,7 +22,8 @@ const kvInstanceID = "instance_id"
 
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
-	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at`
+	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -57,11 +60,31 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 		delay              sql.NullInt64
 		enabled            int
 		createdAt, updated string
+		roleRelay, fwAuto  int
+		allowPriv          int
+		inbounds           string
+		secrets            []byte
+		via                sql.NullInt64
 	)
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
-		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated); err != nil {
+		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash); err != nil {
 		return r, err
+	}
+	r.RoleRelay, r.FirewallAuto, r.ExitAllowPrivate = roleRelay != 0, fwAuto != 0, allowPriv != 0
+	r.Inbounds = []model.InboundSpec{}
+	if inbounds != "" {
+		if err := json.Unmarshal([]byte(inbounds), &r.Inbounds); err != nil {
+			return r, fmt.Errorf("relay %d: inbounds: %w", r.ID, err)
+		}
+	}
+	if len(secrets) > 0 {
+		r.InboundSecrets = secrets
+	}
+	if via.Valid {
+		v := via.Int64
+		r.ViaRelayID = &v
 	}
 	r.AuthType = model.RelayAuthType(auth)
 	r.Status = model.RelayStatus(status)
@@ -134,6 +157,9 @@ func (s *Store) createRelay(ctx context.Context, r model.Relay) (model.Relay, er
 	if r.Status == "" {
 		r.Status = model.RelayNew
 	}
+	if !r.RoleRelay && len(r.Inbounds) == 0 {
+		r.RoleRelay = true // a record without exit inbounds is a relay (pre-v0.9 callers)
+	}
 	var result model.Relay
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		t := fmtTime(now())
@@ -145,15 +171,25 @@ func (s *Store) createRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		if r.LastDelayMs != nil {
 			delay = *r.LastDelayMs
 		}
+		inb, err := inboundsJSON(r.Inbounds)
+		if err != nil {
+			return err
+		}
+		if err := checkDuplicateHost(ctx, tx, r.Host, r.SSHPort, 0); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO relays (name, host, ssh_port, ssh_user, auth_type, credentials,
 			host_key_fp, server_address, protocol, method, listen_port, psk, status, status_message, arch, os,
-			singbox_version, deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			singbox_version, deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
+			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.Name, r.Host, r.SSHPort, r.SSHUser, string(r.AuthType), creds, r.HostKeyFingerprint, r.ServerAddress,
 			r.Protocol, r.Method, r.ListenPort, r.Key, string(r.Status), r.StatusMessage, r.Arch, r.OS,
-			r.SingBoxVersion, optTime(r.DeployedAt), optTime(r.LastCheckAt), delay, b2i(r.Enabled), t, t)
+			r.SingBoxVersion, optTime(r.DeployedAt), optTime(r.LastCheckAt), delay, b2i(r.Enabled), t, t,
+			b2i(r.RoleRelay), inb, blobArg(r.InboundSecrets), relayArg(r.ViaRelayID), b2i(r.FirewallAuto),
+			b2i(r.ExitAllowPrivate), r.DeployedHash)
 		if err != nil {
-			return mapRelayUnique(err, r.Name)
+			return mapRelayFK(mapRelayUnique(err, r.Name), r.ViaRelayID)
 		}
 		id, err := res.LastInsertId()
 		if err != nil {
@@ -171,6 +207,21 @@ func (s *Store) updateRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		var creds any
 		if len(r.Credentials) > 0 {
 			creds = r.Credentials
+		}
+		// Only guard host uniqueness when the SSH endpoint actually changes:
+		// pre-v0.9 databases may already hold rows sharing host:ssh_port, and
+		// those must stay editable (rename / enable / credential saves).
+		var oldHost string
+		var oldPort int
+		if err := tx.QueryRowContext(ctx, `SELECT host, ssh_port FROM relays WHERE id=?`, r.ID).Scan(&oldHost, &oldPort); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: 中转机 %d", ErrNotFound, r.ID)
+		} else if err != nil {
+			return err
+		}
+		if !strings.EqualFold(oldHost, r.Host) || oldPort != r.SSHPort {
+			if err := checkDuplicateHost(ctx, tx, r.Host, r.SSHPort, r.ID); err != nil {
+				return err
+			}
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE relays SET name=?, host=?, ssh_port=?, ssh_user=?, auth_type=?,
 			credentials=?, host_key_fp=?, server_address=?, enabled=?, updated_at=? WHERE id=?`,
@@ -320,11 +371,27 @@ func relayRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) 
 	if inGlobal {
 		parts = append(parts, "「全局规则」")
 	}
+	vrows, err := tx.QueryContext(ctx, `SELECT name FROM relays WHERE via_relay_id=? AND id<>? ORDER BY id`, id, id)
+	if err != nil {
+		return nil, err
+	}
+	for vrows.Next() {
+		var nm string
+		if err := vrows.Scan(&nm); err != nil {
+			vrows.Close()
+			return nil, err
+		}
+		parts = append(parts, "「服务器 "+nm+" 的中转入口」")
+	}
+	vrows.Close()
+	if err := vrows.Err(); err != nil {
+		return nil, err
+	}
 	st, err := getSettingsQ(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	if refersToRelay(string(st.RuleSetDetour), id) {
+	if slices.ContainsFunc(st.RuleSetDownloadRefs(), func(r model.OutboundRef) bool { return refersToRelay(string(r), id) }) {
 		parts = append(parts, "设置「规则集下载出口」")
 	}
 	if refersToRelay(string(st.Gateway.UnknownOutbound), id) {
@@ -344,6 +411,17 @@ func (s *Store) deleteRelay(ctx context.Context, id int64, detach bool) error {
 		}
 		if len(parts) > 0 {
 			return fmt.Errorf("%w: 中转机 %d 仍被引用：%s", ErrConflict, id, strings.Join(parts, "、"))
+		}
+		// Generated nodes (v0.9) go with their server, unless referenced.
+		grefs, gids, err := generatedRefs(ctx, tx, id, nil)
+		if err != nil {
+			return err
+		}
+		if len(grefs) > 0 {
+			return &InboundInUseError{Refs: grefs}
+		}
+		if err := deleteNodesTx(ctx, tx, gids); err != nil {
+			return err
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT name FROM nodes WHERE relay_id=? ORDER BY id`, id)
 		if err != nil {
@@ -387,7 +465,7 @@ func (s *Store) setNodesRelay(ctx context.Context, ids []int64, relayID *int64) 
 			res, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=?1,
 				latency_ms=CASE WHEN relay_id IS ?1 THEN latency_ms ELSE NULL END,
 				latency_at=CASE WHEN relay_id IS ?1 THEN latency_at ELSE NULL END
-				WHERE id=?2`, relayArg(relayID), id) // a new path makes the old delay result meaningless
+				WHERE id=?2 AND server_id IS NULL`, relayArg(relayID), id) // a new path makes the old delay result meaningless
 			if err != nil {
 				return err
 			}

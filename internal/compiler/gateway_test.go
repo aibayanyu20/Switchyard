@@ -402,3 +402,93 @@ func TestGatewayDNSFallback(t *testing.T) {
 		}
 	}
 }
+
+// v0.9 finding #5: inverted, logical and rule-set rules routed to a node
+// must be mirrored into dns.rules (scoped to the device like the route
+// rule), or their domains are answered by the polluted local resolver.
+func TestGatewayDNSMirrorInvertLogicalRuleSet(t *testing.T) {
+	in := gwInput()
+	tv := len(in.Devices) - 3
+	in.Devices[tv].Rules = []model.Rule{
+		rule(model.NodeRef(1), model.RuleMatch{Geosite: []string{"cn"}, Invert: true}),
+		rule(model.NodeRef(1), model.RuleMatch{RuleSet: []string{"gfw"}}),
+		rule(model.NodeRef(6), model.RuleMatch{Logical: &model.LogicalMatch{Mode: "and", Rules: []model.RuleMatch{
+			{DomainSuffix: []string{"and.example"}}, {Protocol: []string{"quic"}}}}}),
+		rule(model.NodeRef(6), model.RuleMatch{Invert: true, Logical: &model.LogicalMatch{Mode: "or", Rules: []model.RuleMatch{
+			{DomainSuffix: []string{"a.cn"}}, {Geosite: []string{"geolocation-cn"}}}}}),
+		// Nothing domain-shaped left: never mirrored.
+		rule(model.NodeRef(3), model.RuleMatch{DomainSuffix: []string{"skip1.example"}, Port: []int{443}, Invert: true}),
+		rule(model.NodeRef(3), model.RuleMatch{Logical: &model.LogicalMatch{Mode: "or", Rules: []model.RuleMatch{
+			{DomainSuffix: []string{"skip2.example"}}, {Network: "udp"}}}}),
+	}
+	in.Settings.RuleSets = append(in.Settings.RuleSets, model.UserRuleSet{Name: "gfw", Kind: "inline",
+		Rules: []model.RuleMatch{{DomainSuffix: []string{"google.com"}}, {IPCIDR: []string{"8.8.8.0/24"}}}})
+	doc, out := compileDoc(t, in)
+	gwSingboxCheck(t, out)
+	singboxCheckClean(t, out)
+
+	tvSrc := []string{"192.168.1.10/32", "192.168.1.64/28"}
+	wrapped := func(srv string, pred func(sbDNSRule) bool) bool {
+		for _, d := range doc.DNS.Rules {
+			if d.Type == "logical" && d.Mode == "and" && len(d.Rules) == 2 && d.Action == "route" && d.Server == srv &&
+				len(d.Inbound) == 0 && slices.Equal(d.Rules[0].Inbound, []string{tunTag}) &&
+				slices.Equal(d.Rules[0].SourceIPCIDR, tvSrc) && !d.Rules[0].Invert && pred(d.Rules[1]) {
+				return true
+			}
+		}
+		return false
+	}
+	if !wrapped("dns-via-node-1", func(r sbDNSRule) bool { return r.Invert && slices.Equal(r.RuleSet, []string{"geosite-cn"}) }) {
+		t.Errorf("inverted geosite not mirrored: %+v", doc.DNS.Rules)
+	}
+	if !wrapped("dns-via-node-1", func(r sbDNSRule) bool { return !r.Invert && slices.Equal(r.RuleSet, []string{UserRuleSetTag("gfw")}) }) {
+		t.Errorf("rule-set rule not mirrored: %+v", doc.DNS.Rules)
+	}
+	if !wrapped("dns-via-node-6", func(r sbDNSRule) bool { return r.Type == "" && slices.Equal(r.DomainSuffix, []string{"and.example"}) }) {
+		t.Errorf("logical AND (protocol dropped) not mirrored: %+v", doc.DNS.Rules)
+	}
+	if !wrapped("dns-via-node-6", func(r sbDNSRule) bool {
+		return r.Type == "logical" && r.Mode == "or" && r.Invert && len(r.Rules) == 2 &&
+			slices.Equal(r.Rules[0].DomainSuffix, []string{"a.cn"}) && slices.Equal(r.Rules[1].RuleSet, []string{"geosite-geolocation-cn"})
+	}) {
+		t.Errorf("inverted logical OR not mirrored: %+v", doc.DNS.Rules)
+	}
+	js, _ := json.Marshal(doc.DNS.Rules)
+	for _, never := range []string{"skip1.example", "skip2.example"} {
+		if strings.Contains(string(js), never) {
+			t.Errorf("%s mirrored although nothing domain-shaped is left: %s", never, js)
+		}
+	}
+	// The plain-rule mirror keeps the pre-v0.9 merged shape.
+	in = gwInput()
+	doc, _ = compileDoc(t, in)
+	if d := doc.DNS.Rules[0]; d.Type != "" || !slices.Equal(d.DomainSuffix, []string{"example.com"}) || !slices.Equal(d.Inbound, []string{tunTag}) {
+		t.Fatalf("plain mirror shape changed: %+v", d)
+	}
+}
+
+// A direct / block rule with a v0.9 condition that cannot be known at
+// query time must not get an over-wide dns-direct mirror that shadows a
+// later node rule for the same domain ("block QUIC, then proxy the site").
+func TestGatewayDNSMirrorDirectNoShadow(t *testing.T) {
+	in := gwInput()
+	tv := len(in.Devices) - 3
+	in.Devices[tv].Rules = []model.Rule{
+		rule("block", model.RuleMatch{DomainSuffix: []string{"shadow.example"}, Protocol: []string{"quic"}}),
+		rule("direct", model.RuleMatch{Logical: &model.LogicalMatch{Mode: "and", Rules: []model.RuleMatch{
+			{DomainSuffix: []string{"shadow.example"}}, {Network: "udp"}}}}),
+		rule(model.NodeRef(1), model.RuleMatch{DomainSuffix: []string{"shadow.example"}}),
+	}
+	doc, out := compileDoc(t, in)
+	gwSingboxCheck(t, out)
+	for _, d := range doc.DNS.Rules {
+		js, _ := json.Marshal(d)
+		if strings.Contains(string(js), "shadow.example") {
+			if d.Server != "dns-via-node-1" {
+				t.Fatalf("shadow.example resolved by %s before the node rule: %s", d.Server, js)
+			}
+			return
+		}
+	}
+	t.Fatalf("node rule not mirrored: %+v", doc.DNS.Rules)
+}

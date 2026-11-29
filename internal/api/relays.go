@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,19 +46,29 @@ type relayView struct {
 	UpgradeAvailable bool    `json:"upgradeAvailable"`
 	NodeCount        int     `json:"nodeCount"`
 	ActiveJobID      *string `json:"activeJobId"`
+	// v0.9 我的服务器 (superset; /api/relays and /api/servers share it).
+	Inbounds           []inboundView `json:"inbounds"`
+	ViaRelayName       string        `json:"viaRelayName"`
+	SecurityGroupPorts string        `json:"securityGroupPorts"`
+	GeneratedNodeCount int           `json:"generatedNodeCount"`
 }
 
 func (s *Server) viewRelay(r model.Relay, nodes []model.Node) relayView {
+	r.RoleRelay = r.HasRelayRole()
 	v := relayView{Relay: r}
 	v.UpgradeAvailable = r.SingBoxVersion != "" && r.SingBoxVersion != relay.SingBoxVersion
 	for _, n := range nodes {
 		if n.RelayID != nil && *n.RelayID == r.ID {
 			v.NodeCount++
 		}
+		if n.ServerID != nil && *n.ServerID == r.ID {
+			v.GeneratedNodeCount++
+		}
 	}
 	if id := s.jobs.Active(r.ID); id != "" {
 		v.ActiveJobID = &id
 	}
+	s.fillServerView(&v, nodes)
 	return v
 }
 
@@ -315,6 +326,11 @@ type probeBody struct {
 	HostKeyFingerprint string `json:"hostKeyFingerprint"`
 	ListenPort         int    `json:"listenPort"`
 	Retrust            bool   `json:"retrust"`
+	// v0.9 servers: roleRelay false = no relay port to check; ports and
+	// realityTargets are checked too.
+	RoleRelay      *bool          `json:"roleRelay"`
+	Ports          []relay.PortL4 `json:"ports"`
+	RealityTargets []string       `json:"realityTargets"`
 }
 
 func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
@@ -369,6 +385,26 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
 	if port == 0 {
 		port = relay.RandomPort()
 	}
+	server := b.RoleRelay != nil || len(b.Ports) > 0 || len(b.RealityTargets) > 0
+	if b.RoleRelay != nil && !*b.RoleRelay {
+		port = 0
+	}
+	if len(b.Ports) > 64 || len(b.RealityTargets) > 8 {
+		writeProblems(w, "检查的端口或网站太多", nil)
+		return
+	}
+	for _, p := range b.Ports {
+		if p.Port < 1 || p.Port > 65535 {
+			writeProblems(w, fmt.Sprintf("端口 %d 无效", p.Port), nil)
+			return
+		}
+	}
+	for _, h := range b.RealityTargets {
+		if !relay.ValidSiteHost(h) {
+			writeProblems(w, fmt.Sprintf("伪装网站 %q 无效：请填写域名", h), nil)
+			return
+		}
+	}
 	creds, ok := s.credsFor(w, rl, b.Creds)
 	if !ok {
 		return
@@ -381,6 +417,25 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	t := relay.Target{Host: rl.Host, Port: rl.SSHPort, User: rl.SSHUser, AuthType: rl.AuthType}
+	if server {
+		pr, rr, gotFP, err := relay.ProbeServerTarget(pctx, s.dialer, t, creds, fp, port, b.Ports, b.RealityTargets, owner, s.now())
+		if err != nil {
+			body := relayErrBody(err, gotFP)
+			body["error"] = relay.Redact(body["error"].(string), creds.Secrets()...)
+			writeJSON(w, http.StatusOK, body)
+			return
+		}
+		ports := pr.Ports
+		if ports == nil {
+			ports = []relay.PortState{}
+		}
+		if rr == nil {
+			rr = []relay.RealityResult{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fingerprint": pr.Fingerprint, "trusted": pr.Trusted,
+			"system": pr, "blockers": pr.Blockers, "warnings": pr.Warnings, "ports": ports, "reality": rr})
+		return
+	}
 	pr, gotFP, err := relay.ProbeTarget(pctx, s.dialer, t, creds, fp, port, owner, s.now())
 	if err != nil {
 		body := relayErrBody(err, gotFP)
@@ -398,6 +453,7 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
 
 type relayBody struct {
 	relayConnFields
+	serverFields
 	Name               *string `json:"name"`
 	HostKeyFingerprint *string `json:"hostKeyFingerprint"`
 	ServerAddress      *string `json:"serverAddress"`
@@ -442,8 +498,16 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rl := model.Relay{SSHPort: 22, SSHUser: "root", AuthType: model.RelayAuthPassword, Enabled: true,
-		Protocol: model.RelayProtocolSS2022, Method: model.RelaySS2022Method, Status: model.RelayNew}
+		Protocol: model.RelayProtocolSS2022, Method: model.RelaySS2022Method, Status: model.RelayNew,
+		RoleRelay: true, FirewallAuto: true, Inbounds: []model.InboundSpec{}}
 	p := applyRelayBody(b, &rl)
+	if b.RoleRelay != nil && !*b.RoleRelay {
+		rl.RoleRelay = false
+		if b.ListenPort != nil && *b.ListenPort != 0 {
+			p = append(p, "未开启中转功能时不能指定中转端口")
+		}
+		b.ListenPort = nil
+	}
 	if b.ListenPort != nil {
 		if !validListenPort(*b.ListenPort) {
 			p = append(p, "中转端口必须在 1024-65535 之间")
@@ -457,7 +521,7 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 		writeProblems(w, "中转机参数无效", p)
 		return
 	}
-	if rl.ListenPort == 0 {
+	if rl.ListenPort == 0 && rl.RoleRelay {
 		rl.ListenPort = relay.RandomPort()
 	}
 	key, err := newRelayKey()
@@ -482,6 +546,18 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	if p := s.applyServerFields(b.serverFields, &rl, nil, in.Relays); p != nil {
+		writeProblems(w, "服务器参数无效", p)
+		return
+	}
+	for _, x := range in.Relays {
+		if sameHost(x, rl) {
+			writeCode(w, http.StatusConflict, "server_exists",
+				fmt.Sprintf("这台服务器已经添加过了（%s），请在它的设置里添加协议或打开「中转」", x.Name),
+				map[string]any{"serverId": x.ID})
+			return
+		}
+	}
 	cand := rl
 	cand.ID = 1
 	for _, x := range in.Relays {
@@ -494,11 +570,26 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.st.CreateRelay(ctx, rl)
 	if err != nil {
-		s.writeStoreErr(w, err)
+		s.writeServerStoreErr(w, err)
 		return
 	}
-	apply := s.applyLocked(ctx, "新增中转机 "+saved.Name)
-	writeJSON(w, http.StatusOK, map[string]any{"relay": s.viewRelay(saved, in.Nodes), "apply": apply})
+	if saved.IsExit() {
+		if saved, err = s.initServerSecrets(ctx, saved); err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+	}
+	what := "新增中转机 "
+	if saved.IsExit() {
+		what = "新增服务器 "
+	}
+	apply := s.applyLocked(ctx, what+saved.Name)
+	v := s.viewRelay(saved, in.Nodes)
+	status := http.StatusOK
+	if strings.HasPrefix(r.URL.Path, "/api/servers") {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{"relay": v, "server": v, "apply": apply})
 }
 
 // ---------------------------------------------------------------------------
@@ -539,6 +630,20 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 		writeProblems(w, "中转机参数无效", p)
 		return
 	}
+	if b.serverFields.present() {
+		all, err := s.st.ListRelays(ctx)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		if p := s.applyServerFields(b.serverFields, &rl, &prev, all); p != nil {
+			writeProblems(w, "服务器参数无效", p)
+			return
+		}
+		if s.serverUpdateConflict(w, ctx, prev, rl) {
+			return
+		}
+	}
 	if !sameEndpoint(rl, prev) {
 		// A new SSH endpoint invalidates the saved credentials (they must
 		// never follow the record to another server or login); a new server
@@ -576,11 +681,29 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.st.UpdateRelay(ctx, rl)
 	if err != nil {
-		s.writeStoreErr(w, err)
+		s.writeServerStoreErr(w, err)
 		return
 	}
+	if b.serverFields.present() {
+		if saved, err = s.saveServerFields(ctx, prev, rl); err != nil {
+			s.writeServerStoreErr(w, err)
+			return
+		}
+	}
+	if !strings.EqualFold(rl.Host, prev.Host) && saved.IsExit() {
+		// Another machine (an SSH port change alone is the same box): never install the old box's keys (UUIDs,
+		// passwords, Reality / certificate private keys) there — the old
+		// host may be returned or resold with a working copy. Fresh
+		// material is generated now; the next deploy updates the nodes.
+		if saved, err = s.initServerSecrets(ctx, saved); err != nil {
+			s.writeServerStoreErr(w, err)
+			return
+		}
+	}
 	apply := s.applyLocked(ctx, "修改中转机 "+saved.Name)
-	writeJSON(w, http.StatusOK, map[string]any{"relay": s.viewRelay(saved, in.Nodes), "apply": apply})
+	nodes, _ := s.st.ListNodes(ctx)
+	v := s.viewRelay(saved, nodes)
+	writeJSON(w, http.StatusOK, map[string]any{"relay": v, "server": v, "apply": apply})
 }
 
 // ---------------------------------------------------------------------------
@@ -623,7 +746,7 @@ func relayRefMessage(id int64, devs []model.Device, nodes []model.Node, global [
 			break
 		}
 	}
-	if refers(st.RuleSetDetour) {
+	if slices.ContainsFunc(st.RuleSetDownloadRefs(), refers) {
 		parts = append(parts, "设置「规则集下载出口」")
 	}
 	if refers(st.Gateway.UnknownOutbound) {
@@ -657,6 +780,16 @@ func relayDeleteConflict(w http.ResponseWriter, in snapshotLike, id int64, detac
 		writeCode(w, http.StatusConflict, "relay_referenced", msg, nil)
 		return true
 	}
+	if refs := generatedNodeRefs(in, id, nil); len(refs) > 0 {
+		writeCode(w, http.StatusConflict, "inbound_in_use",
+			"这台服务器生成的节点还在被使用："+strings.Join(refs, "；")+"。请先修改这些出口", map[string]any{"refs": refs})
+		return true
+	}
+	if names := viaRelayUsers(in.relays, id); len(names) > 0 {
+		writeCode(w, http.StatusConflict, "relay_referenced",
+			fmt.Sprintf("中转机 %d 仍被引用：服务器 %s 经过它中转，请先修改「经过哪台中转」", id, strings.Join(names, ", ")), nil)
+		return true
+	}
 	if via := nodesViaRelay(in.nodes, id); len(via) > 0 && !detach {
 		names := make([]string, len(via))
 		for i, n := range via {
@@ -675,11 +808,12 @@ type snapshotLike struct {
 	nodes    []model.Node
 	global   []model.Rule
 	settings model.Settings
+	relays   []model.Relay
 }
 
 func (s *Server) refSnapshot(ctx context.Context) (snapshotLike, error) {
 	in, err := s.snapshot(ctx)
-	return snapshotLike{devices: in.Devices, nodes: in.Nodes, global: in.GlobalRules, settings: in.Settings}, err
+	return snapshotLike{devices: in.Devices, nodes: in.Nodes, global: in.GlobalRules, settings: in.Settings, relays: in.Relays}, err
 }
 
 func (s *Server) handleDeleteRelay(w http.ResponseWriter, r *http.Request) {
