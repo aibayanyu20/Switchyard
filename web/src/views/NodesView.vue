@@ -2,48 +2,67 @@
 import type { NodeBatchAction, Node } from '@/api/types'
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import type { NodeFilter } from '@/utils/cards'
-import { ImportOutlined, PlusOutlined, ThunderboltOutlined } from '@antdv-next/icons'
+import type { RelayFilter } from '@/utils/relay'
+import { DownOutlined, FilterOutlined, GlobalOutlined, PlusOutlined, RightOutlined, ThunderboltOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { nodesApi, settingsApi } from '@/api'
 import ListToolbar from '@/components/common/ListToolbar.vue'
-import ImportDrawer from '@/components/nodes/ImportDrawer.vue'
+import AddNodeDialog from '@/components/nodes/AddNodeDialog.vue'
 import NodeCardGrid from '@/components/nodes/NodeCardGrid.vue'
-import NodeEditModal from '@/components/nodes/NodeEditModal.vue'
 import NodeFilters from '@/components/nodes/NodeFilters.vue'
 import NodeRulesDrawer from '@/components/nodes/NodeRulesDrawer.vue'
-import NodesEmpty from '@/components/nodes/NodesEmpty.vue'
 import NodeTable from '@/components/nodes/NodeTable.vue'
+import { groupNodesBySource } from '@/components/nodes/nodeUtils'
+import RelaySelect from '@/components/relays/RelaySelect.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useNow } from '@/composables/useNow'
 import { useDevicesStore } from '@/stores/devices'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
+import { useAdvancedForced, usePrefsStore } from '@/stores/prefs'
+import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
+import { useUiStore } from '@/stores/ui'
 import { notifyBatch } from '@/utils/batch'
 import { matchNodeFilter, nodeUsage } from '@/utils/cards'
 import { feedback } from '@/utils/feedback'
 import { layeredNodeRefs } from '@/utils/layers'
+import { matchRelayFilter } from '@/utils/relay'
 
 const nodesStore = useNodesStore()
 const devicesStore = useDevicesStore()
 const globalStore = useGlobalRulesStore()
 const statusStore = useStatusStore()
-const { nodes, loading, sources, protocols } = storeToRefs(nodesStore)
+const relaysStore = useRelaysStore()
+const prefs = usePrefsStore()
+const ui = useUiStore()
+const { nodes, loading, sources, protocols, testing } = storeToRefs(nodesStore)
 const { copy } = useClipboard()
 const now = useNow()
+const route = useRoute()
+const router = useRouter()
+/** the table is desktop-only */
+const wide = useMediaQuery('(min-width: 992px)')
 
 const view = ref<ListView>('card')
 const status = ref<NodeFilter>('all')
 const source = ref<string>()
 const protocol = ref<string>()
-const keyword = ref('')
+const query = ref('')
+const relayFilter = ref<RelayFilter>()
+const filtersOpen = ref(false)
+/** 设置中转… popover */
+const relayPickOpen = ref(false)
+const relayPick = ref<number>()
 const selected = ref<number[]>([])
 const busyId = ref<number | null>(null)
 const batchBusy = ref<NodeBatchAction | null>(null)
-const testing = ref(new Set<number>())
-const importOpen = ref(false)
 const editOpen = ref(false)
 const editing = ref<Node | null>(null)
 
@@ -56,12 +75,28 @@ const filterOptions = [
 
 onMounted(() => {
   void nodesStore.load()
-  // always refresh: "被使用" must reflect the latest device rules
+  // always refresh: 「谁在用」 must reflect the latest device rules
   void devicesStore.load()
   // global rules referencing a node also block its deletion
   void globalStore.load()
   void loadRuleSetDetour()
+  void relaysStore.load().catch(() => {})
 })
+
+// default view: the table once there are many nodes (unless the user picked one before)
+const savedView = (() => {
+  try {
+    return !!localStorage.getItem('sy-view:nodes')
+  }
+  catch {
+    return false
+  }
+})()
+watch(() => nodesStore.loaded, (loaded) => {
+  if (loaded && !savedView && wide.value && nodes.value.length >= 20)
+    view.value = 'table'
+}, { immediate: true })
+const shownView = computed<ListView>(() => (wide.value ? view.value : 'card'))
 
 // the server also refuses to delete the node set as 规则集下载出口, so count it as a user
 const ruleSetDetour = ref<string | null>(null)
@@ -72,16 +107,16 @@ async function loadRuleSetDetour() {
   catch {}
 }
 
-// /nodes?import=1 (linked from the onboarding checklist / pickers) opens the import drawer
-const route = useRoute()
-const router = useRouter()
+// /nodes?import=1 (onboarding, pickers) opens the global 添加节点 dialog
 watch(() => route.query.import, (v) => {
   if (v === undefined)
     return
-  importOpen.value = true
+  ui.openAddNode('paste')
   const { import: _drop, ...rest } = route.query
   void router.replace({ query: rest })
 }, { immediate: true })
+// nodes imported through the global dialog: refresh health / counts
+watch(() => ui.lastImport, () => void statusStore.load())
 
 // /nodes?rules=<id> (from a device's 生效规则 / 继承规则) opens that node's rule drawer
 const rulesOpen = ref(false)
@@ -103,6 +138,9 @@ watch(() => [route.query.rules, nodesStore.loaded] as const, ([v, loaded]) => {
   void router.replace({ query: rest })
 }, { immediate: true })
 
+const usesRules = () => nodes.value.some(n => !!n.rules?.length)
+const advancedForced = useAdvancedForced(usesRules)
+
 const empty = computed(() => nodesStore.loaded && !nodes.value.length)
 /** devices + rule-set detour + other nodes' rules + global rules (all block deletion server-side) */
 const usage = computed(() => {
@@ -112,23 +150,29 @@ const usage = computed(() => {
   return m
 })
 
-/** after an import, measure latency right away so pickers can recommend the fastest node */
-function onImported(count: number) {
-  void statusStore.load()
-  if (count > 0)
-    void testLatency([])
-}
-
 const filtered = computed(() => {
-  const kw = keyword.value.trim().toLowerCase()
+  const kw = query.value.trim().toLowerCase()
   return nodes.value.filter(n =>
     matchNodeFilter(n, status.value)
     && (source.value === undefined || n.source === source.value)
     && (protocol.value === undefined || n.protocol === protocol.value)
+    && matchRelayFilter(n, relayFilter.value)
     && (!kw || n.name.toLowerCase().includes(kw) || n.server.toLowerCase().includes(kw)),
   )
 })
 const visibleIds = computed(() => filtered.value.map(n => n.id))
+const groups = computed(() => groupNodesBySource(filtered.value))
+const extraFilters = computed(() => [source.value, protocol.value, relayFilter.value].filter(v => v !== undefined && v !== 'all').length)
+
+// collapsed group headers (by source)
+const collapsed = ref(new Set<string>())
+function toggleGroup(src: string) {
+  const s = new Set(collapsed.value)
+  if (s.has(src))
+    s.delete(src)
+  else s.add(src)
+  collapsed.value = s
+}
 
 // selection only ever covers visible nodes (filter changes and deletions drop the rest)
 watch(visibleIds, (ids) => {
@@ -138,28 +182,25 @@ watch(visibleIds, (ids) => {
 })
 
 const nameOf = (id: number) => nodes.value.find(n => n.id === id)?.name
+const enabledCount = computed(() => nodes.value.filter(n => n.enabled).length)
 
 async function testLatency(ids: number[]) {
-  const target = ids.length ? ids : nodes.value.filter(n => n.enabled).map(n => n.id)
-  testing.value = new Set([...testing.value, ...target])
   try {
-    const res = await nodesApi.latency(ids)
-    nodesStore.applyLatency(res.results ?? [])
-    const ok = (res.results ?? []).filter(r => r.latencyMs >= 0).length
-    feedback.message.success(`测速完成：${ok} / ${res.results?.length ?? 0} 可用`)
+    const { ok, bad } = await nodesStore.testLatency(ids)
+    feedback.message.success(`测速完成：${ok} / ${ok + bad} 可用`)
   }
   catch {}
-  finally {
-    const left = new Set(testing.value)
-    for (const id of target)
-      left.delete(id)
-    testing.value = left
-  }
+}
+function testGroup(list: Node[]) {
+  const ids = list.filter(n => n.enabled).map(n => n.id)
+  if (ids.length)
+    void testLatency(ids)
 }
 
 async function toggle(n: Node, enabled: boolean) {
   busyId.value = n.id
   try {
+    // relayId absent = keep the stored one
     const res = await nodesApi.update(n.id, { name: n.name, source: n.source, outbound: n.outbound, enabled })
     nodesStore.upsert(res.node)
     void statusStore.load()
@@ -179,16 +220,20 @@ async function remove(n: Node) {
   catch {}
 }
 
-const VERB: Record<NodeBatchAction, string> = { enable: '启用', disable: '停用', delete: '删除' }
+const VERB: Record<NodeBatchAction, string> = { enable: '启用', disable: '停用', delete: '删除', setRelay: '设置中转', clearRelay: '取消中转' }
 
-async function batch(action: NodeBatchAction) {
+async function batch(action: NodeBatchAction, relayId?: number) {
   const ids = [...selected.value]
   if (!ids.length)
     return
   batchBusy.value = action
   try {
-    const res = await nodesApi.batch(ids, action)
+    const res = await nodesApi.batch(ids, action, relayId)
     notifyBatch(res, VERB[action], nameOf)
+    if (action === 'setRelay' || action === 'clearRelay') {
+      relayPickOpen.value = false
+      void relaysStore.load().catch(() => {})
+    }
     if (action === 'delete') {
       for (const id of res.done ?? [])
         nodesStore.remove(id)
@@ -205,59 +250,111 @@ async function batch(action: NodeBatchAction) {
   }
 }
 
-function openEdit(n: Node | null) {
+function openEdit(n: Node) {
   editing.value = n
   editOpen.value = true
+}
+
+const addMenu = {
+  items: [
+    { key: 'manual', label: '手动填写' },
+    { key: 'relay', label: '从中转机部署' },
+  ],
+  onClick: ({ key }: { key: string | number }) => {
+    if (key === 'manual')
+      ui.openAddNode('manual')
+    else void router.push({ name: 'relays' })
+  },
+}
+
+function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null }): string {
+  return `${g.label} · ${g.nodes.length} 个${g.fastestMs !== null ? ` · 最快 ${g.fastestMs} ms` : ''}`
 }
 </script>
 
 <template>
-  <div class="page-head">
-    <h2 class="page-title">
-      节点
-    </h2>
-    <span class="page-sub">节点 = 你购买或自建的代理服务器，设备通过它访问外网</span>
-    <span class="flex-1" />
-    <a-space wrap>
-      <a-button :loading="testing.size > 0 && !selected.length" @click="testLatency([])">
+  <PageHeader title="节点" sub="代理线路，设备从这里出去">
+    <template v-if="nodes.length" #extra>
+      <a-button :disabled="!enabledCount" :loading="testing.size > 0" @click="testLatency([])">
         <template #icon>
           <ThunderboltOutlined />
         </template>
         全部测速
       </a-button>
-      <a-button @click="openEdit(null)">
-        <template #icon>
-          <PlusOutlined />
-        </template>
-        手动添加
-      </a-button>
-      <a-button type="primary" @click="importOpen = true">
-        <template #icon>
-          <ImportOutlined />
-        </template>
-        导入节点
-      </a-button>
-    </a-space>
+    </template>
+    <template #primary>
+      <a-space-compact>
+        <a-button type="primary" @click="ui.openAddNode('paste')">
+          <template #icon>
+            <PlusOutlined />
+          </template>
+          添加节点
+        </a-button>
+        <a-dropdown :menu="addMenu" :trigger="['click']" placement="bottomRight">
+          <a-button type="primary" aria-label="更多添加方式">
+            <template #icon>
+              <DownOutlined />
+            </template>
+          </a-button>
+        </a-dropdown>
+      </a-space-compact>
+    </template>
+  </PageHeader>
+
+  <div v-if="advancedForced" class="text-caption text-sy-faint mb-3">
+    检测到你用了高级规则，已自动显示高级功能
   </div>
-  <NodesEmpty v-if="empty" @import="importOpen = true" @create="openEdit(null)" />
-  <template v-else>
+
+  <ListSkeleton v-if="!nodesStore.loaded && loading" :rows="3" />
+  <EmptyState
+    v-else-if="empty"
+    :icon="GlobalOutlined"
+    title="还没有节点"
+    description="粘贴机场订阅或分享链接，就能添加线路"
+  >
+    <template #action>
+      <a-button type="primary" size="large" @click="ui.openAddNode('paste')">
+        添加节点
+      </a-button>
+    </template>
+    <template #secondary>
+      <a-button type="link" @click="ui.openAddNode('manual')">
+        手动填写
+      </a-button>
+    </template>
+  </EmptyState>
+  <div v-else-if="nodesStore.loaded" class="sy-stack">
     <ListToolbar
       v-model:view="view"
       v-model:filter="status"
       v-model:selected="selected"
-      title="节点列表"
+      v-model:query="query"
+      title="节点"
       :count="nodes.length"
       :filter-options="filterOptions"
       :visible-ids="visibleIds"
+      :hide-view-toggle="!wide"
+      search-placeholder="搜索名称或服务器"
       storage-key="nodes"
     >
       <template #filters>
-        <NodeFilters v-model:source="source" v-model:protocol="protocol" v-model:keyword="keyword" :sources="sources" :protocols="protocols" />
+        <a-popover v-if="wide" v-model:open="filtersOpen" trigger="click" placement="bottomLeft" title="筛选">
+          <template #content>
+            <NodeFilters v-model:source="source" v-model:protocol="protocol" v-model:relay="relayFilter" :sources="sources" :protocols="protocols" :relays="relaysStore.relays" />
+          </template>
+          <a-button size="small" :type="extraFilters ? 'primary' : 'default'" :ghost="!!extraFilters">
+            <template #icon>
+              <FilterOutlined />
+            </template>
+            筛选{{ extraFilters ? ` · ${extraFilters}` : '' }}
+          </a-button>
+        </a-popover>
+        <NodeFilters v-else v-model:source="source" v-model:protocol="protocol" v-model:relay="relayFilter" :sources="sources" :protocols="protocols" :relays="relaysStore.relays" />
         <span class="flex-1" />
-        <span class="text-[12.5px] color-ant-text-tertiary">显示 {{ filtered.length }} / {{ nodes.length }}</span>
+        <span v-if="filtered.length !== nodes.length" class="text-caption text-sy-faint">显示 {{ filtered.length }} / {{ nodes.length }}</span>
       </template>
       <template #batch>
-        <a-button size="small" :loading="testing.size > 0 && !!selected.length" @click="testLatency(selected)">
+        <a-button size="small" :loading="testing.size > 0" @click="testLatency(selected)">
           测速
         </a-button>
         <a-button size="small" :loading="batchBusy === 'enable'" @click="batch('enable')">
@@ -266,6 +363,29 @@ function openEdit(n: Node | null) {
         <a-button size="small" :loading="batchBusy === 'disable'" @click="batch('disable')">
           停用
         </a-button>
+        <a-popover v-if="relaysStore.relays.length" v-model:open="relayPickOpen" trigger="click" title="经由哪台中转机？">
+          <template #content>
+            <div class="grid gap-2 w-[260px]">
+              <RelaySelect v-model:value="relayPick" none-label="" class="w-full" />
+              <div class="text-caption text-sy-faint">
+                所选节点的流量会先到中转机，再由中转机连到节点。
+              </div>
+              <div class="flex justify-end">
+                <a-button type="primary" size="small" :disabled="!relayPick" :loading="batchBusy === 'setRelay'" @click="relayPick && batch('setRelay', relayPick)">
+                  设置
+                </a-button>
+              </div>
+            </div>
+          </template>
+          <a-button size="small" :loading="batchBusy === 'setRelay'">
+            设置中转…
+          </a-button>
+        </a-popover>
+        <a-popconfirm v-if="selected.some(id => nodes.find(n => n.id === id)?.relayId)" :title="`取消所选 ${selected.length} 个节点的中转？`" description="之后它们会直接连接。" ok-text="取消中转" @confirm="batch('clearRelay')">
+          <a-button size="small" :loading="batchBusy === 'clearRelay'">
+            取消中转
+          </a-button>
+        </a-popconfirm>
         <a-popconfirm :title="`删除所选 ${selected.length} 个节点？`" description="正被设备或规则使用的节点会保留并提示原因。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
           <a-button size="small" danger :loading="batchBusy === 'delete'">
             删除
@@ -273,24 +393,41 @@ function openEdit(n: Node | null) {
         </a-popconfirm>
       </template>
     </ListToolbar>
-    <template v-if="view === 'card'">
-      <a-skeleton v-if="loading && !nodesStore.loaded" active />
-      <a-empty v-else-if="!filtered.length" description="没有符合条件的节点" class="py-10" />
-      <NodeCardGrid
-        v-else
-        v-model:selected="selected"
-        :nodes="filtered"
-        :usage="usage"
-        :testing="testing"
-        :busy-id="busyId"
-        :now="now"
-        @edit="openEdit"
-        @remove="remove"
-        @toggle="toggle"
-        @test="n => testLatency([n.id])"
-        @copy="n => copy(n.shareLink, '分享链接')"
-        @rules="openRules"
-      />
+
+    <a-empty v-if="!filtered.length" description="没有符合条件的节点" class="py-10" />
+    <template v-else-if="shownView === 'card'">
+      <section v-for="g in groups" :key="g.source" class="sy-ng">
+        <header class="sy-ng-head">
+          <button
+            type="button"
+            class="sy-ng-toggle"
+            :aria-expanded="!collapsed.has(g.source)"
+            @click="toggleGroup(g.source)"
+          >
+            <RightOutlined class="sy-ng-chev" :class="{ 'sy-ng-chev--open': !collapsed.has(g.source) }" aria-hidden="true" />
+            <span class="text-body font-500 truncate">{{ groupTitle(g) }}</span>
+          </button>
+          <a-button type="link" size="small" class="px-0!" :disabled="!g.nodes.some(n => n.enabled) || g.nodes.some(n => testing.has(n.id))" @click="testGroup(g.nodes)">
+            测速
+          </a-button>
+        </header>
+        <NodeCardGrid
+          v-show="!collapsed.has(g.source)"
+          v-model:selected="selected"
+          :nodes="g.nodes"
+          :usage="usage"
+          :testing="testing"
+          :busy-id="busyId"
+          :now="now"
+          :advanced="prefs.advanced"
+          @edit="openEdit"
+          @remove="remove"
+          @toggle="toggle"
+          @test="n => testLatency([n.id])"
+          @copy="n => copy(n.shareLink, '分享链接')"
+          @rules="openRules"
+        />
+      </section>
     </template>
     <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
       <NodeTable
@@ -299,14 +436,51 @@ function openEdit(n: Node | null) {
         :loading="loading"
         :busy-id="busyId"
         :testing="testing"
+        :advanced="prefs.advanced"
         @edit="openEdit"
         @remove="remove"
         @toggle="toggle"
         @rules="openRules"
       />
     </a-card>
-  </template>
+  </div>
+
   <NodeRulesDrawer v-model:open="rulesOpen" :node="rulesNode" />
-  <ImportDrawer v-model:open="importOpen" @imported="onImported" />
-  <NodeEditModal v-model:open="editOpen" :node="editing" @saved="statusStore.load()" />
+  <AddNodeDialog v-model:open="editOpen" :node="editing" tab="manual" @saved="statusStore.load()" />
 </template>
+
+<style scoped>
+.sy-ng {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sy-ng-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sy-ng-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--sy-fg);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.sy-ng-chev {
+  font-size: 12px;
+  color: var(--sy-faint);
+  transition: transform .2s ease-out;
+}
+.sy-ng-chev--open {
+  transform: rotate(90deg);
+}
+</style>

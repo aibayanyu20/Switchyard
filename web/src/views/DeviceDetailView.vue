@@ -1,27 +1,45 @@
 <script setup lang="ts">
-import type { ExplainResult, OutboundRef, Rule } from '@/api/types'
-import { computed, nextTick, ref, toRef, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute } from 'vue-router'
+import type { DeviceCheckResult, ExplainResult, OutboundRef, Rule } from '@/api/types'
+import { DeleteOutlined } from '@antdv-next/icons'
+import { computed, nextTick, ref, toRef, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AccessCard from '@/components/device/AccessCard.vue'
 import ConnectGuide from '@/components/device/ConnectGuide.vue'
-import DefaultOutboundCard from '@/components/device/DefaultOutboundCard.vue'
 import DeviceCheck from '@/components/device/DeviceCheck.vue'
 import DeviceHeader from '@/components/device/DeviceHeader.vue'
-import GatewayAccessCard from '@/components/device/GatewayAccessCard.vue'
 import EffectiveRules from '@/components/device/EffectiveRules.vue'
+import GatewayAccessCard from '@/components/device/GatewayAccessCard.vue'
 import InheritRulesCard from '@/components/device/InheritRulesCard.vue'
+import RouteSummary from '@/components/device/RouteSummary.vue'
 import RuleEditor from '@/components/device/RuleEditor.vue'
 import RuleTester from '@/components/device/RuleTester.vue'
-import DeviceFormModal from '@/components/devices/DeviceFormModal.vue'
+import DeviceEditModal from '@/components/devices/DeviceEditModal.vue'
 import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
+import { deviceWorking } from '@/components/onboarding/onboarding'
 import DeviceRouteMap from '@/components/topology/DeviceRouteMap.vue'
+import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useAction } from '@/composables/useAsync'
 import { useDevice } from '@/composables/useDevice'
+import { useDeviceActivity } from '@/composables/useDeviceActivity'
+import { useLeaveGuard } from '@/composables/useLeaveGuard'
+import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useUndoToast } from '@/composables/useUndoToast'
+import { useAdvanced, useAdvancedForced } from '@/stores/prefs'
+import { toDeviceCheck } from '@/utils/cards'
+import { confirm, feedback } from '@/utils/feedback'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
 import { deviceHighlightIndex } from '@/utils/layers'
+import { RULE_PACKS } from '@/utils/presets'
 
 const props = defineProps<{ id: number }>()
-const { device, loading, notFound, set, update, saveRules, regeneratePassword } = useDevice(toRef(props, 'id'))
+const { device, loading, notFound, set, update, saveRules, writeRoute, regeneratePassword, remove } = useDevice(toRef(props, 'id'))
+const activity = useDeviceActivity(10_000)
+const act = computed(() => device.value ? activity.of(device.value.username) : undefined)
+const route = useRoute()
+const router = useRouter()
+const mobile = useMediaQuery('(max-width: 767px)')
+const { apply } = useUndoToast()
 
 const editOpen = ref(false)
 const proxy = computed(() => !!device.value && hasProxyAccess(device.value))
@@ -35,11 +53,121 @@ const clientIp = computed(() => {
   }
   return undefined
 })
-const rulesDirty = ref(false)
-const explain = ref<ExplainResult | null>(null)
 
+// ---- advanced: forced on when the device already uses advanced rule features ----
+const PACK_NOTES = new Set(RULE_PACKS.flatMap(p => p.rules.map(r => r.note)))
+const usesAdvanced = () => {
+  const d = device.value
+  if (!d)
+    return false
+  return d.inheritNodeRules === false || d.inheritGlobalRules === false || (d.rules ?? []).some(r => !PACK_NOTES.has(r.note))
+}
+const advanced = useAdvanced(usesAdvanced)
+const forced = useAdvancedForced(usesAdvanced)
+
+// ---- tabs (?tab=) ----
+type Tab = 'connect' | 'route' | 'diagnose' | 'advanced'
+const tabs = computed(() => [
+  { key: 'connect' as const, label: '接入' },
+  { key: 'route' as const, label: '上网方式' },
+  { key: 'diagnose' as const, label: '诊断' },
+  ...(advanced.value ? [{ key: 'advanced' as const, label: '高级' }] : []),
+])
+/** 接入 until the device worked once, then 上网方式 */
+const defaultTab = computed<Tab>(() => device.value && deviceWorking(device.value, act.value) ? 'route' : 'connect')
+const tab = computed<Tab>({
+  get() {
+    const q = route.query.tab
+    return tabs.value.some(t => t.key === q) ? q as Tab : defaultTab.value
+  },
+  set(v) {
+    void router.replace({ query: { ...route.query, tab: v } })
+  },
+})
+// old links: /devices/:id#connect / #rules
+watch(() => route.hash, (h) => {
+  if (h === '#connect' || h === '#rules')
+    void router.replace({ query: { ...route.query, tab: h === '#rules' ? 'route' : 'connect' }, hash: '' })
+}, { immediate: true })
+
+// ---- 检测连接 ----
+const checkRef = useTemplateRef<InstanceType<typeof DeviceCheck>>('checkRef')
+const checking = ref(false)
+async function runCheck() {
+  tab.value = 'connect'
+  await nextTick()
+  // the tab content mounts on the next render
+  setTimeout(async () => {
+    checking.value = true
+    // show the live checklist right away (the check can take ~15s)
+    document.getElementById('sy-device-check')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    try {
+      await checkRef.value?.run()
+    }
+    finally {
+      checking.value = false
+    }
+    document.getElementById('sy-device-check')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, 0)
+}
+/** keep the page's lastCheck in step (DeviceCheck already updated the shared list) */
+function onChecked(r: DeviceCheckResult) {
+  if (device.value)
+    device.value = { ...device.value, lastCheck: toDeviceCheck(r) }
+}
+
+// ---- header actions ----
 const toggleAction = useAction((enabled: boolean) => update({ enabled }))
-const outboundAction = useAction((v: OutboundRef) => update({ defaultOutbound: v }))
+async function rename(name: string) {
+  try {
+    await update({ name })
+    feedback.message.success('已改名')
+  }
+  catch {}
+}
+async function removeDevice() {
+  const d = device.value
+  if (!d)
+    return
+  const ok = await confirm({
+    title: `删除设备「${d.name}」？`,
+    content: '它将无法再连接代理，旁路由流量会按陌生设备处理。这一步不能撤销。',
+    okText: '删除设备',
+    danger: true,
+  })
+  if (!ok)
+    return
+  try {
+    await remove()
+    rulesDirty.value = false
+    feedback.message.success('已删除')
+    void router.push({ name: 'devices' })
+  }
+  catch {}
+}
+
+// ---- 上网方式 ----
+const rulesDirty = ref(false)
+const { confirmDiscard } = useLeaveGuard(rulesDirty)
+const routeSaving = ref(false)
+async function applyRoute(next: { rules: Rule[], defaultOutbound: OutboundRef }, label: string) {
+  const d = device.value
+  if (!d || routeSaving.value)
+    return
+  if (rulesDirty.value && !(await confirmDiscard()))
+    return
+  const prev = { rules: [...(d.rules ?? [])], defaultOutbound: d.defaultOutbound }
+  routeSaving.value = true
+  try {
+    await apply(label, () => writeRoute(next), () => writeRoute(prev))
+    explain.value = null
+  }
+  catch {}
+  finally {
+    routeSaving.value = false
+  }
+}
+
 const rulesAction = useAction(async (rules: Rule[]) => {
   await saveRules(rules)
   explain.value = null
@@ -57,6 +185,8 @@ const inheritAction = useAction(async (patch: { inheritNodeRules?: boolean, inhe
   }
 })
 
+// ---- 诊断 ----
+const explain = ref<ExplainResult | null>(null)
 /** device rule editor: only the device layer (or the default outbound) is highlighted */
 const highlight = computed(() => {
   const r = explain.value
@@ -74,71 +204,112 @@ const effectiveHighlight = computed(() => {
 })
 /** reload the merged preview when anything feeding it on this page was saved */
 const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${JSON.stringify(device.value.rules)}` : '')
-
-// /devices/:id#connect (from the quick-start checklist) scrolls to the connection guide once loaded
-const route = useRoute()
-watch(() => [device.value?.id, route.hash] as const, async ([id, hash]) => {
-  if (id === undefined || hash !== '#connect')
-    return
-  await nextTick()
-  // give the cards above (rule editor, node list) a moment to reach their final height
-  setTimeout(() => document.getElementById('connect')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300)
-}, { immediate: true })
-
-onBeforeRouteLeave(() => {
-  if (rulesDirty.value)
-    return window.confirm('分流规则有未保存的修改，确定离开？')
-  return true
-})
+const ruleCount = computed(() => device.value?.rules?.length ?? 0)
 </script>
 
 <template>
-  <a-breadcrumb class="mb-3" :items="[{ title: '设备', href: '/devices' }, { title: device?.name ?? '…' }]">
-    <template #itemRender="{ route: item }">
-      <router-link v-if="item.href" :to="item.href">
-        {{ item.title }}
-      </router-link>
-      <span v-else>{{ item.title }}</span>
-    </template>
-  </a-breadcrumb>
+  <div class="sy-narrow">
+    <a-result v-if="notFound" status="404" title="设备不存在" sub-title="它可能已被删除。">
+      <template #extra>
+        <RouterLink :to="{ name: 'devices' }">
+          <a-button type="primary">
+            返回设备列表
+          </a-button>
+        </RouterLink>
+      </template>
+    </a-result>
+    <ListSkeleton v-else-if="!device && loading" :rows="3" />
+    <template v-else-if="device">
+      <DeviceHeader
+        :device="device"
+        :activity="act"
+        :toggling="toggleAction.pending.value"
+        :checking="checking"
+        @rename="rename"
+        @check="runCheck"
+        @edit="editOpen = true"
+        @toggle="toggleAction.exec"
+        @remove="removeDevice"
+      />
 
-  <a-result v-if="notFound" status="404" title="设备不存在" sub-title="它可能已被删除。">
-    <template #extra>
-      <router-link :to="{ name: 'devices' }">
-        <a-button type="primary">
-          返回设备列表
-        </a-button>
-      </router-link>
-    </template>
-  </a-result>
-  <a-skeleton v-else-if="!device && loading" active />
-  <div v-else-if="device" class="grid grid-cols-[minmax(0,1fr)] gap-4">
-    <DeviceHeader :device="device" :toggling="toggleAction.pending.value" @edit="editOpen = true" @toggle="toggleAction.exec" />
-    <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_420px]">
-      <div class="grid gap-4 content-start min-w-0">
+      <a-segmented v-if="mobile" v-model:value="tab" block :options="tabs.map(t => ({ label: t.label, value: t.key }))" class="mb-4" />
+      <a-tabs v-else v-model:active-key="tab" :items="tabs" class="sy-dd-tabs" />
+
+      <div v-if="forced && tab === 'advanced'" class="text-caption sy-dd-forced">
+        检测到你用了高级规则，已自动显示高级功能
+      </div>
+
+      <!-- 接入 -->
+      <div v-if="tab === 'connect'" class="sy-stack">
+        <a-alert v-if="!device.enabled" type="warning" show-icon>
+          <template #title>
+            这台设备已停用，启用后才能上网
+          </template>
+          <template #action>
+            <a-button size="small" type="primary" :loading="toggleAction.pending.value" @click="toggleAction.exec(true)">
+              启用
+            </a-button>
+          </template>
+        </a-alert>
+        <GatewayAccessCard v-if="viaGateway" :device="device" @edit="editOpen = true" />
+        <AccessCard v-if="proxy" :device="device" :regenerating="pwAction.pending.value" @regenerate="pwAction.exec" />
+        <ConnectGuide v-if="proxy" :device="device" />
+        <GatewayGuide v-if="viaGateway" :id="proxy ? 'gateway-guide' : 'connect'" :client-ip="clientIp" title="怎么改网关" />
+        <div id="sy-device-check">
+          <DeviceCheck ref="checkRef" :device-id="device.id" :gateway="!proxy" :last="device.lastCheck" @checked="onChecked" @enable="toggleAction.exec(true)" />
+        </div>
+      </div>
+
+      <!-- 上网方式 -->
+      <div v-else-if="tab === 'route'" class="sy-stack">
+        <RouteSummary :device="device" :saving="routeSaving" @apply="applyRoute" />
         <RuleEditor
           id="rules"
           :rules="device.rules ?? []"
           :default-outbound="device.defaultOutbound"
           :saving="rulesAction.pending.value"
           :highlight="highlight"
+          :simple="!advanced"
+          :title="`例外（${ruleCount} 条）`"
+          subtitle="特定网站单独指定怎么走，越靠上越优先"
           @save="rulesAction.exec"
-          @dirty-change="v => (rulesDirty = v)"
+          @dirty-change="(v: boolean) => (rulesDirty = v)"
         />
-        <RuleTester :device-id="device.id" :dirty="rulesDirty" @result="r => (explain = r)" />
+      </div>
+
+      <!-- 诊断 -->
+      <div v-else-if="tab === 'diagnose'" class="sy-stack">
+        <RuleTester :device-id="device.id" :dirty="rulesDirty" @result="(r: ExplainResult | null) => (explain = r)" />
         <DeviceRouteMap :device-id="device.id" :version="effectiveVersion" />
-        <EffectiveRules :device-id="device.id" :version="effectiveVersion" :highlight="effectiveHighlight" :dirty="rulesDirty" />
+        <SectionCard title="查看完整生效顺序" collapsible :default-open="false" variant="plain">
+          <EffectiveRules :device-id="device.id" :version="effectiveVersion" :highlight="effectiveHighlight" :dirty="rulesDirty" />
+        </SectionCard>
       </div>
-      <div class="grid gap-4 content-start min-w-0">
-        <DeviceCheck :device-id="device.id" :gateway="!proxy" />
-        <GatewayAccessCard v-if="viaGateway" :device="device" @edit="editOpen = true" />
-        <AccessCard v-if="proxy" :device="device" :regenerating="pwAction.pending.value" @regenerate="pwAction.exec" />
-        <DefaultOutboundCard :value="device.defaultOutbound" :saving="outboundAction.pending.value" @change="outboundAction.exec" />
+
+      <!-- 高级 -->
+      <div v-else class="sy-stack">
         <InheritRulesCard :device="device" :saving="inheritSaving" @change="inheritAction.exec" />
+        <SectionCard title="删除设备" description="删除后这台设备不能再通过 Switchyard 上网，这一步不能撤销">
+          <a-button danger @click="removeDevice">
+            <template #icon>
+              <DeleteOutlined />
+            </template>
+            删除设备
+          </a-button>
+        </SectionCard>
       </div>
-    </div>
-    <ConnectGuide v-if="proxy" :device="device" />
-    <GatewayGuide v-if="viaGateway" :id="proxy ? 'gateway-guide' : 'connect'" :client-ip="clientIp" />
-    <DeviceFormModal v-model:open="editOpen" :device="device" @saved="set" />
+
+      <DeviceEditModal v-model:open="editOpen" :device="device" @saved="set" />
+    </template>
   </div>
 </template>
+
+<style scoped>
+.sy-dd-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 16px;
+}
+.sy-dd-forced {
+  margin-bottom: 12px;
+  color: var(--sy-faint);
+}
+</style>

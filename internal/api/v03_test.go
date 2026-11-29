@@ -383,7 +383,7 @@ func newActivityEnv(t *testing.T) (*testEnv, *fakeClash, *atomic.Int64) {
 	cs := httptest.NewServer(fc)
 	t.Cleanup(cs.Close)
 	e := newEnv(t, "/nonexistent/sing-box", strings.TrimPrefix(cs.URL, "http://"))
-	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"password": "password123"}), 204)
+	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password123"}), 204)
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 11, 28, 11, 40, 2, 0, time.UTC).UnixNano())
 	e.srv.now = func() time.Time { return time.Unix(0, clock.Load()) }

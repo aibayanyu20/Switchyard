@@ -3,12 +3,21 @@ import type { ApiErrorBody, ApplyResult } from './types'
 export class ApiError extends Error {
   readonly status: number
   readonly problems: string[]
+  /** v0.7: machine-readable `code` of the error body ("" if none) */
+  readonly code: string
+  /** the whole parsed error body (relay endpoints add fields such as jobId / nodes) */
+  readonly body: Record<string, unknown>
+  /** v0.8: seconds from the Retry-After header (429), undefined when absent */
+  readonly retryAfter?: number
 
-  constructor(status: number, message: string, problems: string[] = []) {
+  constructor(status: number, message: string, problems: string[] = [], body: Record<string, unknown> = {}, retryAfter?: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.problems = problems
+    this.body = body
+    this.code = typeof body.code === 'string' ? body.code : ''
+    this.retryAfter = retryAfter
   }
 }
 
@@ -17,12 +26,16 @@ export interface RequestOptions {
   silent?: boolean
   /** Do not redirect to /login on 401 (used by auth endpoints). */
   noAuthRedirect?: boolean
+  /** The caller reports success itself: skip the generic 「已应用」 toast (failures still show the banner). */
+  quietApply?: boolean
 }
 
 interface HttpHooks {
   onUnauthorized: () => void
   onError: (err: ApiError) => void
-  onApply: (apply: ApplyResult) => void
+  onApply: (apply: ApplyResult, opts: RequestOptions) => void
+  /** v0.8: true while the app shows the offline screen (global error toasts are skipped) */
+  isOffline: () => boolean
 }
 
 const hooks: HttpHooks = {
@@ -32,6 +45,37 @@ const hooks: HttpHooks = {
   },
   onError: () => {},
   onApply: () => {},
+  isOffline: () => false,
+}
+
+// identical global error toasts within 3 s are shown once
+const recent = new Map<string, number>()
+function reportError(err: ApiError, opts: RequestOptions) {
+  if (opts.silent || hooks.isOffline())
+    return
+  const key = `${err.message}\n${err.problems.join('\n')}`
+  const now = Date.now()
+  const last = recent.get(key)
+  if (last !== undefined && now - last < 3000)
+    return
+  recent.set(key, now)
+  if (recent.size > 50) {
+    for (const [k, t] of recent) {
+      if (now - t >= 3000)
+        recent.delete(k)
+    }
+  }
+  hooks.onError(err)
+}
+
+function parseRetryAfter(v: string | null): number | undefined {
+  if (!v)
+    return undefined
+  const n = Number(v)
+  if (Number.isFinite(n))
+    return Math.max(1, Math.ceil(n))
+  const t = Date.parse(v)
+  return Number.isNaN(t) ? undefined : Math.max(1, Math.ceil((t - Date.now()) / 1000))
 }
 
 /** Wire UI side effects (router redirect, notifications, apply banner). */
@@ -64,8 +108,7 @@ export async function request<T>(
   }
   catch (e) {
     const err = new ApiError(0, `网络错误：${e instanceof Error ? e.message : String(e)}`)
-    if (!opts.silent)
-      hooks.onError(err)
+    reportError(err, opts)
     throw err
   }
 
@@ -81,22 +124,22 @@ export async function request<T>(
   }
 
   if (!res.ok) {
+    const retryAfter = parseRetryAfter(res.headers.get('Retry-After'))
     const err = isErrorBody(data)
-      ? new ApiError(res.status, data.error, data.problems ?? [])
-      : new ApiError(res.status, `请求失败（HTTP ${res.status}）`)
+      ? new ApiError(res.status, data.error, data.problems ?? [], data as unknown as Record<string, unknown>, retryAfter)
+      : new ApiError(res.status, `请求失败（HTTP ${res.status}）`, [], {}, retryAfter)
     if (res.status === 401 && !opts.noAuthRedirect) {
       hooks.onUnauthorized()
       throw err
     }
-    if (!opts.silent)
-      hooks.onError(err)
+    reportError(err, opts)
     throw err
   }
 
   if (data && typeof data === 'object' && 'apply' in data) {
     const apply = (data as { apply: unknown }).apply
     if (isApplyResult(apply))
-      hooks.onApply(apply)
+      hooks.onApply(apply, opts)
   }
   return data as T
 }

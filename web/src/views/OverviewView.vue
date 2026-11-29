@@ -1,87 +1,124 @@
 <script setup lang="ts">
-import type { Device, DiscoveredClient } from '@/api/types'
-import { RocketOutlined } from '@antdv-next/icons'
+import type { DiscoveredClient } from '@/api/types'
+import type { GettingStartedState } from '@/components/onboarding/onboarding'
+import { RightOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref } from 'vue'
-import { devicesApi } from '@/api'
-import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
-import DevicesEmpty from '@/components/devices/DevicesEmpty.vue'
+import { useRoute, useRouter } from 'vue-router'
 import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
-import { checklistSteps, currentStep } from '@/components/onboarding/onboarding'
-import QuickStart from '@/components/onboarding/QuickStart.vue'
-import DeviceSummaryTable from '@/components/overview/DeviceSummaryTable.vue'
-import KpiCards from '@/components/overview/KpiCards.vue'
-import SingboxCard from '@/components/overview/SingboxCard.vue'
+import GettingStarted from '@/components/onboarding/GettingStarted.vue'
+import ActionTiles from '@/components/overview/ActionTiles.vue'
+import DeviceRow from '@/components/overview/DeviceRow.vue'
+import HealthHero from '@/components/overview/HealthHero.vue'
 import TopologyCard from '@/components/topology/TopologyCard.vue'
-import { useAsync } from '@/composables/useAsync'
-import { useOnboardingStore } from '@/stores/onboarding'
+import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
+import { useDeviceActivity } from '@/composables/useDeviceActivity'
+import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useAuthStore } from '@/stores/auth'
+import { useDevicesStore } from '@/stores/devices'
+import { useGatewayStore } from '@/stores/gateway'
+import { useNodesStore } from '@/stores/nodes'
 import { useStatusStore } from '@/stores/status'
+import { useUiStore } from '@/stores/ui'
+import { deviceTone } from '@/utils/status'
 
+const route = useRoute()
+const router = useRouter()
+const ui = useUiStore()
+const auth = useAuthStore()
 const statusStore = useStatusStore()
 const { status } = storeToRefs(statusStore)
-const onboarding = useOnboardingStore()
-const { dismissed, checked, skipNodes, mode } = storeToRefs(onboarding)
-const devices = useAsync(async () => (await devicesApi.list()).devices ?? [])
-const wizardOpen = ref(false)
-const wizardClient = ref<DiscoveredClient | null>(null)
-function openWizard(c: DiscoveredClient | null = null) {
-  wizardClient.value = c
-  wizardOpen.value = true
-}
+const devicesStore = useDevicesStore()
+const { devices, loaded: devicesLoaded } = storeToRefs(devicesStore)
+const nodesStore = useNodesStore()
+const gateway = useGatewayStore()
+const activity = useDeviceActivity(10_000)
+const wide = useMediaQuery('(min-width: 1200px)')
 
+// 欢迎，{username}！ — only right after creating the account (?welcome=1), then dropped from the URL
+const welcome = ref(!!route.query.welcome)
 onMounted(() => {
   void statusStore.load()
-  void devices.run()
+  void devicesStore.load()
+  void nodesStore.ensure()
+  void gateway.ensure()
+  if (route.query.welcome)
+    void router.replace({ query: { ...route.query, welcome: undefined } })
 })
 
-const allDone = computed(() => {
-  const st = status.value
-  if (!st)
-    return true
-  return currentStep(checklistSteps({
-    mode: mode.value,
-    gatewayActive: !!st.gateway?.active,
-    publicHost: st.proxy.publicHost,
-    nodes: st.counts.nodes,
-    devices: st.counts.devices,
-    checked: checked.value,
-    skipNodes: skipNodes.value,
-  })) === -1
+const gsState = ref<GettingStartedState>('full')
+const inUse = computed(() => devices.value.filter(d => deviceTone(d, activity.of(d.username)).tone === 'ok').length)
+const nodesEnabled = computed(() => nodesStore.nodes.filter(n => n.enabled))
+const nodesOk = computed(() => nodesEnabled.value.filter(n => n.latencyMs !== null && n.latencyMs >= 0).length)
+const nodesUntested = computed(() => nodesEnabled.value.filter(n => n.latencyMs === null || n.latencyMs === undefined).length)
+const topDevices = computed(() => {
+  const rank = (d: typeof devices.value[number]) => deviceTone(d, activity.of(d.username)).tone === 'ok' ? 0 : d.enabled ? 1 : 2
+  return [...devices.value].sort((a, b) => rank(a) - rank(b) || b.id - a.id).slice(0, 5)
 })
-const showQuickStart = computed(() => !!status.value && !allDone.value && !dismissed.value)
-const noDevices = computed(() => !!status.value && status.value.counts.devices === 0)
+const gatewayMode = computed(() => !!status.value?.gateway?.enabled)
 
-function onCreated(d: Device) {
-  devices.data.value = [...(devices.data.value ?? []).filter(x => x.id !== d.id), d]
+function customize(c: DiscoveredClient) {
+  ui.openAddDevice({ client: c })
 }
 </script>
 
 <template>
-  <div class="page-head">
-    <h2 class="page-title">
-      总览
-    </h2>
-    <span class="flex-1" />
-    <a-button v-if="status && !allDone && dismissed" size="small" @click="onboarding.restore()">
-      <template #icon>
-        <RocketOutlined />
-      </template>
-      快速开始
-    </a-button>
-  </div>
-  <a-skeleton v-if="!status" active />
-  <div v-else class="grid gap-4 grid-cols-[minmax(0,1fr)]">
-    <QuickStart v-if="showQuickStart" :status="status" :devices="devices.data.value ?? []" @add-device="openWizard()" />
-    <KpiCards :status="status" />
-    <TopologyCard v-if="!noDevices" />
-    <DiscoveredClients :devices="devices.data.value ?? []" hide-when-empty :limit="5" @added="onCreated" @customize="openWizard" />
-    <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px]">
-      <a-card v-if="noDevices" title="设备" variant="borderless">
-        <DevicesEmpty @add="openWizard()" />
-      </a-card>
-      <DeviceSummaryTable v-else :devices="devices.data.value ?? []" :loading="devices.loading.value" />
-      <SingboxCard :status="status" />
+  <div class="sy-stack">
+    <div v-if="welcome" class="sy-welcome text-title" role="status">
+      欢迎，{{ auth.username }}！跟着下面几步，几分钟就能用上
     </div>
+
+    <ListSkeleton v-if="!status" :rows="3" />
+    <template v-else>
+      <HealthHero :in-use="inUse" :nodes-ok="nodesOk" :nodes-total="nodesEnabled.length" :nodes-untested="nodesUntested" />
+
+      <GettingStarted
+        :status="status"
+        :devices="devices"
+        :activity-of="activity.of"
+        @state="s => (gsState = s)"
+      />
+      <ActionTiles v-if="gsState === 'hidden' || gsState === 'strip'" />
+
+      <SectionCard v-if="devices.length" title="我的设备">
+        <template #extra>
+          <RouterLink :to="{ name: 'devices' }" class="text-body-sm sy-ov-all">
+            查看全部 <RightOutlined />
+          </RouterLink>
+        </template>
+        <ul class="sy-ov-list">
+          <DeviceRow v-for="d in topDevices" :key="d.id" :device="d" :activity="activity.of(d.username)" />
+        </ul>
+      </SectionCard>
+      <ListSkeleton v-else-if="!devicesLoaded" :rows="2" variant="row" />
+
+      <DiscoveredClients v-if="gatewayMode" :devices="devices" hide-when-empty :limit="3" @added="d => devicesStore.upsert(d)" @customize="customize" />
+
+      <TopologyCard v-if="wide && devices.length" />
+    </template>
   </div>
-  <AddDeviceWizard v-model:open="wizardOpen" :client="wizardClient" @created="onCreated" />
 </template>
+
+<style scoped>
+.sy-welcome {
+  padding: 14px 20px;
+  border-radius: var(--sy-radius-lg);
+  background: var(--sy-accent-soft);
+  color: var(--sy-accent);
+}
+.sy-ov-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sy-ov-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--sy-muted);
+}
+.sy-ov-all:hover {
+  color: var(--sy-accent);
+}
+</style>

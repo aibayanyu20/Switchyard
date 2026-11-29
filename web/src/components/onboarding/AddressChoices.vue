@@ -32,10 +32,10 @@ const choices = computed(() => addressChoices(addresses.value?.addresses ?? [], 
           <CheckOutlined />
         </template>
         <span class="mono">{{ c.label }}</span>
-        <span class="text-[12px] ml-1 opacity-70">{{ c.hint }}</span>
+        <span class="text-caption ml-1 opacity-70">{{ c.hint }}</span>
       </a-button>
     </div>
-    <div v-else class="text-[12px] color-ant-text-tertiary">
+    <div v-else class="text-caption" style="color: var(--sy-faint)">
       没有检测到可用的网卡地址，请在下面手动填写。
     </div>
   </div>

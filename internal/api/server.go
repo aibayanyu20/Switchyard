@@ -9,11 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"switchyard/internal/relay"
 	"switchyard/internal/runtime"
 	"switchyard/internal/store"
 )
@@ -41,6 +44,9 @@ type Options struct {
 	SingBox string
 	// Version is the build version reported by GET /api/status ("dev" if empty).
 	Version string
+	// DataDir (v0.7) holds relay-secret.key and relay-bin/ ("" = in-memory
+	// credential key and a temporary binary cache; tests).
+	DataDir string
 }
 
 // Server holds the API state. Create it with New and mount Handler().
@@ -63,11 +69,19 @@ type Server struct {
 	host *hostEnv
 	gw   gatewayRuntime
 
+	// Relays (中转机, v0.7): in-memory jobs, the SSH dialer (tests replace
+	// it), the credential sealer and the sing-box tarball cache.
+	jobs        *relay.JobStore
+	dialer      relay.Dialer
+	sealer      *relay.Sealer
+	bin         *relay.Cache
+	relayHealth time.Duration // health-check interval (tests shorten it)
+
 	// mu serialises every mutation together with the apply that follows it.
 	mu sync.Mutex
 
 	sessMu   sync.Mutex
-	sessions map[string]time.Time // token -> expiry
+	sessions map[string]session // token -> session
 
 	thrMu    sync.Mutex
 	failures map[string][]time.Time // client IP -> recent failed logins
@@ -86,7 +100,23 @@ func New(opts Options) *Server {
 	if ver == "" {
 		ver = "dev"
 	}
+	sealer, err := relay.NewSealer(opts.DataDir)
+	if err != nil {
+		lg.Error("relay credential key unusable; saved SSH credentials will not survive a restart", "err", err)
+		sealer, _ = relay.NewSealer("")
+	}
+	binDir := ""
+	if opts.DataDir != "" {
+		binDir = filepath.Join(opts.DataDir, "relay-bin")
+	} else if d, err := os.MkdirTemp("", "switchyard-relay-bin-*"); err == nil {
+		binDir = d
+	}
 	return &Server{
+		jobs:          relay.NewJobStore(),
+		dialer:        relay.NewSSHDialer(),
+		sealer:        sealer,
+		bin:           &relay.Cache{Dir: binDir},
+		relayHealth:   relayHealthInterval,
 		ver:           ver,
 		act:           newActivityTracker(),
 		activityEvery: activityInterval,
@@ -97,7 +127,7 @@ func New(opts Options) *Server {
 		secret:        opts.ClashSecret,
 		log:           lg,
 		sbBin:         resolveSingBox(opts.SingBox),
-		sessions:      map[string]time.Time{},
+		sessions:      map[string]session{},
 		failures:      map[string][]time.Time{},
 		inflight:      map[string]int{},
 		now:           time.Now,
@@ -111,9 +141,11 @@ func (s *Server) Handler() http.Handler {
 	priv := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.requireAuth(h)) }
 
 	pub("GET /api/auth/state", s.handleAuthState)
+	pub("POST /api/auth/setup/check", s.handleSetupCheck)
 	pub("POST /api/auth/setup", s.handleSetup)
 	pub("POST /api/auth/login", s.handleLogin)
 	pub("POST /api/auth/logout", s.handleLogout)
+	priv("POST /api/auth/account", s.handleAccount)
 	priv("POST /api/auth/password", s.handleChangePassword)
 
 	priv("GET /api/status", s.handleStatus)
@@ -152,6 +184,20 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/gateway/clients", s.handleGatewayClients)
 	priv("DELETE /api/gateway/clients/{ip}", s.handleDismissGatewayClient)
 
+	priv("GET /api/relays", s.handleListRelays)
+	priv("POST /api/relays/probe", s.handleProbeRelay)
+	priv("POST /api/relays", s.handleCreateRelay)
+	priv("GET /api/relays/binaries", s.handleRelayBinaries)
+	priv("GET /api/relays/jobs/{jobId}", s.handleGetRelayJob)
+	priv("POST /api/relays/jobs/{jobId}/cancel", s.handleCancelRelayJob)
+	priv("GET /api/relays/{id}", s.handleGetRelay)
+	priv("PUT /api/relays/{id}", s.handleUpdateRelay)
+	priv("DELETE /api/relays/{id}", s.handleDeleteRelay)
+	// POST /api/relays/{id}/deploy|uninstall|test|suggest and
+	// POST /api/relays/binaries/{arch} share one pattern (ServeMux would
+	// reject them as conflicting).
+	priv("POST /api/relays/{id}/{action}", s.handleRelayAction)
+
 	priv("GET /api/settings", s.handleGetSettings)
 	priv("PUT /api/settings", s.handlePutSettings)
 	priv("GET /api/config/current", s.handleConfigCurrent)
@@ -172,6 +218,7 @@ func (s *Server) Handler() http.Handler {
 
 type errorBody struct {
 	Error    string   `json:"error"`
+	Code     string   `json:"code,omitempty"`
 	Problems []string `json:"problems,omitempty"`
 }
 
@@ -184,6 +231,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, errorBody{Error: msg})
+}
+
+// writeErrorCode writes {error: msg, code: code}.
+func writeErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, errorBody{Error: msg, Code: code})
 }
 
 func writeProblems(w http.ResponseWriter, msg string, problems []string) {

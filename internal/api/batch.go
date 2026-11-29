@@ -23,6 +23,8 @@ const (
 type batchBody struct {
 	IDs    []int64 `json:"ids"`
 	Action string  `json:"action"`
+	// RelayID (v0.7) is required for the node action "setRelay".
+	RelayID *int64 `json:"relayId"`
 }
 
 type batchFailure struct {
@@ -54,7 +56,8 @@ func (b *batchResponse) fail(id int64, msg string) {
 	b.Failed = append(b.Failed, batchFailure{ID: id, Error: msg})
 }
 
-var batchActionNames = map[string]string{"enable": "启用", "disable": "停用", "delete": "删除", "check": "检测"}
+var batchActionNames = map[string]string{"enable": "启用", "disable": "停用", "delete": "删除", "check": "检测",
+	"setRelay": "设置中转", "clearRelay": "取消中转"}
 
 // decodeBatch validates the body; it writes a 400 and returns false on error.
 // ids are de-duplicated, keeping first-seen order.
@@ -162,8 +165,12 @@ func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleNodesBatch(w http.ResponseWriter, r *http.Request) {
-	b, ok := decodeBatch(w, r, "enable", "disable", "delete")
+	b, ok := decodeBatch(w, r, "enable", "disable", "delete", "setRelay", "clearRelay")
 	if !ok {
+		return
+	}
+	if b.Action == "setRelay" || b.Action == "clearRelay" {
+		s.nodesBatchRelay(w, r, b)
 		return
 	}
 	s.mu.Lock()
@@ -362,6 +369,57 @@ launch:
 		} else {
 			out.fail(id, items[i].fail)
 		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// nodesBatchRelay implements the node batch actions setRelay / clearRelay
+// (v0.7): one SetNodesRelay transaction, then one apply.
+func (s *Server) nodesBatchRelay(w http.ResponseWriter, r *http.Request, b batchBody) {
+	var rid *int64
+	if b.Action == "setRelay" {
+		if b.RelayID == nil || *b.RelayID <= 0 {
+			writeProblems(w, "批量操作参数无效", []string{"setRelay 需要 relayId"})
+			return
+		}
+		rid = b.RelayID
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx := ctxNoCancel(r)
+	relayLabel := ""
+	if rid != nil {
+		rl, err := s.st.GetRelay(ctx, *rid)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		relayLabel = rl.Name
+	}
+	done, err := s.st.SetNodesRelay(ctx, b.IDs, rid)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	out := newBatchResponse()
+	ok := make(map[int64]bool, len(done))
+	for _, id := range done {
+		ok[id] = true
+	}
+	for _, id := range b.IDs {
+		if ok[id] {
+			out.Done = append(out.Done, id)
+		} else {
+			out.fail(id, msgNotExist)
+		}
+	}
+	if len(done) > 0 {
+		reason := fmt.Sprintf("批量取消 %d 个节点的中转", len(done))
+		if rid != nil {
+			reason = fmt.Sprintf("批量设置 %d 个节点经由中转机 %s", len(done), relayLabel)
+		}
+		res := s.applyLocked(ctx, reason)
+		out.Apply = &res
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -38,10 +38,11 @@ export const useApplyStore = defineStore('apply', () => {
     return null
   })
 
-  function report(a: ApplyResult) {
+  /** toast: false when the caller already told the user it worked (or the save was automatic) */
+  function report(a: ApplyResult, opts: { toast?: boolean } = {}) {
     last.value = a
     dismissed.value = false
-    if (a.ok && a.status !== 'skipped' && !gatewayApplyWarning(a))
+    if (opts.toast !== false && a.ok && a.status !== 'skipped' && !gatewayApplyWarning(a))
       feedback.message.success('已应用', 1.5)
   }
 

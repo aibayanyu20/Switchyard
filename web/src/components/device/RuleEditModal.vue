@@ -61,7 +61,7 @@ function submit() {
       </template>
     </a-alert>
     <a-form layout="vertical">
-      <div class="text-[12.5px] font-500 color-ant-text-secondary mb-2">
+      <div class="text-body-sm font-500 color-ant-text-secondary mb-2">
         目标（任一命中即可）
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
@@ -77,7 +77,7 @@ function submit() {
           />
         </a-form-item>
       </div>
-      <div class="text-[12.5px] font-500 color-ant-text-secondary mb-2 mt-1">
+      <div class="text-body-sm font-500 color-ant-text-secondary mb-2 mt-1">
         端口与协议（与目标同时满足）
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-x-4">

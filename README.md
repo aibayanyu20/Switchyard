@@ -12,15 +12,31 @@ Switchyard 是一个自托管的**按设备分流的代理路由器**。
 
 ### 一键安装（Linux + systemd，amd64 / arm64）
 
+一键安装：
+
 ```bash
 curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash
-# 指定参数：
-curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --port 8880
-# 自己设置管理员密码（在终端里输入两次，不回显、不进进程列表）：
-curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --password -
 ```
 
-脚本会：从 [Releases](https://git.lingyu.org.cn/yanyu/proxy-router/releases) 下载对应架构的安装包并校验 sha256 → 安装 `switchyard` 和 `sing-box` 到 `/opt/switchyard` → 创建系统用户 `switchyard`（不可登录）和数据目录 `/var/lib/switchyard`（0700）→ 设置管理员密码 → 注册并启动 systemd 服务 `switchyard` → 打印面板地址、管理员密码（只显示这一次）和防火墙提示。
+装完终端里会显示一个设置链接，用浏览器打开，自己设置用户名和密码就能用。
+
+```
+================================================================
+  Switchyard 已启动，还差最后一步
+  用浏览器打开下面的链接，创建你的管理员账号和密码：
+
+    http://192.168.1.10:8880/setup?token=XXXXXXXX
+
+  （24 小时内有效，只能用一次；电脑和服务器要在同一个局域网）
+  链接丢了？在服务器上运行：sudo switchyard setup-link
+  Docker：docker compose exec switchyard switchyard setup-link
+================================================================
+```
+
+- 忘记密码：`sudo switchyard admin-password`（Docker：`docker compose exec switchyard switchyard admin-password`），按提示输入两次新密码即可（服务运行中也能改）。
+- 无人值守安装：`--username` / `--password`（或 `--password-file`），或环境变量 `SWITCHYARD_ADMIN_USERNAME` / `SWITCHYARD_ADMIN_PASSWORD`（Docker、直接运行二进制时）。例如 `curl … | sudo bash -s -- --username home --password -`（在终端里输入两次，不回显、不进进程列表）。
+
+脚本会：从 [Releases](https://git.lingyu.org.cn/yanyu/proxy-router/releases) 下载对应架构的安装包并校验 sha256 → 安装 `switchyard` 和 `sing-box` 到 `/opt/switchyard`（并链接到 `/usr/local/bin/switchyard`，所以 `sudo switchyard …` 能直接用）→ 创建系统用户 `switchyard`（不可登录）和数据目录 `/var/lib/switchyard`（0700）→ 注册并启动 systemd 服务 `switchyard` → 打印面板地址和首次设置链接（开了 ufw / firewalld 时还会打印放行命令）。
 
 | 选项 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
@@ -29,8 +45,9 @@ curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.
 | `--listen ADDR` | `SWITCHYARD_LISTEN` | `0.0.0.0` | 管理面板监听地址（只在内网用可填内网 IP 或 `127.0.0.1`） |
 | `--dir DIR` | `SWITCHYARD_DIR` | `/opt/switchyard` | 程序目录 |
 | `--data DIR` | `SWITCHYARD_DATA` | `/var/lib/switchyard` | 数据目录 |
-| `--password PW` | `SWITCHYARD_PASSWORD` | 随机 16 位 | 管理员密码（至少 8 位）；已有数据时只有显式指定才会重置。`--password -` 在终端里输入（不回显）。注意直接写在命令行上的密码在 `ps` 里可见 |
+| `--password PW` | `SWITCHYARD_PASSWORD` | 不设置（用设置链接在浏览器里设置） | 无人值守安装：直接设置管理员密码（至少 8 位）；已有数据时只有显式指定才会重置。`--password -` 在终端里输入（不回显）。注意直接写在命令行上的密码在 `ps` 里可见 |
 | `--password-file FILE` | `SWITCHYARD_PASSWORD_FILE` | – | 从文件第一行读取管理员密码，适合自动化 |
+| `--username NAME` | `SWITCHYARD_USERNAME` | `admin` | 和 `--password` 一起用：管理员用户名（3–32 位字母、数字、`-`、`_`）；单独使用会被忽略 |
 | `--base-url URL` | `SWITCHYARD_BASE_URL` | `https://git.lingyu.org.cn/yanyu/proxy-router/releases/download` | 安装包下载前缀（镜像 / 内网测试），实际下载 `<URL>/<版本>/<文件>` |
 | `--github-mirror URL` | `SWITCHYARD_GITHUB_MIRROR` | 空 | 安装包里缺 sing-box 时从 GitHub 兜底下载所用的前缀，如 `https://ghfast.top/` |
 | `--no-service` | `SWITCHYARD_NO_SERVICE=1` | 关 | 不装 systemd 服务（容器、无 systemd 的系统），结束时打印手动启动命令；会记住，升级时沿用 |
@@ -44,10 +61,11 @@ curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.
 - **目录保护**：`--dir` / `--data` 不能是系统目录（`/`、`/etc`、`/usr`、`/var`、`/var/lib`、`/opt`、`/srv`、`/home`、`/tmp` 等）或指向它们的软链接；数据目录必须不存在、为空或已经是 Switchyard 数据目录（含 `switchyard.db`），否则安装前就会停下，不改任何属主（确认无误可加 `--force-data`）。
 - 安装包内缺 sing-box 时从 GitHub 兜底下载，下载后按脚本内置的官方 sha256 校验（换 `SING_BOX_VERSION` 时需同时设置 `SING_BOX_SHA256`）。
 - **代理端口**（默认 `1080`）不由安装脚本管理，在面板“设置”中修改；面板端口别和它撞。
-- 防火墙脚本只打印不执行，例如 `ufw allow 8880/tcp && ufw allow 1080`。
+- 防火墙：只有 ufw 或 firewalld 确实开着时才打印对应的放行命令（只打印不执行），例如 `ufw allow 8880/tcp && ufw allow 1080`。
 - systemd 服务以 `switchyard` 用户运行，只授予 `CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW`（可绑定 1024 以下端口，并为将来的透明网关预留），并开启 `NoNewPrivileges`、`ProtectSystem=strict`（只有数据目录可写）、`ProtectHome`、`PrivateTmp` 等加固。
 - 查看状态 / 日志：`systemctl status switchyard`、`journalctl -u switchyard -f`。
-- 忘记管理员密码：`sudo runuser -u switchyard -- /opt/switchyard/switchyard admin-password -data /var/lib/switchyard`，输入新密码回车即可（服务运行中也能改）。
+- 忘记管理员密码：`sudo switchyard admin-password`，输入两次新密码即可（服务运行中也能改；加 `-username NAME` 同时改用户名）。数据目录不是默认的 `/var/lib/switchyard` 时加 `-data DIR`。
+- 设置链接丢了 / 过期了：`sudo switchyard setup-link`（`-new` 作废旧链接、生成新的）。已经设置过账号时它会提示改用 `admin-password`。
 
 ### Docker 镜像
 
@@ -56,7 +74,7 @@ curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.
 ## 升级与卸载
 
 ```bash
-# 升级到最新版（保留数据和密码，沿用现有端口、目录）
+# 升级到最新版（保留数据和账号，沿用现有端口、目录）
 curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --upgrade
 # 升级 / 回退到指定版本
 curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --upgrade --version v0.3.0
@@ -69,7 +87,7 @@ sudo bash /opt/switchyard/install.sh --uninstall --purge
 
 - 安装脚本会把非敏感的安装参数（目录、端口、监听地址、是否 `--no-service`）记在 `/etc/switchyard/install.conf`，升级、重装和卸载时自动读取；普通卸载保留它（和数据一起），`--purge` 才删除。密码从不写入任何文件或命令行。
 - `--purge` 只删除确实是 Switchyard 数据目录（含 `switchyard.db`）或为空的数据目录；否则列出目录内容并拒绝删除。
-- 重复执行安装命令是安全的：已有数据时不会改密码（除非显式 `--password`），服务单元没变化就不重写。
+- 重复执行安装命令是安全的：已有数据时不会改账号密码（除非显式 `--password`），服务单元没变化就不重写；还没设置账号时会再打印一次设置链接（升级也一样）。
 - Docker Compose 部署的升级：`git pull && docker compose up -d --build`（或换成新版本镜像标签后 `docker compose pull && docker compose up -d`）。
 
 ## 快速开始
@@ -78,10 +96,13 @@ sudo bash /opt/switchyard/install.sh --uninstall --purge
 
 ```bash
 git clone <repo> switchyard && cd switchyard
-export SWITCHYARD_ADMIN_PASSWORD='换成你的管理密码'   # 仅首次启动且未设置密码时生效
 docker compose up -d --build
+docker compose logs switchyard | grep setup     # 拿到首次设置链接，用浏览器打开
 ```
 
+- 首次设置：打开日志里的 `http://<服务器IP>:8880/setup?token=…`，自己设置用户名和密码。链接丢了：`docker compose exec switchyard switchyard setup-link`。
+- 忘记密码：`docker compose exec switchyard switchyard admin-password`。
+- 无人值守：启动前 `export SWITCHYARD_ADMIN_USERNAME=home SWITCHYARD_ADMIN_PASSWORD='…'`（仅首次启动、还没有账号时生效）。
 - 管理界面：`http://<服务器IP>:8880`
 - 代理端口：`1080`（在“设置”中可改）
 - 数据目录：`./data`（`switchyard.db` 和 `sing-box/` 工作目录）
@@ -95,7 +116,7 @@ compose 使用 `network_mode: host`，代理端口和管理端口直接监听在
 ```bash
 make web      # 构建前端并拷贝到 internal/webui/dist
 make build    # 生成 bin/switchyard（前端已嵌入）
-SWITCHYARD_ADMIN_PASSWORD='...' ./bin/switchyard -data ./data
+./bin/switchyard -data ./data     # 终端里打印首次设置链接；本机浏览器直接打开 http://127.0.0.1:8880 也行
 ```
 
 命令行参数：
@@ -109,13 +130,21 @@ SWITCHYARD_ADMIN_PASSWORD='...' ./bin/switchyard -data ./data
 | `-v` | 关 | 调试日志 |
 | `-version` | – | 打印版本号后退出（发布构建由 `-ldflags "-X main.version=…"` 注入，本地构建为 `dev`） |
 
-**重置管理密码**（忘记密码或由 install.sh 设置时使用；服务运行中也可执行）：
+**首次设置与重置密码**（服务运行中也可执行）：
 
 ```bash
-echo '新的管理密码' | switchyard admin-password -data ./data
+switchyard setup-link -data ./data          # 打印首次设置链接（-new 换一个新链接，-token-only 只打印 token）
+switchyard admin-password -data ./data      # 终端里提示输入两次新密码（不回显）
+echo '新的管理密码' | switchyard admin-password -data ./data -username home   # 脚本用法：读 stdin 第一行
 ```
 
-从标准输入读取第一行作为新密码（至少 8 个字符、最多 72 字节），写入 bcrypt 哈希后退出。`-data` 必填，且须与服务启动时的 `-data` 一致：目录不存在、或目录里没有 `switchyard.db`（且目录非空）时直接报错退出，不会悄悄新建一个空库；确需新建数据库请加 `-init`。退出码：`0` 成功，`1` 数据库打开 / 写入失败，`2` 参数或密码不合法。已登录的会话不会被踢下线，直到过期或服务重启。
+- 不写 `-data` 时依次尝试：`$SWITCHYARD_DATA_DIR` → `/var/lib/switchyard` → `/data`（后两个要有 `switchyard.db`）→ `./data`。
+- 以 root 运行时会先切换到数据库文件的属主再打开数据库，不会留下 root 所有的 `-wal` / `-shm` 文件。
+- `-data` 须与服务启动时的 `-data` 一致：目录不存在、或目录里没有 `switchyard.db`（且目录非空）时直接报错退出，不会悄悄新建一个空库；确需新建数据库请加 `-init`。
+- `admin-password`：密码至少 8 个字符、最多 72 字节；`-username` 同时修改用户名。退出码：`0` 成功，`1` 数据库打开 / 写入失败，`2` 参数、用户名或密码不合法（含两次输入不一致）。重置后，所有已登录的浏览器会立刻退出登录（服务无需重启）。
+- `setup-link`：退出码 `3` 表示已经设置过管理员账号（忘记密码请用 `admin-password`）。
+
+**首次设置的安全性**：没有账号时，服务启动会生成一个随机设置令牌（24 小时有效、只能用一次，重启不会变），打印在终端 / 日志里。打开面板设置账号必须带这个链接里的 token（在服务器本机用 `127.0.0.1` 打开也一样，因为经过内网穿透或反向代理的访问看起来也像本机），防止别人抢先设置。过期后重启服务或运行 `switchyard setup-link` 会生成新的。登录、设置接口按 IP 限速（1 分钟内失败 5 次即暂停，响应带 `Retry-After`）。
 
 开发模式：一个终端 `go run ./cmd/switchyard -data ./data`，另一个终端 `cd web && pnpm dev`（Vite 会把 `/api` 代理到 `:8880`）。
 
@@ -190,6 +219,28 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 ### 回滚
 
 把设备（或主路由 DHCP）的网关和 DNS 改回主路由即可，立即恢复。在面板关掉「旁路由」开关会移除 tun 和 nftables 规则；如果 sing-box 被强杀导致设备断网，重启服务（`systemctl restart switchyard`）或执行 `nft delete table inet sing-box` 即可恢复。
+
+## 中转机（v0.7）
+
+有些节点在家里连不上：比如只允许海外 IP 连接的 SOCKS5、只有海外服务器才能解析的域名、或者被本地网络干扰的地址。加一台**你自己的海外服务器（VPS）做中转机**：Switchyard 通过 SSH 登录上去自动装好中转服务，之后把这些节点设成「经由中转机」，流量就变成 **Switchyard → 中转机 → 节点 → 互联网**。中转机本身也可以直接当出口用（从中转机的 IP 出网）。
+
+操作全部在面板里完成：「中转机」→ 添加中转机 → 填服务器地址、SSH 用户名和密码（或私钥）→ 连接检查（第一次连接会显示服务器指纹，确认即可）→ 一键部署 → 选择哪些节点经由它（可以「自动检测哪些节点需要中转」：分别测直连和经中转机，给出建议）。
+
+**要求**
+
+- Linux VPS，使用 **systemd**（OpenVZ / LXC 这类容器 VPS 不支持），CPU 为 x86_64 或 arm64；
+- root 账号，或能使用 sudo 的账号（sudo 需要密码时在「不是 root 账号？」里填写）；
+- 服务器上有 `sha256sum tar gzip useradd systemctl`（常见发行版默认都有），`/opt` 至少 200 MB 空闲；
+- **云服务商的「安全组 / 防火墙」必须放行面板上显示的端口（TCP 和 UDP）**。服务器系统里的 ufw / firewalld 会自动放行，但云控制台里的安全组 Switchyard 改不了；部署结束时如果提示「本机连不上」，几乎都是这个原因，放行后点「我已放行，重新测试」。
+- 两边时间误差要在 30 秒以内（shadowsocks-2022 的要求），连接检查会提示；服务器上执行 `timedatectl set-ntp true` 即可。
+
+**装了什么、在哪里**：sing-box（版本与本程序自带的相同，下载后用固定的 sha256 校验）装在 `/opt/switchyard-relay/`，配置在 `/etc/switchyard-relay/config.json`（只有 root 和 `sy-relay` 组可读），状态目录 `/var/lib/switchyard-relay`，以专用系统用户 `sy-relay` 运行的 systemd 服务 `switchyard-relay`（崩溃或重启后自动拉起）。协议是 shadowsocks-2022（`2022-blake3-aes-128-gcm`，随机密钥，支持 UDP），默认在 20000-60000 之间随机选一个端口。面板下载不了 GitHub 时：在「设置」里填「GitHub 下载加速前缀」（如 `https://ghfast.top/`），或在部署失败时点「让中转机自己下载」，或在「系统」页手动上传 `sing-box-1.14.6-linux-<arch>.tar.gz`。
+
+**安全**：SSH 密码 / 私钥**默认不保存**，只在部署时使用（之后升级、卸载需要重新输入）；勾选「保存 SSH 凭据」后会加密保存在本机数据库里（密钥文件 `data/relay-secret.key`）。密码、私钥和中转密钥不会出现在日志、命令行或接口返回里。服务器指纹首次连接时记下，以后变化会拒绝连接并提示（服务器重装过可以「重新信任」）。
+
+**不会偷偷直连**：中转机停用、连不上或被卸载时，经由它的节点会连接失败，**不会自动改为直连**；要恢复直连，请在节点上「取消中转」。
+
+**卸载**：中转机卡片 →「卸载」，会停止并删除服务器上的服务、`/opt/switchyard-relay`、`/etc/switchyard-relay`、`/var/lib/switchyard-relay`、`sy-relay` 用户和 Switchyard 自己添加的防火墙规则（部署前就已存在的同端口规则不会被删）；删除中转机记录时可以选择同时卸载。
 
 ## 检测连接与订阅导入
 

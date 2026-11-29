@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"switchyard/internal/runtime"
 	"switchyard/internal/store"
@@ -24,7 +26,22 @@ type testEnv struct {
 	st  *store.Store
 }
 
+// testSetupToken is the first-run setup token newEnv stores; setup always
+// needs it (there is no loopback exemption).
+const testSetupToken = "test-setup-token"
+
+// newEnv is newBareEnv with testSetupToken stored.
 func newEnv(t *testing.T, binary, clash string) *testEnv {
+	t.Helper()
+	e := newBareEnv(t, binary, clash)
+	if err := e.st.SetSetupToken(context.Background(), testSetupToken, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// newBareEnv returns an env without a setup token.
+func newBareEnv(t *testing.T, binary, clash string) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "test.db"))
@@ -45,7 +62,7 @@ func newEnv(t *testing.T, binary, clash string) *testEnv {
 // unavailable.
 func newAuthedEnv(t *testing.T) *testEnv {
 	e := newEnv(t, "/nonexistent/sing-box", "127.0.0.1:1")
-	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"password": "password123"}), 204)
+	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password123"}), 204)
 	return e
 }
 
@@ -100,9 +117,9 @@ type applyJSON struct {
 
 func TestAuthFlow(t *testing.T) {
 	e := newEnv(t, "/nonexistent/sing-box", "127.0.0.1:1")
-	var st map[string]bool
+	var st map[string]any
 	e.mustStatus(e.do("GET", "/api/auth/state", nil), 200).json(t, &st)
-	if st["setup"] || st["loggedIn"] {
+	if st["setup"] != false || st["loggedIn"] != false || st["needsToken"] != true {
 		t.Fatalf("fresh state %v", st)
 	}
 
@@ -115,10 +132,10 @@ func TestAuthFlow(t *testing.T) {
 	}{
 		{"protected before setup", "GET", "/api/nodes", nil, 401},
 		{"login before setup", "POST", "/api/auth/login", map[string]string{"password": "whatever1"}, 401},
-		{"setup short password", "POST", "/api/auth/setup", map[string]string{"password": "short"}, 400},
+		{"setup short password", "POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "short"}, 400},
 		{"setup bad json", "POST", "/api/auth/setup", "{nope", 400},
-		{"setup", "POST", "/api/auth/setup", map[string]string{"password": "password123"}, 204},
-		{"setup again", "POST", "/api/auth/setup", map[string]string{"password": "password456"}, 409},
+		{"setup", "POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password123"}, 204},
+		{"setup again", "POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password456"}, 409},
 		{"authed after setup", "GET", "/api/nodes", nil, 200},
 		{"logout", "POST", "/api/auth/logout", nil, 204},
 		{"protected after logout", "GET", "/api/devices", nil, 401},
@@ -146,15 +163,53 @@ func TestAuthFlow(t *testing.T) {
 			}
 		}
 	}
+	st = nil
 	e.mustStatus(e.do("GET", "/api/auth/state", nil), 200).json(t, &st)
-	if !st["setup"] || !st["loggedIn"] {
+	if st["setup"] != true || st["loggedIn"] != true || st["username"] != "admin" {
 		t.Fatalf("state %v", st)
 	}
 }
 
+// TestSessionsDieOnOutOfBandReset: "switchyard admin-password" only rewrites
+// the stored hash; every live session must stop working right away, while
+// a web password change keeps the session that made it.
+func TestSessionsDieOnOutOfBandReset(t *testing.T) {
+	e := newAuthedEnv(t)
+	other := &http.Client{}
+	other.Jar, _ = cookiejar.New(nil)
+	e2 := &testEnv{t: t, srv: e.srv, ts: e.ts, c: other, st: e.st}
+	e2.mustStatus(e2.do("POST", "/api/auth/login", map[string]string{"password": "password123"}), 204)
+	e.mustStatus(e.do("GET", "/api/nodes", nil), 200)
+	e2.mustStatus(e2.do("GET", "/api/nodes", nil), 200)
+
+	// Web change: the caller stays logged in, the other browser is out.
+	e.mustStatus(e.do("POST", "/api/auth/account", map[string]string{"old": "password123", "new": "password456"}), 204)
+	e.mustStatus(e.do("GET", "/api/nodes", nil), 200)
+	e2.mustStatus(e2.do("GET", "/api/nodes", nil), 401)
+	e2.mustStatus(e2.do("POST", "/api/auth/login", map[string]string{"password": "password456"}), 204)
+
+	// CLI reset (same store, behind the server's back): both are out.
+	h, err := HashAdminPassword("password789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetAdminAccount(context.Background(), "admin", h); err != nil {
+		t.Fatal(err)
+	}
+	e.mustStatus(e.do("GET", "/api/nodes", nil), 401)
+	e2.mustStatus(e2.do("GET", "/api/nodes", nil), 401)
+	var st map[string]any
+	e.mustStatus(e.do("GET", "/api/auth/state", nil), 200).json(t, &st)
+	if st["loggedIn"] != false {
+		t.Fatalf("state after reset %v", st)
+	}
+	e.mustStatus(e.do("POST", "/api/auth/login", map[string]string{"password": "password789"}), 204)
+	e.mustStatus(e.do("GET", "/api/nodes", nil), 200)
+}
+
 func TestSessionCookieAttributes(t *testing.T) {
 	e := newEnv(t, "/nonexistent/sing-box", "127.0.0.1:1")
-	r := e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"password": "password123"}), 204)
+	r := e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password123"}), 204)
 	sc := r.hdr.Get("Set-Cookie")
 	for _, want := range []string{"sy_session=", "HttpOnly", "SameSite=Lax", "Path=/"} {
 		if !strings.Contains(sc, want) {

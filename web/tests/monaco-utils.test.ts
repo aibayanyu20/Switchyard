@@ -37,20 +37,20 @@ test('shouldUseMonaco matrix', () => {
 })
 
 test('buildMonacoTheme uses tokens, drops # in rules and falls back on bad vars', () => {
-  const light = buildMonacoTheme({ '--sy-code-bg': ' #ABCDEF ', '--sy-accent': '#123', '--sy-fg': '' }, false)
+  const light = buildMonacoTheme({ '--sy-surface': ' #ABCDEF ', '--sy-accent': '#123', '--sy-fg': '' }, false)
   assert.equal(light.base, 'vs')
   assert.equal(light.inherit, true)
   assert.equal(light.colors['editor.background'], '#abcdef')
-  assert.equal(light.colors['editor.foreground'], '#18202c') // empty → light fallback
+  assert.equal(light.colors['editor.foreground'], '#151b26') // empty → light fallback
   assert.equal(light.colors['editorCursor.foreground'], '#112233')
-  assert.equal(light.colors['scrollbarSlider.background'], '#dde3ec99')
+  assert.equal(light.colors['scrollbarSlider.background'], '#e2e7ee99')
   const key = light.rules.find(r => r.token === 'string.key.json')
   assert.equal(key?.foreground, '112233')
   for (const r of light.rules)
     assert.ok(r.foreground && !r.foreground.startsWith('#'), r.token)
 
-  const dark = buildMonacoTheme({ '--sy-code-bg': 'rgb(1, 2, 3)' }, true)
+  const dark = buildMonacoTheme({ '--sy-surface': 'rgb(1, 2, 3)' }, true)
   assert.equal(dark.base, 'vs-dark')
-  assert.equal(dark.colors['editor.background'], '#111821')
-  assert.equal(dark.colors['editorError.foreground'], '#f07a73')
+  assert.equal(dark.colors['editor.background'], '#151c25')
+  assert.equal(dark.colors['editorError.foreground'], '#f2817a')
 })

@@ -1,7 +1,9 @@
 // Routing topology (路由拓扑): deterministic column layout for GET /api/topology.
 // Pure: no Vue, no API calls (unit-tested with node:test in tests/topology.test.ts).
 //
-// Columns, left to right: clients → inbounds → rule layers → outbounds → internet.
+// Columns, left to right: clients → inbounds → rule layers → [relays] → outbounds → internet.
+// v0.7: the relay column only exists when some relay carries chained nodes; without it the
+// layout is identical to v0.6.
 // Nothing is re-sorted here: the server already returns clients and outbounds in display
 // order, so a poll never moves a box.
 
@@ -12,21 +14,43 @@ import type {
   TopoFlow,
   TopologyResponse,
   TopoOutbound,
+  TopoRelay,
   TopoRouteLayer,
   TopoStats,
   TopoVia,
 } from '../api/types.ts'
 import { formatBytes } from './gateway.ts'
 import { LAYER_META } from './layers.ts'
+import { relayStatusMeta } from './relay.ts'
 
-export type TopoCol = 'client' | 'inbound' | 'layer' | 'outbound' | 'internet'
+export type TopoCol = 'client' | 'inbound' | 'layer' | 'relay' | 'outbound' | 'internet'
 
-export const COL: Readonly<Record<TopoCol, { x: number, w: number }>> = {
+/** v0.6 columns (no relay column) */
+export const COL: Readonly<Record<Exclude<TopoCol, 'relay'>, { x: number, w: number }>> = {
   client: { x: 0, w: 200 },
   inbound: { x: 270, w: 150 },
   layer: { x: 490, w: 140 },
   outbound: { x: 700, w: 200 },
   internet: { x: 970, w: 100 },
+}
+
+/** v0.7 columns with the narrow relay column between layers and outbounds (+200 px total) */
+export const COL_RELAY: Readonly<Record<TopoCol, { x: number, w: number }>> = {
+  client: { x: 0, w: 200 },
+  inbound: { x: 270, w: 150 },
+  layer: { x: 490, w: 140 },
+  relay: { x: 700, w: 130 },
+  outbound: { x: 900, w: 200 },
+  internet: { x: 1170, w: 100 },
+}
+
+/** The relay column is drawn only when some relay carries chained nodes. */
+export function hasRelayColumn(t: Pick<TopologyResponse, 'relays'>): boolean {
+  return (t.relays ?? []).some(r => r.nodeIds.length > 0)
+}
+
+export function relayStatusLabel(status: string): string {
+  return relayStatusMeta(status).label
 }
 export const ROW_H = 40
 export const ROW_GAP = 8
@@ -35,10 +59,10 @@ export const PAD = 16
 /** The four rule layers, in evaluation order. */
 export const TOPO_LAYERS: readonly TopoRouteLayer[] = ['device', 'node', 'global', 'default']
 
-export type TopoBoxKind = 'client' | 'collapsed' | 'more' | 'inbound' | 'layer' | 'outbound' | 'internet'
+export type TopoBoxKind = 'client' | 'collapsed' | 'more' | 'inbound' | 'layer' | 'relay' | 'outbound' | 'internet'
 
 export interface TopoBox {
-  /** client id | 'in:proxy' | 'layer:device' | 'out:<ref>' | 'internet' | 'collapsed' | 'discovered-more' */
+  /** client id | 'in:proxy' | 'layer:device' | 'relay:<id>' | 'out:<ref>' | 'internet' | 'collapsed' | 'discovered-more' */
   id: string
   col: TopoCol
   x: number
@@ -53,7 +77,8 @@ export interface TopoBox {
   sub: string
   /**
    * style key: client → proxy | gateway | both | faint; inbound → on | off;
-   * layer → device | node | global | default; outbound → node | direct | block | missing | disabled
+   * layer → device | node | global | default; outbound → node | relay | direct | block | missing | disabled;
+   * relay (column) → ok | warn | bad | off
    */
   tone: string
   /** outside the selected path */
@@ -162,7 +187,7 @@ export function truncate(s: string, max = 14): string {
   return `${out}…`
 }
 
-export function outboundLabelOf(t: Pick<TopologyResponse, 'outbounds'>, ref: OutboundRef): string {
+export function outboundLabelOf(t: Pick<TopologyResponse, 'outbounds' | 'relays'>, ref: OutboundRef): string {
   const o = t.outbounds.find(x => x.ref === ref)
   if (o)
     return o.label
@@ -171,7 +196,20 @@ export function outboundLabelOf(t: Pick<TopologyResponse, 'outbounds'>, ref: Out
   if (ref === 'block')
     return '拦截'
   const m = /^node:(\d+)$/.exec(ref)
-  return m ? `节点 #${m[1]}（已删除）` : ref
+  if (m)
+    return `节点 #${m[1]}（已删除）`
+  const r = /^relay:(\d+)$/.exec(ref)
+  if (r)
+    return t.relays?.find(x => x.id === Number(r[1]))?.name ?? `中转机 #${r[1]}（已删除）`
+  return ref
+}
+
+/** Relay a node outbound chains through (only relays present in t.relays). */
+export function chainedRelayOf(t: Pick<TopologyResponse, 'outbounds' | 'relays'>, ref: OutboundRef): TopoRelay | undefined {
+  const o = t.outbounds.find(x => x.ref === ref)
+  if (!o || o.kind !== 'node' || !o.relayId)
+    return undefined
+  return t.relays?.find(r => r.id === o.relayId)
 }
 
 /** Sum of a client's live connections on one access path. */
@@ -206,16 +244,21 @@ function clientSub(c: TopoClient): string {
 function outboundTone(o: TopoOutbound): string {
   if (o.missing)
     return 'missing'
-  if (o.kind === 'node' && !o.enabled)
+  if ((o.kind === 'node' || o.kind === 'relay') && !o.enabled)
     return 'disabled'
   return o.kind
 }
 
-function outboundSub(o: TopoOutbound): string {
+function outboundSub(o: TopoOutbound, relays: readonly TopoRelay[]): string {
   if (o.missing)
-    return '节点已删除'
+    return o.kind === 'relay' ? '中转机已删除' : '节点已删除'
   if (o.totals.connections > 0)
     return formatFlow(o.totals)
+  if (o.kind === 'relay') {
+    const r = relays.find(x => x.id === o.relayId)
+    const parts = [o.enabled ? '' : '已停用', '中转机出网', r && r.status !== 'ready' ? relayStatusLabel(r.status) : '', o.latencyMs === null || o.latencyMs === undefined ? '' : o.latencyMs < 0 ? '超时' : `${o.latencyMs} ms`]
+    return parts.filter(Boolean).join(' · ')
+  }
   if (o.kind === 'node') {
     const parts = [o.enabled ? '' : '已停用', o.protocol ?? '', o.latencyMs === null || o.latencyMs === undefined ? '' : o.latencyMs < 0 ? '超时' : `${o.latencyMs} ms`]
     return parts.filter(Boolean).join(' · ')
@@ -223,11 +266,35 @@ function outboundSub(o: TopoOutbound): string {
   return o.kind === 'direct' ? '不经过代理' : '直接断开'
 }
 
+function relayBoxTone(r: TopoRelay): string {
+  if (!r.enabled)
+    return 'off'
+  return r.status === 'ready' ? 'ok' : r.status === 'unreachable' || r.status === 'deploying' ? 'warn' : r.status === 'failed' ? 'bad' : 'off'
+}
+
+function relaySub(r: TopoRelay): string {
+  if (r.totals.connections > 0)
+    return formatFlow(r.totals)
+  if (!r.enabled)
+    return `已停用 · ${relayStatusLabel(r.status)}`
+  const lat = r.status === 'ready' && r.latencyMs !== null && r.latencyMs !== undefined ? (r.latencyMs < 0 ? ' · 超时' : ` · ${r.latencyMs} ms`) : ''
+  return `${relayStatusLabel(r.status)}${lat}`
+}
+
 export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}): TopoLayout {
   const selected = opts.selected ?? null
   const collapseOver = opts.collapseOfflineOver ?? 60
   const compact = !!opts.compact
   const inbounds = new Map(t.inbounds.map(i => [i.id, i]))
+  const relayCol = hasRelayColumn(t)
+  const C: Readonly<Record<TopoCol, { x: number, w: number }>> = relayCol ? COL_RELAY : { ...COL, relay: { x: 0, w: 0 } }
+  /** relays drawn in the relay column (those carrying chained nodes) */
+  const relayBoxes = relayCol ? (t.relays ?? []).filter(r => r.nodeIds.length > 0) : []
+  /** node outbound ref → relay box id it is drawn through */
+  const chain = new Map<string, string>()
+  for (const r of relayBoxes) {
+    for (const id of r.nodeIds) chain.set(`node:${id}`, `relay:${r.id}`)
+  }
 
   // ---- client column (with collapse) ----
   const collapse = t.clients.length > collapseOver
@@ -259,24 +326,32 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
   if (t.summary.discoveredHidden > 0 && !insertedMore)
     clientRows.push({ kind: 'more' })
 
-  const cols: TopoCol[] = compact ? ['client', 'inbound', 'layer', 'outbound'] : ['client', 'inbound', 'layer', 'outbound', 'internet']
+  const cols: TopoCol[] = [
+    'client',
+    'inbound',
+    'layer',
+    ...(relayCol ? ['relay' as const] : []),
+    'outbound',
+    ...(compact ? [] : ['internet' as const]),
+  ]
   const counts: Record<TopoCol, number> = {
     client: clientRows.length,
     inbound: t.inbounds.length,
     layer: TOPO_LAYERS.length,
+    relay: relayBoxes.length,
     outbound: t.outbounds.length,
     internet: compact ? 0 : 1,
   }
   const colH = (n: number) => n > 0 ? n * ROW_H + (n - 1) * ROW_GAP : 0
   const inner = Math.max(...cols.map(c => colH(counts[c])))
   const height = inner + 2 * PAD
-  const width = (compact ? COL.outbound.x + COL.outbound.w : COL.internet.x + COL.internet.w) + 2 * PAD
+  const width = (compact ? C.outbound.x + C.outbound.w : C.internet.x + C.internet.w) + 2 * PAD
   const yAt = (col: TopoCol, i: number) => PAD + (inner - colH(counts[col])) / 2 + i * (ROW_H + ROW_GAP)
 
   const boxes: TopoBox[] = []
   const byId = new Map<string, TopoBox>()
   const add = (b: Omit<TopoBox, 'x' | 'y' | 'w' | 'h' | 'dim' | 'active'>, i: number) => {
-    const box: TopoBox = { ...b, x: PAD + COL[b.col].x, y: yAt(b.col, i), w: COL[b.col].w, h: ROW_H, dim: false, active: b.id === selected }
+    const box: TopoBox = { ...b, x: PAD + C[b.col].x, y: yAt(b.col, i), w: C[b.col].w, h: ROW_H, dim: false, active: b.id === selected }
     boxes.push(box)
     byId.set(box.id, box)
   }
@@ -309,8 +384,13 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
     const n = layerUsers.get(l) ?? 0
     add({ id: `layer:${l}`, col: 'layer', kind: 'layer', label: LAYER_META[l].name, title: LAYER_META[l].name, sub: n ? `${n} 台在用` : '没有在用', tone: l, online: n > 0, dashed: false, selectable: true }, i)
   })
+  relayBoxes.forEach((r, i) => {
+    add({ id: `relay:${r.id}`, col: 'relay', kind: 'relay', label: truncate(r.name, 9), title: `中转机：${r.name}`, sub: relaySub(r), tone: relayBoxTone(r), online: r.totals.connections > 0, dashed: !r.enabled || r.status !== 'ready', selectable: true }, i)
+  })
   t.outbounds.forEach((o, i) => {
-    add({ id: `out:${o.ref}`, col: 'outbound', kind: 'outbound', label: truncate(o.label), title: o.label, sub: outboundSub(o), tone: outboundTone(o), online: o.totals.connections > 0, dashed: o.missing || (o.kind === 'node' && !o.enabled), selectable: true }, i)
+    const via = chain.get(o.ref)
+    const title = o.kind === 'relay' ? `中转机出网：${o.label}` : via ? `${o.label}（经中转机 ${relayBoxes.find(r => `relay:${r.id}` === via)?.name ?? ''}）` : o.label
+    add({ id: `out:${o.ref}`, col: 'outbound', kind: 'outbound', label: truncate(o.label), title, sub: outboundSub(o, t.relays ?? []), tone: outboundTone(o), online: o.totals.connections > 0, dashed: o.missing || ((o.kind === 'node' || o.kind === 'relay') && !o.enabled), selectable: true }, i)
   })
   if (!compact) {
     const live = t.summary.totals.connections
@@ -345,11 +425,21 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
         link(`in:${inb.id}`, `layer:${l}`, 1.5, 'idle', false)
     }
   }
-  // layer → outbound (static union)
+  // layer → outbound (static union); chained nodes go layer → relay → node
   for (const l of TOPO_LAYERS) {
     for (const o of t.outbounds) {
-      if (t.clients.some(c => c.routes.some(r => r.layer === l && r.outbound === o.ref)))
-        link(`layer:${l}`, `out:${o.ref}`, 1.5, o.ref === 'block' ? 'block' : 'idle', false)
+      if (t.clients.some(c => c.routes.some(r => r.layer === l && r.outbound === o.ref))) {
+        const via = chain.get(o.ref)
+        link(`layer:${l}`, via ?? `out:${o.ref}`, 1.5, o.ref === 'block' ? 'block' : 'idle', false)
+      }
+    }
+  }
+  // relay → each chained node outbound drawn
+  for (const r of relayBoxes) {
+    for (const id of r.nodeIds) {
+      const o = t.outbounds.find(x => x.ref === `node:${id}`)
+      const n = o?.totals.connections ?? 0
+      link(`relay:${r.id}`, `out:node:${id}`, edgeWidth(n), n > 0 ? 'live' : 'idle', n > 0)
     }
   }
   // outbound → internet
@@ -410,6 +500,24 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
     else if (sel.startsWith('layer:')) {
       keepSegs = segs.filter(s => `layer:${s.layer}` === sel)
     }
+    else if (sel.startsWith('relay:')) {
+      keepSegs = segs.filter(s => chain.get(s.outbound) === sel)
+      for (const [ref, via] of chain) {
+        if (via !== sel)
+          continue
+        keepBoxes.add(`out:${ref}`)
+        keepEdges.add(`${sel}>out:${ref}`)
+        for (const c of visible) {
+          for (const f of c.live) {
+            if (f.outbound !== ref)
+              continue
+            keepBoxes.add(c.id)
+            keepBoxes.add(`in:${f.via}`)
+            keepEdges.add(`${c.id}>in:${f.via}`)
+          }
+        }
+      }
+    }
     else {
       keepSegs = []
     }
@@ -423,7 +531,23 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
       }
       keepBoxes.add(`layer:${s.layer}`)
       keepBoxes.add(`out:${s.outbound}`)
-      keepEdges.add(`layer:${s.layer}>out:${s.outbound}`)
+      const via = chain.get(s.outbound)
+      if (via) {
+        keepBoxes.add(via)
+        keepEdges.add(`layer:${s.layer}>${via}`)
+        keepEdges.add(`${via}>out:${s.outbound}`)
+      }
+      else {
+        keepEdges.add(`layer:${s.layer}>out:${s.outbound}`)
+      }
+    }
+    // a selected client's live flows through chained nodes also light up their relay
+    if (selClient) {
+      for (const f of selClient.live) {
+        const via = chain.get(f.outbound)
+        if (via)
+          keepBoxes.add(via)
+      }
     }
     // internet for every selection except an outbound one (which shows who uses it)
     if (!compact && !sel.startsWith('out:')) {
@@ -483,6 +607,8 @@ export interface TopoListStep {
   layer: TopoRouteLayer
   outbound: OutboundRef
   label: string
+  /** v0.7: name of the relay a chained node goes through ("" = none) */
+  via: string
   rules: number
   /** "设备规则 2 条 → 香港-01" / "其余 → 直连" */
   text: string
@@ -490,6 +616,8 @@ export interface TopoListStep {
 
 export interface TopoListFlow extends TopoFlow {
   label: string
+  /** v0.7: relay name for chained nodes ("" = none) */
+  relay: string
   /** "香港-01 · 代理 · 3 连接 · ↓12 KB/s" */
   text: string
 }
@@ -509,12 +637,15 @@ export function topologyText(t: TopologyResponse): TopoListItem[] {
   return t.clients.map((c) => {
     const steps = c.routes.map((r): TopoListStep => {
       const label = outboundLabelOf(t, r.outbound)
-      const text = r.layer === 'default' ? `其余 → ${label}` : `${LAYER_META[r.layer].name} ${r.rules} 条 → ${label}`
-      return { layer: r.layer, outbound: r.outbound, label, rules: r.rules, text }
+      const via = chainedRelayOf(t, r.outbound)?.name ?? ''
+      const target = via ? `经 ${via} → ${label}` : label
+      const text = r.layer === 'default' ? `其余 → ${target}` : `${LAYER_META[r.layer].name} ${r.rules} 条 → ${target}`
+      return { layer: r.layer, outbound: r.outbound, label, via, rules: r.rules, text }
     })
     const live = c.live.map((f): TopoListFlow => {
       const label = outboundLabelOf(t, f.outbound)
-      return { ...f, label, text: `${label} · ${viaLabel(f.via)} · ${formatFlow(f)}` }
+      const via = chainedRelayOf(t, f.outbound)?.name ?? ''
+      return { ...f, label, relay: via, text: `${via ? `经 ${via} → ` : ''}${label} · ${viaLabel(f.via)} · ${formatFlow(f)}` }
     })
     return { id: c.id, name: c.name, kind: c.kind, modeLabel: modeLabel(c.mode), online: c.online, enabled: c.enabled, steps, live }
   })
@@ -524,6 +655,8 @@ export function topologyText(t: TopologyResponse): TopoListItem[] {
 export function topologySummaryText(t: TopologyResponse): string {
   const s = t.summary
   const parts = [`${s.devices} 台设备（${s.online} 台在线）`, `${t.outbounds.length} 个出口`]
+  if (s.relays)
+    parts.push(`${s.relays} 台中转机`)
   if (s.discovered)
     parts.push(`${s.discovered} 台未登记设备`)
   if (t.live.available)

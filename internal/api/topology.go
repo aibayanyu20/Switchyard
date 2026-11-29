@@ -91,19 +91,38 @@ type topoClient struct {
 }
 
 type topoOutbound struct {
-	Ref       model.OutboundRef `json:"ref"`
-	Kind      string            `json:"kind"` // direct | block | node
-	Label     string            `json:"label"`
-	NodeID    int64             `json:"nodeId,omitempty"`
-	Enabled   bool              `json:"enabled"`
-	Missing   bool              `json:"missing"`
-	Protocol  string            `json:"protocol,omitempty"`
-	LatencyMs *int              `json:"latencyMs"`
-	Clients   int               `json:"clients"` // distinct clients with a static route to it
-	Totals    topoStats         `json:"totals"`  // sum of live flows
+	Ref    model.OutboundRef `json:"ref"`
+	Kind   string            `json:"kind"` // direct | block | node | relay (v0.7)
+	Label  string            `json:"label"`
+	NodeID int64             `json:"nodeId,omitempty"`
+	// RelayID (v0.7): node entries carry their relay id (or null), relay
+	// entries their own id; omitted for direct / block.
+	RelayID   any       `json:"relayId,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	Missing   bool      `json:"missing"`
+	Protocol  string    `json:"protocol,omitempty"`
+	LatencyMs *int      `json:"latencyMs"`
+	Clients   int       `json:"clients"` // distinct clients with a static route to it
+	Totals    topoStats `json:"totals"`  // sum of live flows
+}
+
+// topoRelay (v0.7) is a relay with chained node outbounds in the topology
+// or used as an outbound itself.
+type topoRelay struct {
+	ID         int64             `json:"id"`
+	Ref        model.OutboundRef `json:"ref"`
+	Name       string            `json:"name"`
+	Host       string            `json:"host"`
+	Status     model.RelayStatus `json:"status"`
+	Enabled    bool              `json:"enabled"`
+	NodeIDs    []int64           `json:"nodeIds"`
+	AsOutbound bool              `json:"asOutbound"`
+	LatencyMs  *int              `json:"latencyMs"`
+	Totals     topoStats         `json:"totals"`
 }
 
 type topoSummary struct {
+	Relays           int       `json:"relays"`
 	Devices          int       `json:"devices"`
 	Online           int       `json:"online"`
 	Discovered       int       `json:"discovered"`
@@ -118,6 +137,7 @@ type topoResponse struct {
 	Inbounds  []topoInbound  `json:"inbounds"`
 	Clients   []topoClient   `json:"clients"`
 	Outbounds []topoOutbound `json:"outbounds"`
+	Relays    []topoRelay    `json:"relays"`
 	Summary   topoSummary    `json:"summary"`
 }
 
@@ -194,6 +214,11 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	relays, err := s.st.ListRelays(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
 	now := s.now()
 	gwActive, gwErr, _ := s.gw.get()
 	known := make(map[string]bool, len(devs))
@@ -208,6 +233,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		Inbounds:  []topoInbound{},
 		Clients:   []topoClient{},
 		Outbounds: []topoOutbound{},
+		Relays:    []topoRelay{},
 	}
 	if liveOK {
 		t := polledAt.UTC()
@@ -350,6 +376,10 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	for _, n := range nodes {
 		nodeByID[n.ID] = n
 	}
+	relayByID := make(map[int64]model.Relay, len(relays))
+	for _, rl := range relays {
+		relayByID[rl.ID] = rl
+	}
 	type obAgg struct {
 		clients map[string]bool
 		totals  topoStats
@@ -392,13 +422,24 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		case model.OutboundBlock:
 			ob.Kind, ob.Label = "block", "拦截"
 		default:
+			if rid, ok := ref.RelayID(); ok {
+				ob.Kind, ob.RelayID = "relay", rid
+				if rl, ok := relayByID[rid]; ok {
+					ob.Label, ob.Enabled, ob.LatencyMs = rl.Name, rl.Enabled, rl.LastDelayMs
+				} else {
+					ob.Label, ob.Missing, ob.Enabled = "中转机 #"+strconv.FormatInt(rid, 10)+"（已删除）", true, false
+				}
+				break
+			}
 			ob.Kind = "node"
 			id, _ := ref.NodeID()
 			ob.NodeID = id
 			if n, ok := nodeByID[id]; ok {
 				ob.Label, ob.Enabled, ob.Protocol, ob.LatencyMs = n.Name, n.Enabled, n.Protocol, n.LatencyMs
+				ob.RelayID = n.RelayID
 			} else {
 				ob.Label, ob.Missing, ob.Enabled = "节点 #"+strconv.FormatInt(id, 10)+"（已删除）", true, false
+				ob.RelayID = (*int64)(nil)
 			}
 		}
 		return ob
@@ -437,5 +478,48 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	if o, ok := obs[model.OutboundBlock]; ok {
 		res.Outbounds = append(res.Outbounds, mkOutbound(model.OutboundBlock, o))
 	}
+	res.Relays = topoRelays(res.Outbounds, relayByID)
+	res.Summary.Relays = len(res.Relays)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// topoRelays lists every relay with a chained node outbound among obs or
+// used as an outbound, ordered by id. Totals = its chained node outbounds'
+// totals plus its own relay:N totals.
+func topoRelays(obs []topoOutbound, relayByID map[int64]model.Relay) []topoRelay {
+	agg := map[int64]*topoRelay{}
+	get := func(id int64) *topoRelay {
+		if t := agg[id]; t != nil {
+			return t
+		}
+		t := &topoRelay{ID: id, Ref: model.RelayRef(id), Name: "中转机 #" + strconv.FormatInt(id, 10) + "（已删除）",
+			NodeIDs: []int64{}}
+		if rl, ok := relayByID[id]; ok {
+			t.Name, t.Host, t.Status, t.Enabled, t.LatencyMs = rl.Name, rl.Host, rl.Status, rl.Enabled, rl.LastDelayMs
+		}
+		agg[id] = t
+		return t
+	}
+	for _, o := range obs {
+		switch o.Kind {
+		case "relay":
+			id, _ := o.RelayID.(int64)
+			t := get(id)
+			t.AsOutbound = true
+			t.Totals.add(o.Totals)
+		case "node":
+			if p, ok := o.RelayID.(*int64); ok && p != nil {
+				t := get(*p)
+				t.NodeIDs = append(t.NodeIDs, o.NodeID)
+				t.Totals.add(o.Totals)
+			}
+		}
+	}
+	out := make([]topoRelay, 0, len(agg))
+	for _, t := range agg {
+		slices.Sort(t.NodeIDs)
+		out = append(out, *t)
+	}
+	slices.SortFunc(out, func(a, b topoRelay) int { return cmp.Compare(a.ID, b.ID) })
+	return out
 }

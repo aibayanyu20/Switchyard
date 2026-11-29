@@ -5,29 +5,55 @@ import zhCN from 'antdv-next/locale/zh_CN'
 import { computed } from 'vue'
 import FeedbackBridge from '@/components/common/FeedbackBridge.vue'
 import { useThemeStore } from '@/stores/theme'
+import { fontBody, fontMono, palette, radius } from '@/theme/palette'
 
 const themeStore = useThemeStore()
 
-const FONT = '"IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif'
-const MONO = '"JetBrains Mono", "SF Mono", Menlo, Consolas, monospace'
-
 const themeConfig = computed<ConfigProviderProps['theme']>(() => {
   const dark = themeStore.isDark
+  const p = dark ? palette.dark : palette.light
   return {
     algorithm: dark ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
     token: {
-      colorPrimary: dark ? '#7a9cf5' : '#2f5bd3',
-      colorInfo: dark ? '#7a9cf5' : '#2f5bd3',
-      colorSuccess: dark ? '#4cc38a' : '#1f8a5b',
-      colorWarning: dark ? '#e0ad50' : '#b7791f',
-      colorError: dark ? '#f07a73' : '#c2413b',
-      colorBgLayout: dark ? '#0f141b' : '#f5f7fa',
-      colorBgContainer: dark ? '#161d27' : '#ffffff',
-      colorBorder: dark ? '#34405a' : '#c6cfdc',
-      colorBorderSecondary: dark ? '#263040' : '#dde3ec',
-      fontFamily: FONT,
-      fontFamilyCode: MONO,
-      borderRadius: 8,
+      colorPrimary: p.accent,
+      colorInfo: p.accent,
+      colorLink: p.accent,
+      colorLinkHover: p['accent-hover'],
+      colorSuccess: p.ok,
+      colorWarning: p.warn,
+      colorError: p.bad,
+      colorBgLayout: p.bg,
+      colorBgContainer: p.surface,
+      colorBgElevated: p.raised,
+      colorFillTertiary: p.sunken,
+      colorBorder: p['line-strong'],
+      colorBorderSecondary: p.line,
+      colorText: p.fg,
+      colorTextSecondary: p.muted,
+      colorTextTertiary: p.faint,
+      colorTextLightSolid: p['on-accent'],
+      fontFamily: fontBody,
+      fontFamilyCode: fontMono,
+      fontSize: 14,
+      borderRadius: radius.md,
+      borderRadiusLG: radius.lg,
+      borderRadiusSM: radius.sm,
+      controlHeight: 36,
+      controlHeightLG: 44,
+      motionDurationMid: '0.18s',
+    },
+    components: {
+      Menu: {
+        itemHeight: 40,
+        itemBorderRadius: radius.md,
+        itemSelectedBg: p['accent-soft'],
+        itemSelectedColor: p.accent,
+      },
+      Card: { bodyPadding: 20 },
+      Table: { headerBg: p.sunken, cellPaddingBlock: 12 },
+      Modal: { borderRadiusLG: radius.xl },
+      Drawer: { borderRadiusLG: radius.xl },
+      Segmented: { trackBg: p.sunken },
     },
   }
 })

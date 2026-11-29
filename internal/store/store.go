@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"switchyard/internal/model"
 )
@@ -47,7 +48,9 @@ func (s *Store) CreateNodes(ctx context.Context, nodes []model.Node) ([]model.No
 
 // CreateNodes ignores n.Rules (new nodes have no rules).
 //
-// UpdateNode replaces name/source/outbound/enabled (and re-summarises).
+// UpdateNode replaces name/source/outbound/enabled/relayId (and
+// re-summarises). Callers that do not intend to change RelayID must pass the
+// stored value (v0.7). An unknown relay id returns ErrNotFound.
 // It does NOT touch the node's Rules; the returned node has them loaded.
 func (s *Store) UpdateNode(ctx context.Context, n model.Node) (model.Node, error) {
 	return s.updateNode(ctx, n)
@@ -168,3 +171,128 @@ func (s *Store) AdminPasswordHash(ctx context.Context) (string, error) {
 func (s *Store) SetAdminPasswordHash(ctx context.Context, hash string) error {
 	return s.setAdminPasswordHash(ctx, hash)
 }
+
+// DefaultAdminUsername is the admin username of installs that never stored
+// one (everything before v0.8).
+const DefaultAdminUsername = "admin"
+
+// AdminUsername returns the admin username, DefaultAdminUsername if unset.
+func (s *Store) AdminUsername(ctx context.Context) (string, error) {
+	v, err := s.kvGet(ctx, kvAdminUsername)
+	if err != nil || v == "" {
+		return DefaultAdminUsername, err
+	}
+	return v, nil
+}
+
+// SetAdminAccount stores the admin username and password hash in one
+// transaction and deletes the first-run setup token (it is consumed).
+func (s *Store) SetAdminAccount(ctx context.Context, username, hash string) error {
+	return s.setAdminAccount(ctx, username, hash)
+}
+
+// SetupToken returns the first-run setup token and its expiry ("" and the
+// zero time if there is none).
+func (s *Store) SetupToken(ctx context.Context) (string, time.Time, error) {
+	return s.setupToken(ctx)
+}
+
+// SetSetupToken stores the first-run setup token and its expiry.
+func (s *Store) SetSetupToken(ctx context.Context, tok string, exp time.Time) error {
+	return s.setSetupToken(ctx, tok, exp)
+}
+
+// EnsureSetupToken returns the current setup token if it is still valid at
+// now (and forceNew is false); otherwise it stores gen() with expiry
+// now+ttl and returns that (created = true). All in one transaction. It
+// returns ErrConflict if an admin account already exists.
+func (s *Store) EnsureSetupToken(ctx context.Context, gen func() string, now time.Time, ttl time.Duration, forceNew bool) (tok string, exp time.Time, created bool, err error) {
+	return s.ensureSetupToken(ctx, gen, now, ttl, forceNew)
+}
+
+// WebListen returns the -listen address of the last server boot ("" if
+// never recorded); setup-link uses it to build URLs.
+func (s *Store) WebListen(ctx context.Context) (string, error) {
+	return s.kvGet(ctx, kvWebListen)
+}
+
+// SetWebListen records the server's -listen address.
+func (s *Store) SetWebListen(ctx context.Context, addr string) error {
+	return s.kvSet(ctx, kvWebListen, addr)
+}
+
+// --- relays (中转机, v0.7) ---
+
+// ListRelays returns all relays ordered by id.
+func (s *Store) ListRelays(ctx context.Context) ([]model.Relay, error) { return s.listRelays(ctx) }
+
+// GetRelay returns one relay or ErrNotFound.
+func (s *Store) GetRelay(ctx context.Context, id int64) (model.Relay, error) {
+	return s.getRelay(ctx, id)
+}
+
+// CreateRelay inserts r (all columns, including key, listen port and
+// status) and returns it with ID and timestamps set. A duplicate name
+// returns ErrConflict "名称「x」已被其他中转机使用".
+func (s *Store) CreateRelay(ctx context.Context, r model.Relay) (model.Relay, error) {
+	return s.createRelay(ctx, r)
+}
+
+// UpdateRelay replaces name, host, ssh_port, ssh_user, auth_type,
+// credentials, host_key_fp, server_address and enabled. It does NOT touch
+// the deploy / status / check columns or the key / listen port.
+func (s *Store) UpdateRelay(ctx context.Context, r model.Relay) (model.Relay, error) {
+	return s.updateRelay(ctx, r)
+}
+
+// RelayDeployState is the deploy-state update of SetRelayDeploy; a nil
+// pointer keeps the stored value.
+type RelayDeployState struct {
+	Status                   model.RelayStatus
+	Message                  string
+	Arch, OS, SingBoxVersion *string
+	ListenPort               *int
+	DeployedAt               **time.Time
+}
+
+// SetRelayDeploy is the only writer of status, status_message, arch, os,
+// singbox_version, deployed_at and listen_port.
+func (s *Store) SetRelayDeploy(ctx context.Context, id int64, d RelayDeployState) error {
+	return s.setRelayDeploy(ctx, id, d)
+}
+
+// SetRelayCheck records a health check (ms -1 = failed) with the resulting
+// status and message. The status/message are only written when the relay is
+// deployed and currently ready or unreachable (and status is one of those);
+// otherwise only last_delay_ms/last_check_at change. It does not change
+// updated_at.
+func (s *Store) SetRelayCheck(ctx context.Context, id int64, ms int, at time.Time, status model.RelayStatus, msg string) error {
+	return s.setRelayCheck(ctx, id, ms, at, status, msg)
+}
+
+// ResetInterruptedRelays marks relays left in "deploying" (the panel
+// restarted mid-job) as failed.
+func (s *Store) ResetInterruptedRelays(ctx context.Context) error {
+	return s.resetInterruptedRelays(ctx)
+}
+
+// DeleteRelay deletes a relay in one transaction. It returns ErrConflict
+// when relay:id is referenced by a device default / rule, a node rule, a
+// global rule, settings.ruleSetDetour or gateway.unknownOutbound (detach
+// does not override this), or when nodes have relay_id=id and !detach
+// ("仍有 K 个节点经由此中转机：a, b"). With detach those nodes' relay_id is
+// cleared first.
+func (s *Store) DeleteRelay(ctx context.Context, id int64, detach bool) error {
+	return s.deleteRelay(ctx, id, detach)
+}
+
+// SetNodesRelay sets (relayID != nil) or clears relay_id of the given nodes
+// in one transaction and returns the ids that exist. An unknown relay
+// returns ErrNotFound "中转机 N". It does not change the nodes' UpdatedAt.
+func (s *Store) SetNodesRelay(ctx context.Context, ids []int64, relayID *int64) ([]int64, error) {
+	return s.setNodesRelay(ctx, ids, relayID)
+}
+
+// InstanceID returns this database's random instance id (kv "instance_id"),
+// creating it on first use. It marks relays deployed by this instance.
+func (s *Store) InstanceID(ctx context.Context) (string, error) { return s.instanceID(ctx) }

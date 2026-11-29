@@ -26,8 +26,13 @@ import (
 var version = "dev"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "admin-password" {
-		os.Exit(adminPasswordCmd(os.Args[2:], os.Stdin, os.Stderr))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "admin-password":
+			os.Exit(adminPasswordCmd(os.Args[2:], os.Stdin, os.Stderr))
+		case "setup-link":
+			os.Exit(setupLinkCmd(os.Args[2:], os.Stdout, os.Stderr))
+		}
 	}
 	if err := run(); err != nil {
 		slog.Error("fatal", "err", err)
@@ -44,7 +49,20 @@ func run() error {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
-		fmt.Fprintf(out, "Usage:\n  %[1]s [flags]                         run the server\n  %[1]s admin-password -data DIR         set the admin password (read from stdin)\n\nFlags:\n", filepath.Base(os.Args[0]))
+		fmt.Fprintf(out, `Usage:
+  %[1]s [flags]                                      run the server
+  %[1]s setup-link [-data DIR] [-new] [-token-only]  print the first-run setup link
+  %[1]s admin-password [-data DIR] [-username NAME]  reset the admin password (prompts, or first line of stdin)
+
+The subcommands find the data dir from -data, $SWITCHYARD_DATA_DIR,
+/var/lib/switchyard, /data or ./data (first one holding switchyard.db).
+
+Environment (first start only, when no admin account exists yet):
+  SWITCHYARD_ADMIN_USERNAME  admin username (default admin)
+  SWITCHYARD_ADMIN_PASSWORD  admin password (8-72 bytes); unset = set it in the browser
+
+Flags:
+`, filepath.Base(os.Args[0]))
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -82,6 +100,21 @@ func run() error {
 	if err := seedAdmin(ctx, st, log); err != nil {
 		return err
 	}
+	// setup-link builds its URLs from the last -listen.
+	if err := st.SetWebListen(ctx, *listen); err != nil {
+		log.Warn("record listen address", "err", err)
+	}
+	if hash, err := st.AdminPasswordHash(ctx); err != nil {
+		return err
+	} else if hash == "" {
+		// Unclaimed instance: (re)use a setup token and print the link
+		// before the server starts listening.
+		url, err := printBootSetupBox(ctx, st, *listen, os.Stderr)
+		if err != nil {
+			return fmt.Errorf("setup token: %w", err)
+		}
+		log.Warn("未完成初始化：用浏览器打开设置链接", "url", url)
+	}
 
 	secretBytes := make([]byte, 24)
 	if _, err := rand.Read(secretBytes); err != nil {
@@ -107,7 +140,8 @@ func run() error {
 		log.Warn("sing-box binary not found; configs will be generated but not applied")
 	}
 
-	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox, Version: version})
+	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox, Version: version,
+		DataDir: *dataDir})
 
 	// Apply the current DB state once so the running config carries this
 	// process's Clash secret.
@@ -132,6 +166,8 @@ func run() error {
 
 	// Device online state (GET /api/devices/activity); stops with ctx.
 	go srv.RunActivityPoller(ctx)
+	// Relay (中转机) health checks; also resets relays left "deploying".
+	go srv.RunRelayHealth(ctx)
 
 	hs := &http.Server{
 		Addr:              *listen,
@@ -173,18 +209,26 @@ func seedAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
 	if hash != "" {
 		return nil
 	}
-	if len(pw) < 8 || len(pw) > 72 {
+	if p := api.AdminPasswordProblem(pw); p != "" {
 		log.Warn("SWITCHYARD_ADMIN_PASSWORD ignored: must be 8-72 bytes")
 		return nil
+	}
+	name := store.DefaultAdminUsername
+	if raw := os.Getenv("SWITCHYARD_ADMIN_USERNAME"); raw != "" {
+		var p string
+		if name, p = api.ValidateUsername(raw); p != "" {
+			log.Warn("SWITCHYARD_ADMIN_USERNAME invalid, admin account not seeded (set it up in the browser)", "problem", p)
+			return nil
+		}
 	}
 	h, err := api.HashAdminPassword(pw)
 	if err != nil {
 		return err
 	}
-	if err := st.SetAdminPasswordHash(ctx, h); err != nil {
+	if err := st.SetAdminAccount(ctx, name, h); err != nil {
 		return err
 	}
-	log.Info("admin password set from SWITCHYARD_ADMIN_PASSWORD")
+	log.Info("admin account set from SWITCHYARD_ADMIN_PASSWORD", "username", name)
 	return nil
 }
 

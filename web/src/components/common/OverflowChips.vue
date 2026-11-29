@@ -51,7 +51,7 @@ const rest = computed(() => props.items.slice(props.max))
 .sy-oc-more {
   padding: 0 6px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--sy-radius-sm);
   background: transparent;
   color: var(--sy-muted);
   font: inherit;

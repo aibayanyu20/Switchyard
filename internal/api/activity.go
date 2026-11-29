@@ -75,19 +75,22 @@ type clashMetadata struct {
 func (c clashConnection) captured() bool { return strings.HasPrefix(c.Metadata.Type, "tun/") }
 
 var (
-	reConnOutTag  = regexp.MustCompile(`^(direct|block|node-[1-9][0-9]*)$`)
+	reConnOutTag  = regexp.MustCompile(`^(direct|block|node-[1-9][0-9]*|relay-[1-9][0-9]*)$`)
 	reRouteTarget = regexp.MustCompile(`=> route\(([^)]+)\)$`)
 	reRejectRule  = regexp.MustCompile(`=> reject$`)
 )
 
 // outboundTag returns the sing-box outbound tag a connection leaves
-// through: the first chain element that is one of ours (chain order does
-// not matter), else the route(...) target of the matched rule ("=> reject"
-// counts as "block"), else "".
+// through: the first chain element that is a node (a node chained through a
+// relay stays attributed to the node), else a relay (v0.7, relay used as an
+// exit), else direct/block, else the route(...) target of the matched rule
+// ("=> reject" counts as "block"), else "".
 func (c clashConnection) outboundTag() string {
-	for _, ch := range c.Chains {
-		if reConnOutTag.MatchString(ch) {
-			return ch
+	for _, prefix := range []string{"node-", "relay-", ""} {
+		for _, ch := range c.Chains {
+			if strings.HasPrefix(ch, prefix) && reConnOutTag.MatchString(ch) {
+				return ch
+			}
 		}
 	}
 	if m := reRouteTarget.FindStringSubmatch(c.Rule); m != nil {

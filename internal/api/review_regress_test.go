@@ -144,7 +144,7 @@ func TestRealSingBoxRejectsBadNodes(t *testing.T) {
 	}
 	clash := "127.0.0.1:" + strconv.Itoa(freePort(t))
 	e := newEnv(t, bin, clash)
-	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"password": "password123"}), 204)
+	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password123"}), 204)
 	var sr struct {
 		Settings map[string]any `json:"settings"`
 	}

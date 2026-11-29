@@ -1,13 +1,16 @@
-import type { TopoClient, TopoFlow, TopologyResponse, TopoOutbound, TopoStats } from '../src/api/types.ts'
+import type { TopoClient, TopoFlow, TopologyResponse, TopoOutbound, TopoRelay, TopoStats } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   bezier,
+  COL,
+  COL_RELAY,
   edgeWidth,
   formatFlow,
   formatRate,
   layoutTopology,
   modeLabel,
+  outboundLabelOf,
   PAD,
   topologyText,
   truncate,
@@ -244,4 +247,101 @@ test('labels and formatters', () => {
   assert.equal(truncate('一二三四五六七八九十一二三四五'), '一二三四五六七八九十一二三…')
   const long = 'a'.repeat(40)
   assert.equal(truncate(long), `${'a'.repeat(27)}…`)
+})
+
+// ---- v0.7 relay column ----
+
+function withRelays(): TopologyResponse {
+  const t = rich()
+  const r: TopoRelay = { id: 5, ref: 'relay:5', name: '东京中转', host: '203.0.113.7', status: 'ready', enabled: true, nodeIds: [3], asOutbound: false, latencyMs: 182, totals: stats(3) }
+  return {
+    ...t,
+    outbounds: t.outbounds.map(o => (o.ref === 'node:3' ? { ...o, relayId: 5 } : o)),
+    relays: [r],
+    summary: { ...t.summary, relays: 1 },
+  }
+}
+
+test('no relays (or relays without chained nodes): v0.6 layout unchanged', () => {
+  const base = layoutTopology(rich())
+  const empty = layoutTopology({ ...rich(), relays: [] })
+  assert.deepEqual(empty, base)
+  const exitOnly = rich()
+  exitOnly.relays = [{ id: 5, ref: 'relay:5', name: 'x', host: 'h', status: 'ready', enabled: true, nodeIds: [], asOutbound: true, latencyMs: null, totals: zero }]
+  const l = layoutTopology(exitOnly)
+  assert.equal(l.width, base.width)
+  assert.ok(!l.boxes.some(b => b.col === 'relay'))
+  assert.equal(base.width, COL.internet.x + COL.internet.w + 2 * PAD)
+})
+
+test('relay column sits between layers and outbounds, chained edges go through it', () => {
+  const base = layoutTopology(rich())
+  const l = layoutTopology(withRelays())
+  const relayBox = l.boxes.find(b => b.id === 'relay:5')!
+  assert.equal(relayBox.kind, 'relay')
+  assert.equal(relayBox.col, 'relay')
+  assert.equal(relayBox.tone, 'ok')
+  assert.equal(relayBox.dashed, false)
+  assert.equal(relayBox.x, PAD + COL_RELAY.relay.x)
+  const layer = l.boxes.find(b => b.id === 'layer:device')!
+  const outNode = l.boxes.find(b => b.id === 'out:node:3')!
+  assert.ok(layer.x + layer.w < relayBox.x && relayBox.x + relayBox.w < outNode.x)
+  // width grows by at most one narrow column
+  assert.ok(l.width <= base.width + COL_RELAY.relay.w + 70)
+  const ids = l.edges.map(e => e.id)
+  assert.ok(ids.includes('layer:device>relay:5'))
+  assert.ok(ids.includes('relay:5>out:node:3'))
+  assert.ok(!ids.includes('layer:device>out:node:3'))
+  // unchained outbounds keep their direct layer edge
+  assert.ok(ids.includes('layer:default>out:direct'))
+  assert.equal(l.edges.find(e => e.id === 'relay:5>out:node:3')!.tone, 'live')
+})
+
+test('relay box tone and dashing follow status', () => {
+  const t = withRelays()
+  t.relays![0] = { ...t.relays![0]!, status: 'unreachable' }
+  const b = layoutTopology(t).boxes.find(x => x.id === 'relay:5')!
+  assert.equal(b.tone, 'warn')
+  assert.equal(b.dashed, true)
+  t.relays![0] = { ...t.relays![0]!, status: 'ready', enabled: false }
+  assert.equal(layoutTopology(t).boxes.find(x => x.id === 'relay:5')!.tone, 'off')
+})
+
+test('selecting a relay or a chained node keeps the relay hop', () => {
+  const l = layoutTopology(withRelays(), { selected: 'relay:5' })
+  const keep = (id: string) => !l.boxes.find(b => b.id === id)!.dim
+  assert.ok(keep('relay:5') && keep('out:node:3') && keep('device:1') && keep('layer:device'))
+  assert.ok(!keep('out:direct'))
+  const e = (id: string) => l.edges.find(x => x.id === id)!
+  assert.equal(e('relay:5>out:node:3').tone, 'focus')
+  assert.equal(e('layer:device>relay:5').tone, 'focus')
+  const n = layoutTopology(withRelays(), { selected: 'out:node:3' })
+  assert.ok(!n.boxes.find(b => b.id === 'relay:5')!.dim)
+  const d = layoutTopology(withRelays(), { selected: 'device:1' })
+  assert.ok(!d.boxes.find(b => b.id === 'relay:5')!.dim)
+  assert.ok(!d.edges.find(x => x.id === 'relay:5>out:node:3')!.dim)
+})
+
+test('a relay used as an exit is an outbound box with an internet edge', () => {
+  const t = withRelays()
+  t.outbounds = [...t.outbounds, out('relay:5', '东京中转', { kind: 'relay', relayId: 5, latencyMs: 182 })]
+  t.clients[0]!.routes = [{ outbound: 'relay:5', layer: 'device', rules: 1, first: 0 }, ...t.clients[0]!.routes]
+  const l = layoutTopology(t)
+  const b = l.boxes.find(x => x.id === 'out:relay:5')!
+  assert.equal(b.col, 'outbound')
+  assert.equal(b.tone, 'relay')
+  assert.ok(l.edges.some(e => e.id === 'out:relay:5>internet'))
+  assert.ok(l.edges.some(e => e.id === 'layer:device>out:relay:5'))
+})
+
+test('topologyText shows 经 {relay} → before chained nodes', () => {
+  const items = topologyText(withRelays())
+  const laptop = items.find(i => i.name === 'laptop')!
+  const s = laptop.steps.find(x => x.outbound === 'node:3')!
+  assert.equal(s.via, '东京中转')
+  assert.equal(s.text, '设备规则 2 条 → 经 东京中转 → 香港-01')
+  assert.equal(laptop.steps.find(x => x.outbound === 'direct')!.via, '')
+  assert.match(laptop.live.find(f => f.outbound === 'node:3')!.text, /^经 东京中转 → 香港-01/)
+  assert.equal(outboundLabelOf(withRelays(), 'relay:5'), '东京中转')
+  assert.equal(outboundLabelOf(withRelays(), 'relay:9'), '中转机 #9（已删除）')
 })

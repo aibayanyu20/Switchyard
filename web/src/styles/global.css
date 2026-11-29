@@ -1,47 +1,71 @@
-/* Switchyard design tokens (from docs/design.html). antd components get their
-   colors from ConfigProvider tokens; these vars cover custom bits. */
+/* Switchyard design tokens. Values mirror src/theme/palette.ts (tests/palette.test.ts
+   asserts they match). antd components get their colours from ConfigProvider tokens
+   (App.vue); these vars cover everything custom. */
 :root {
-  --sy-bg: #f5f7fa;
+  --sy-bg: #f4f6f9;
   --sy-surface: #ffffff;
-  --sy-sunken: #eef1f6;
-  --sy-line: #dde3ec;
-  --sy-fg: #18202c;
-  --sy-muted: #5b6678;
-  --sy-faint: #8a94a6;
+  --sy-raised: #ffffff;
+  --sy-sunken: #eef1f5;
+  --sy-code-bg: #eef1f5;
+  --sy-line: #e2e7ee;
+  --sy-line-strong: #cbd3df;
+  --sy-fg: #151b26;
+  --sy-muted: #556173;
+  --sy-faint: #646e7f;
   --sy-accent: #2f5bd3;
-  --sy-accent-soft: #e4ebfb;
+  --sy-accent-hover: #2549b0;
+  --sy-accent-soft: #e8eefc;
+  --sy-on-accent: #ffffff;
+  --sy-ok: #17875a;
+  --sy-ok-soft: #e3f4ec;
+  --sy-warn: #b26b00;
+  --sy-warn-soft: #fdf1dc;
+  --sy-bad: #c93c37;
+  --sy-bad-soft: #fce8e6;
+  --sy-neutral-soft: #eef1f5;
   --sy-signal: #c47a12;
   --sy-signal-soft: #fbf0dd;
-  --sy-ok: #1f8a5b;
-  --sy-warn: #b7791f;
-  --sy-bad: #c2413b;
-  --sy-bad-soft: #fbe5e3;
-  --sy-ok-soft: #e1f3ea;
-  --sy-warn-soft: #fbf0dd;
-  --sy-code-bg: #f0f3f8;
   --sy-font-body: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --sy-font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --sy-radius-sm: 6px;
+  --sy-radius-md: 8px;
+  --sy-radius-lg: 12px;
+  --sy-radius-xl: 14px;
+  --sy-e1: 0 1px 2px rgb(16 24 40 / .05), 0 2px 6px rgb(16 24 40 / .06);
+  --sy-e2: 0 12px 32px rgb(16 24 40 / .12);
+  --sy-ease: cubic-bezier(.2, .7, .3, 1);
+  --sy-sider-w: 232px;
+  --sy-rail-w: 64px;
+  --sy-topbar-h: 52px;
+  --sy-tabbar-h: 56px;
 }
 
 :root[data-theme="dark"] {
-  --sy-bg: #0f141b;
-  --sy-surface: #161d27;
-  --sy-sunken: #1c2430;
-  --sy-line: #263040;
-  --sy-fg: #e4e9f1;
-  --sy-muted: #9aa6b8;
-  --sy-faint: #6c788b;
-  --sy-accent: #7a9cf5;
-  --sy-accent-soft: #1f2b48;
+  --sy-bg: #0d1218;
+  --sy-surface: #151c25;
+  --sy-raised: #1b2430;
+  --sy-sunken: #111820;
+  --sy-code-bg: #111820;
+  --sy-line: #243041;
+  --sy-line-strong: #34415a;
+  --sy-fg: #e6ebf2;
+  --sy-muted: #9ba7b9;
+  --sy-faint: #7a8698;
+  --sy-accent: #7c9df6;
+  --sy-accent-hover: #9bb5f8;
+  --sy-accent-soft: #1d2a47;
+  --sy-on-accent: #0d1218;
+  --sy-ok: #4cc38a;
+  --sy-ok-soft: #12302a;
+  --sy-warn: #e3ad4f;
+  --sy-warn-soft: #352a14;
+  --sy-bad: #f2817a;
+  --sy-bad-soft: #3a1d1d;
+  --sy-neutral-soft: #1f2834;
   --sy-signal: #e5a54a;
   --sy-signal-soft: #3a2c16;
-  --sy-ok: #4cc38a;
-  --sy-warn: #e0ad50;
-  --sy-bad: #f07a73;
-  --sy-bad-soft: #3d1d1c;
-  --sy-ok-soft: #16332a;
-  --sy-warn-soft: #3a2c16;
-  --sy-code-bg: #111821;
+  --sy-e1: 0 1px 2px rgb(0 0 0 / .25);
+  --sy-e2: 0 12px 32px rgb(0 0 0 / .3);
 }
 
 html, body, #app {
@@ -53,15 +77,25 @@ body {
   background: var(--sy-bg);
   color: var(--sy-fg);
   font-family: var(--sy-font-body);
+  font-size: 14px;
+  line-height: 22px;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
 
+/* ---------- typography helpers (see uno.config.ts text-* shortcuts) ---------- */
 .mono {
   font-family: var(--sy-font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
+.sy-break {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* legacy latency colour classes (LatencyBadge replaces them) */
 .lat-good { color: var(--sy-ok); }
 .lat-fair { color: var(--sy-warn); }
 .lat-bad, .lat-timeout { color: var(--sy-bad); }
@@ -70,9 +104,9 @@ body {
 .code-view {
   margin: 0;
   padding: 12px 14px;
-  background: var(--sy-code-bg);
+  background: var(--sy-sunken);
   border: 1px solid var(--sy-line);
-  border-radius: 8px;
+  border-radius: var(--sy-radius-md);
   font-family: var(--sy-font-mono);
   font-size: 12px;
   line-height: 1.55;
@@ -82,6 +116,7 @@ body {
   color: var(--sy-fg);
 }
 
+/* ---------- antd adjustments ---------- */
 /* keep flex/grid children from forcing horizontal page scroll */
 .ant-layout {
   min-width: 0;
@@ -96,17 +131,29 @@ body {
 .ant-card-extra {
   margin-inline-start: auto;
 }
+/* dark mode: borders instead of heavy shadows on popups */
+:root[data-theme="dark"] .ant-dropdown-menu,
+:root[data-theme="dark"] .ant-select-dropdown,
+:root[data-theme="dark"] .ant-popover-inner,
+:root[data-theme="dark"] .ant-modal-content {
+  box-shadow: var(--sy-e2);
+  outline: 1px solid var(--sy-line-strong);
+}
+/* dialog motion: fade + scale .98 → 1 */
+.ant-zoom-enter, .ant-zoom-appear {
+  transform: scale(.98) !important;
+}
 
 /* responsive card grid (nodes / devices card views): 1 col phone, 2 laptop, 3 wide */
 .sy-card-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 16px;
 }
 @media (min-width: 900px) {
   .sy-card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (min-width: 1560px) {
+@media (min-width: 1400px) {
   .sy-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
@@ -117,7 +164,7 @@ body {
   gap: 4px;
   max-width: 100%;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--sy-radius-sm);
   font-size: 12px;
   line-height: 22px;
   white-space: nowrap;
@@ -132,3 +179,37 @@ body {
 .sy-chip-bad { background: var(--sy-bad-soft); color: var(--sy-bad); }
 .sy-chip-signal { background: var(--sy-signal-soft); color: var(--sy-signal); }
 .sy-chip-plain { background: var(--sy-surface); color: var(--sy-fg); border: 1px solid var(--sy-line); line-height: 20px; }
+
+/* ?focus=<field> highlight (System page etc.) */
+.sy-focus-flash {
+  border-radius: var(--sy-radius-md);
+  animation: sy-flash 1.6s var(--sy-ease) 1;
+}
+@keyframes sy-flash {
+  0%, 40% { box-shadow: 0 0 0 3px var(--sy-accent-soft), 0 0 0 4px var(--sy-accent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+:focus-visible {
+  outline: 2px solid var(--sy-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* tone vars for StatusBadge / EmptyState / StatTile …: set --tone and --tone-soft */
+.sy-tone-ok { --tone: var(--sy-ok); --tone-soft: var(--sy-ok-soft); }
+.sy-tone-warn { --tone: var(--sy-warn); --tone-soft: var(--sy-warn-soft); }
+.sy-tone-bad { --tone: var(--sy-bad); --tone-soft: var(--sy-bad-soft); }
+.sy-tone-neutral { --tone: var(--sy-faint); --tone-soft: var(--sy-neutral-soft); }
+.sy-tone-info, .sy-tone-busy { --tone: var(--sy-accent); --tone-soft: var(--sy-accent-soft); }
+.sy-tone-signal { --tone: var(--sy-signal); --tone-soft: var(--sy-signal-soft); }
+
+/* ApplyStatus strip sits above antd modal masks */
+.sy-above-modal { position: relative; z-index: 1001; }

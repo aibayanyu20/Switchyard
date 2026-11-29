@@ -63,6 +63,22 @@ func parseTarget(target string) explainTarget {
 }
 
 func explain(d model.Device, nodes []model.Node, global []model.Rule, target string) ExplainResult {
+	res := explainRoute(d, nodes, global, target)
+	// v0.7: which relay the chosen outbound goes through (or is).
+	if id, ok := res.Outbound.RelayID(); ok {
+		res.RelayID = id
+	} else if id, ok := res.Outbound.NodeID(); ok {
+		for _, n := range nodes {
+			if n.ID == id && n.RelayID != nil {
+				res.RelayID = *n.RelayID
+				break
+			}
+		}
+	}
+	return res
+}
+
+func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, target string) ExplainResult {
 	t := parseTarget(target)
 	res := ExplainResult{Host: t.host, Port: t.port, IsIP: t.isIP, RuleIndex: -1,
 		Outbound: d.DefaultOutbound, Uncertain: []int{},

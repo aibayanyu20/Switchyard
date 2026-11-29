@@ -8,6 +8,8 @@ defineProps<{
   testing: Set<number>
   busyId: number | null
   now: number
+  /** 显示高级功能 is on (rules menu shows for every node; else only for nodes that have rules) */
+  advanced?: boolean
 }>()
 const selected = defineModel<number[]>('selected', { required: true })
 const emit = defineEmits<{
@@ -36,6 +38,7 @@ function setSelected(id: number, on: boolean) {
       :testing="testing.has(n.id)"
       :busy="busyId === n.id"
       :now="now"
+      :show-rules="advanced || !!n.rules?.length"
       @update:selected="v => setSelected(n.id, v)"
       @edit="emit('edit', n)"
       @remove="emit('remove', n)"

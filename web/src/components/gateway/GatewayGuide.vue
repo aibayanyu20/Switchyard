@@ -3,6 +3,7 @@ import type { GuideOs, RouterBrand } from '@/utils/gateway'
 import { computed, onMounted, ref } from 'vue'
 import CopyField from '@/components/common/CopyField.vue'
 import ConnectSnippet from '@/components/device/ConnectSnippet.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useGatewayStore } from '@/stores/gateway'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { GATEWAY_TIPS, gatewayGuideSteps, GUIDE_OS, guessRouterIp, ROUTER_BRANDS, routerGuideSteps } from '@/utils/gateway'
@@ -11,11 +12,14 @@ import { GATEWAY_TIPS, gatewayGuideSteps, GUIDE_OS, guessRouterIp, ROUTER_BRANDS
 const props = withDefaults(defineProps<{
   /** the device's current IP, used in the commands */
   clientIp?: string
+  /** v0.8: accepted and ignored */
   bordered?: boolean
   title?: string
   /** start on the whole-LAN tab */
   scope?: 'device' | 'lan'
-}>(), { bordered: false, title: '旁路由接入教程：只改网关和 DNS', scope: 'device' })
+  /** v0.8: no card chrome (inside another card) */
+  plain?: boolean
+}>(), { bordered: false, title: '旁路由接入教程：只改网关和 DNS', scope: 'device', plain: false })
 
 const gateway = useGatewayStore()
 const onboarding = useOnboardingStore()
@@ -49,8 +53,8 @@ const routerIp = computed(() => guessRouterIp(ip.value, gateway.lanSubnet))
 </script>
 
 <template>
-  <a-card :title="title" :variant="bordered ? 'outlined' : 'borderless'">
-    <p class="mt-0 mb-3 text-[13px] color-ant-text-secondary leading-relaxed">
+  <SectionCard :title="title || undefined" :variant="plain ? 'plain' : 'default'">
+    <p class="mt-0 mb-3 text-body-sm color-ant-text-secondary leading-relaxed">
       不用在设备上装任何软件。只要把设备的<b>网关（路由器）</b>和 <b>DNS</b> 都改成本服务器的地址，它的流量就会自动按规则分流。
     </p>
     <div class="sy-gw-ip">
@@ -59,17 +63,17 @@ const routerIp = computed(() => guessRouterIp(ip.value, gateway.lanSubnet))
         <CopyField label="DNS" :value="ip" />
         <CopyField v-if="gateway.lanSubnet" label="子网掩码" :value="gateway.lanSubnet.mask" />
       </template>
-      <div v-else class="text-[13px] color-ant-warning">
+      <div v-else class="text-body-sm color-ant-warning">
         还没检测到服务器的局域网 IP。请到「旁路由」页查看主机检查，或用服务器上 ip addr 显示的内网地址。
       </div>
     </div>
 
     <a-radio-group v-model:value="scope" option-type="button" button-style="solid" class="mt-4 mb-3 flex! flex-wrap gap-y-1.5">
       <a-radio-button value="device">
-        只设置这台设备
+        只改这台设备
       </a-radio-button>
       <a-radio-button value="lan">
-        整个局域网（改主路由）
+        整个局域网
       </a-radio-button>
     </a-radio-group>
 
@@ -87,7 +91,7 @@ const routerIp = computed(() => guessRouterIp(ip.value, gateway.lanSubnet))
       </a-button>
     </div>
     <template v-else>
-      <div class="text-[12.5px] color-ant-text-tertiary mb-2 leading-relaxed">
+      <div class="text-body-sm color-ant-text-tertiary mb-2 leading-relaxed">
         在主路由{{ routerIp ? `（通常是 ${routerIp}）` : '' }}的 DHCP 设置里把下发的网关和 DNS 改成 {{ ip || '服务器 IP' }}，局域网里所有设备重连后都会自动走旁路由，没加成设备的会按「陌生设备」策略处理。
       </div>
       <div class="flex flex-wrap gap-1.5 mb-3" role="tablist" aria-label="路由器品牌">
@@ -117,7 +121,7 @@ const routerIp = computed(() => guessRouterIp(ip.value, gateway.lanSubnet))
         小贴士
       </template>
       <template #description>
-        <ul class="m-0 pl-4 text-[12.5px] leading-6">
+        <ul class="m-0 pl-4 text-body-sm leading-6">
           <li>{{ GATEWAY_TIPS.reservation }}</li>
           <li>{{ GATEWAY_TIPS.ipv6 }}</li>
           <li>{{ GATEWAY_TIPS.privateDns }}</li>
@@ -125,7 +129,7 @@ const routerIp = computed(() => guessRouterIp(ip.value, gateway.lanSubnet))
         </ul>
       </template>
     </a-alert>
-  </a-card>
+  </SectionCard>
 </template>
 
 <style scoped>
@@ -133,9 +137,8 @@ const routerIp = computed(() => guessRouterIp(ip.value, gateway.lanSubnet))
   display: grid;
   gap: 6px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--sy-radius-lg);
   background: var(--sy-sunken);
-  border: 1px solid var(--sy-line);
 }
 .sy-gw-steps {
   margin: 0;

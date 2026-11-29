@@ -1,12 +1,18 @@
 <script setup lang="ts">
 import type { Node } from '@/api/types'
-import { ThunderboltOutlined } from '@antdv-next/icons'
+import { EllipsisOutlined, ThunderboltOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import OverflowChips from '@/components/common/OverflowChips.vue'
 import ResourceCard from '@/components/common/ResourceCard.vue'
-import { latencyTone, nodeCardState, protocolTone, relativeTime } from '@/utils/cards'
-import { formatTime, hostPort, latencyText } from '@/utils/format'
+import LatencyBadge from '@/components/ui/LatencyBadge.vue'
+import { useRelaysStore } from '@/stores/relays'
+import { relativeTime } from '@/utils/cards'
+import { confirm } from '@/utils/feedback'
+import { formatTime, hostPort } from '@/utils/format'
+import NodeTags from './NodeTags.vue'
+import RelayBadge from './RelayBadge.vue'
 
+/** One node: protocol chips, one LatencyBadge, who uses it, and a ⋯ menu (v0.8; no red border). */
 const props = defineProps<{
   node: Node
   /** names of devices using this node */
@@ -15,6 +21,8 @@ const props = defineProps<{
   busy: boolean
   /** re-render tick for relative times */
   now: number
+  /** show 「本节点专属规则（高级）」 */
+  showRules?: boolean
 }>()
 const selected = defineModel<boolean>('selected', { default: false })
 const emit = defineEmits<{
@@ -26,47 +34,73 @@ const emit = defineEmits<{
   rules: []
 }>()
 
-const state = computed(() => nodeCardState(props.node))
-const tone = computed(() => latencyTone(props.node.latencyMs))
+const relays = useRelaysStore()
+const latencyTip = computed(() => {
+  const at = props.node.latencyAt ? `测于 ${formatTime(props.node.latencyAt)}` : '还没有测速'
+  return props.node.relayId && props.node.latencyAt ? `${at}（经中转机 ${relays.byId(props.node.relayId)?.name ?? `#${props.node.relayId}`} 测得）` : at
+})
 const testedAt = computed(() => relativeTime(props.node.latencyAt, props.now))
 const ruleCount = computed(() => (props.node.rules ?? []).length)
-const ruleOff = computed(() => (props.node.rules ?? []).filter(r => !r.enabled).length)
+
+const menuItems = computed(() => [
+  { key: 'edit', label: '编辑' },
+  { key: 'test', label: '测速', disabled: props.testing || !props.node.enabled },
+  { key: 'copy', label: '复制链接', disabled: !props.node.shareLink },
+  ...(props.showRules ? [{ key: 'rules', label: ruleCount.value ? `本节点专属规则（${ruleCount.value} 条）` : '本节点专属规则（高级）' }] : []),
+  { key: 'toggle', label: props.node.enabled ? '停用' : '启用' },
+  { type: 'divider' as const },
+  { key: 'remove', label: '删除', danger: true },
+])
+
+async function onMenu({ key }: { key: string | number }) {
+  switch (key) {
+    case 'edit':
+      return emit('edit')
+    case 'test':
+      return emit('test')
+    case 'copy':
+      return emit('copy')
+    case 'rules':
+      return emit('rules')
+    case 'toggle':
+      return emit('toggle', !props.node.enabled)
+    case 'remove': {
+      const ok = await confirm({
+        title: `删除节点「${props.node.name}」？`,
+        content: props.usedBy.length ? `正被「${props.usedBy.join('、')}」使用，需先改掉它们的出口或规则，否则删除会失败。` : '删除后不能恢复。',
+        okText: '删除',
+        danger: true,
+      })
+      if (ok)
+        emit('remove')
+    }
+  }
+}
 </script>
 
 <template>
   <ResourceCard
     v-model:selected="selected"
     :title="node.name"
-    :status="state.status"
-    :pill="state.pill"
-    :subtitle="`${node.protocol || '?'} · ${hostPort(node.server, node.port)}`"
+    :status="node.enabled ? 'ok' : 'off'"
+    :pill="node.enabled ? undefined : '已停用'"
+    :subtitle="hostPort(node.server, node.port)"
     :meta-right="testedAt ? `测于 ${testedAt}` : ''"
     :meta-title="node.latencyAt ? formatTime(node.latencyAt) : undefined"
     :muted="!node.enabled"
   >
     <template #tags>
-      <span class="sy-chip mono" :class="`sy-chip-${protocolTone(node.protocol)}`">{{ node.protocol || '?' }}</span>
-      <span v-if="node.transport" class="sy-chip mono">{{ node.transport }}</span>
-      <span v-if="node.security" class="sy-chip mono" :class="node.security === 'reality' ? 'sy-chip-signal' : ''">{{ node.security === 'reality' ? 'Reality' : node.security }}</span>
-      <span class="sy-chip">{{ node.source || '手动添加' }}</span>
-      <a-tooltip :title="ruleCount ? `默认出口是这个节点的设备会继承这些规则${ruleOff ? `（${ruleOff} 条已停用）` : ''}` : '还没有节点规则，点下方「规则」添加'">
-        <button type="button" class="sy-chip sy-rules-chip" :class="ruleCount ? 'sy-chip-signal' : 'sy-chip-plain'" @click="emit('rules')">
-          {{ ruleCount ? `${ruleCount} 条节点规则` : '无节点规则' }}
-        </button>
-      </a-tooltip>
+      <NodeTags :node="node" />
+      <RelayBadge v-if="node.relayId" :relay-id="node.relayId" />
+      <button v-if="showRules && ruleCount" type="button" class="sy-chip sy-chip-signal sy-rules-chip" @click="emit('rules')">
+        {{ ruleCount }} 条专属规则
+      </button>
     </template>
     <template #panel>
-      <div>
-        <div class="text-[12.5px] color-ant-text-secondary mb-1.5">
-          被使用（{{ usedBy.length }}）
-        </div>
-        <OverflowChips :items="usedBy" :max="4" empty="暂未被使用" />
-      </div>
-      <div class="flex items-center gap-2 min-w-0">
-        <a-spin v-if="testing" size="small" />
-        <span v-else class="sy-chip mono" :class="tone === 'none' ? 'sy-chip-plain' : `sy-chip-${tone}`">
-          延迟 {{ node.latencyMs === null ? '未测' : latencyText(node.latencyMs) }}
-        </span>
+      <div class="sy-row min-w-0">
+        <a-tooltip :title="latencyTip">
+          <span><LatencyBadge :ms="node.latencyMs" :testing="testing" /></span>
+        </a-tooltip>
         <span class="flex-1" />
         <a-button type="link" size="small" class="px-0!" :disabled="testing || !node.enabled" @click="emit('test')">
           <template #icon>
@@ -75,31 +109,27 @@ const ruleOff = computed(() => (props.node.rules ?? []).filter(r => !r.enabled).
           测速
         </a-button>
       </div>
+      <div class="min-w-0">
+        <div class="text-caption text-sy-faint mb-1">
+          谁在用（{{ usedBy.length }}）
+        </div>
+        <OverflowChips :items="usedBy" :max="4" empty="还没有设备用它" />
+      </div>
     </template>
     <template #footer>
       <a-button type="link" size="small" class="px-0!" @click="emit('edit')">
         编辑
       </a-button>
-      <a-button type="link" size="small" class="px-0!" @click="emit('rules')">
-        规则
-      </a-button>
-      <a-button type="link" size="small" class="px-0!" :disabled="!node.shareLink" @click="emit('copy')">
-        复制链接
-      </a-button>
-      <a-button type="link" size="small" class="px-0!" :loading="busy" @click="emit('toggle', !node.enabled)">
-        {{ node.enabled ? '停用' : '启用' }}
-      </a-button>
-      <a-popconfirm
-        :title="`删除节点「${node.name}」？`"
-        :description="usedBy.length ? `正被「${usedBy.join('、')}」使用，需先改掉它们的出口或规则，否则删除会失败。` : undefined"
-        ok-text="删除"
-        :ok-button-props="{ danger: true }"
-        @confirm="emit('remove')"
-      >
-        <a-button type="link" danger size="small" class="px-0!">
-          删除
-        </a-button>
-      </a-popconfirm>
+      <span class="flex-1" />
+      <a-dropdown :menu="{ items: menuItems, onClick: onMenu }" :trigger="['click']" placement="bottomRight">
+        <a-tooltip title="更多操作">
+          <a-button type="text" size="small" aria-label="更多操作" :loading="busy">
+            <template #icon>
+              <EllipsisOutlined />
+            </template>
+          </a-button>
+        </a-tooltip>
+      </a-dropdown>
     </template>
   </ResourceCard>
 </template>
@@ -110,6 +140,5 @@ const ruleOff = computed(() => (props.node.rules ?? []).filter(r => !r.enabled).
   border: none;
   font-family: inherit;
 }
-.sy-rules-chip.sy-chip-plain { border: 1px solid var(--sy-line); }
-.sy-rules-chip:hover { color: var(--sy-accent); }
+.sy-rules-chip:hover { filter: brightness(1.05); }
 </style>

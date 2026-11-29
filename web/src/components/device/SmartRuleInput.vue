@@ -2,7 +2,8 @@
 import type { OutboundRef, Rule } from '@/api/types'
 import type { RuleContext } from '@/utils/layers'
 import { PlusOutlined } from '@antdv-next/icons'
-import { computed, ref } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
+import DeadNodeHint from '@/components/common/DeadNodeHint.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { smartInitialOutbound } from '@/utils/layers'
@@ -28,6 +29,13 @@ const outbound = computed<OutboundRef | undefined>({
 })
 
 const parsed = computed(() => classify(text.value))
+
+const inputRef = useTemplateRef<{ focus: () => void }>('inputRef')
+/** focus the input (「添加规则」 buttons) */
+function focus() {
+  inputRef.value?.focus()
+}
+defineExpose({ focus })
 const items = computed(() => parsed.value.items)
 const hints = computed(() => [...new Set(items.value.map(i => i.hint).filter((h): h is string => !!h))])
 const warning = computed(() => mixWarning(items.value))
@@ -64,20 +72,21 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
 
 <template>
   <div class="sy-smart">
-    <div class="text-[13px] font-500 mb-2">
+    <div class="text-body-sm font-500 mb-2">
       添加一个网站 / IP / 端口
     </div>
     <div class="flex flex-wrap items-center gap-2">
       <a-input
         v-model:value="text"
-        placeholder="输入网站、IP 或端口，例如 openai.com"
+        ref="inputRef"
+        placeholder="输入网址或关键词，比如 openai.com、netflix"
         allow-clear
         class="sy-smart-input flex-1 min-w-[220px]"
         aria-label="输入网站、IP 或端口"
         @press-enter="add"
       />
-      <span class="text-[13px] color-ant-text-secondary">时走</span>
-      <OutboundSelect v-model:value="outbound" class="w-[200px]!" />
+      <span class="text-body-sm color-ant-text-secondary">时走</span>
+      <OutboundSelect v-model:value="outbound" compact class="w-[200px]!" />
       <a-button type="primary" :disabled="!canAdd" @click="add">
         <template #icon>
           <PlusOutlined />
@@ -85,29 +94,30 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
         添加
       </a-button>
     </div>
+    <DeadNodeHint v-model:value="outbound" class="mt-2" />
 
-    <div v-if="!text.trim()" class="mt-2 text-[12px] color-ant-text-tertiary flex flex-wrap items-center gap-x-1.5 gap-y-1">
+    <div v-if="!text.trim()" class="mt-2 text-caption color-ant-text-tertiary flex flex-wrap items-center gap-x-1.5 gap-y-1">
       <span>可以直接粘贴网址或一整串列表（用空格、逗号或换行分隔）。例如：</span>
       <a v-for="x in examples" :key="x" class="mono" @click.prevent="text = x">{{ x }}</a>
     </div>
 
     <div v-else class="mt-2 grid gap-1.5" aria-live="polite">
       <div v-if="items.length" class="flex flex-wrap items-center gap-1.5">
-        <span class="text-[12px] color-ant-text-tertiary">将匹配：</span>
+        <span class="text-caption color-ant-text-tertiary">将匹配：</span>
         <span v-for="it in items" :key="`${it.category}:${it.value}`" class="sy-chip">
           <i>{{ SMART_CATEGORY_LABEL[it.category] }}</i>{{ it.value }}<em v-if="chipExtra(it.category, it.value)">{{ chipExtra(it.category, it.value) }}</em>
         </span>
       </div>
-      <div v-for="h in hints" :key="h" class="text-[12px] color-ant-text-tertiary">
+      <div v-for="h in hints" :key="h" class="text-caption color-ant-text-tertiary">
         · {{ h }}
       </div>
-      <div v-for="e in parsed.errors" :key="e.input" class="text-[12px] color-ant-error">
+      <div v-for="e in parsed.errors" :key="e.input" class="text-caption color-ant-error">
         · {{ e.error }}
       </div>
-      <div v-if="warning" class="text-[12px] color-ant-warning">
+      <div v-if="warning" class="text-caption color-ant-warning">
         · {{ warning }}
       </div>
-      <div v-if="preview" class="text-[12.5px] color-ant-text-secondary">
+      <div v-if="preview" class="text-body-sm color-ant-text-secondary">
         添加后：{{ preview }}
         <span class="color-ant-text-tertiary">（会放在最前面，优先生效）</span>
       </div>
@@ -117,9 +127,8 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
 
 <style scoped>
 .sy-smart {
-  padding: 12px;
-  border: 1px solid var(--sy-line);
-  border-radius: 8px;
+  padding: 16px;
+  border-radius: var(--sy-radius-lg);
   background: var(--sy-sunken);
 }
 .sy-smart-input :deep(input) {
@@ -131,7 +140,7 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
   align-items: baseline;
   gap: 5px;
   padding: 1px 7px;
-  border-radius: 5px;
+  border-radius: var(--sy-radius-sm);
   background: var(--sy-surface);
   font-family: var(--sy-font-mono);
   font-size: 12px;

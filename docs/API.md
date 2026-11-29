@@ -5,16 +5,20 @@ names and shapes come from `internal/model` (camelCase JSON tags).
 
 ## Conventions
 
-- **Auth**: every endpoint except `POST /api/auth/login`, `GET /api/auth/state`
-  and `POST /api/auth/setup` needs the `sy_session` cookie (HttpOnly, SameSite=Lax,
+- **Auth**: every endpoint except `POST /api/auth/login`, `GET /api/auth/state`,
+  `POST /api/auth/setup`, `POST /api/auth/setup/check` and `POST /api/auth/logout`
+  needs the `sy_session` cookie (HttpOnly, SameSite=Lax,
   Path=/, 30-day expiry). Missing/invalid → `401 {"error":"未登录"}`.
 - **CSRF**: every non-GET/HEAD/OPTIONS `/api` request (login and setup
   included) must send a body as `Content-Type: application/json` (no
   Content-Type → body must be empty), and when present `Origin` must match
   `Host` (or `X-Forwarded-Host`) and `Sec-Fetch-Site` must be `same-origin` or
   `none`. Otherwise `415` / `403`.
-- **Errors**: non-2xx responses are `{"error": "<human message>", "problems": ["..."]}`.
-  `problems` is present only for validation errors (400). Status codes: 400
+- **Errors**: non-2xx responses are `{"error": "<human message>", "code": "...", "problems": ["..."]}`.
+  `problems` is present only for validation errors (400). `code` (v0.8) is a
+  machine-readable reason, currently set by the auth endpoints:
+  `token_invalid`, `token_expired`, `already_setup`, `bad_credentials`,
+  `wrong_password`, `throttled`, `invalid`. Status codes: 400
   validation, 401 auth, 404 not found, 409 conflict (duplicate / in use), 500 other.
 - **Apply**: every mutating endpoint under nodes, devices and settings saves to
   the DB and then regenerates and applies the sing-box config. Its response
@@ -33,14 +37,35 @@ names and shapes come from `internal/model` (camelCase JSON tags).
 
 | Method & path | Body | Response |
 |---|---|---|
-| `GET /api/auth/state` | – | `{"setup": bool, "loggedIn": bool}` — `setup=false` means no admin password yet |
-| `POST /api/auth/setup` | `{"password"}` (≥ 8 chars) | `204`, sets cookie. 409 if already set up |
-| `POST /api/auth/login` | `{"password"}` | `204`, sets cookie; 401 on wrong password (constant-time compare, bcrypt hash) |
+| `GET /api/auth/state` | – | `{"setup": bool, "loggedIn": bool, "needsToken": bool, "username"?: string}` — `setup=false`: no admin account yet. `needsToken`: setup requires the setup token (always equal to `!setup`). `username` only when `loggedIn` |
+| `POST /api/auth/setup/check` | `{"token"}` | `200 {"valid": bool, "expired": bool}` (a wrong token is `valid:false, expired:false`). `409 already_setup` once an account exists. Throttled |
+| `POST /api/auth/setup` | `{"username"?, "password", "token"?}` | `204`, sets the session cookie and consumes the token. Missing/blank `username` = `admin`. `400 invalid` (username / password rules, `problems` set); `403 token_invalid` 「设置链接无效」 / `403 token_expired` 「设置链接已过期」 (only when the token is required); `409 already_setup` 「已经设置过管理员账号」; `429 throttled` |
+| `POST /api/auth/login` | `{"username"?, "password"}` | `204`, sets cookie. `401 bad_credentials` 「用户名或密码不对」 for a wrong username or password (one generic message). Without `username` only the password is checked (pre-v0.8 scripts). Username compare is case-insensitive. `429 throttled` |
 | `POST /api/auth/logout` | – | `204`, clears cookie |
-| `POST /api/auth/password` | `{"old","new"}` | `204` |
+| `POST /api/auth/account` | `{"old", "username"?, "new"?}` | `204`; at least one of `username` / `new` (else `400 invalid`). `401 wrong_password` 「当前密码不对」 — this 401 does **not** mean "logged out" (the UI must not redirect to the login page). On success every *other* session is dropped, the current one stays. `429 throttled` |
+| `POST /api/auth/password` | `{"old","new"}` | `204` (pre-v0.8 alias of `account` with only `new`; a wrong `old` stays `400` 「原密码错误」) |
 
-The admin password may also be preset with env `SWITCHYARD_ADMIN_PASSWORD`
-(applied on start only if none is stored).
+- **Username**: trimmed, then `^[A-Za-z0-9_-]{3,32}$` (「用户名需要 3–32 位，只能用字母、数字、- 或 _」),
+  stored as entered, compared case-insensitively. Installs from before v0.8 have
+  no stored username: it reads as `admin`.
+- **Password**: 8–72 bytes (bcrypt).
+- **Setup token**: while no account exists, the server creates a random token
+  (24 bytes, base64url, 32 chars) at boot, valid 24 h, and prints
+  `http://<ip>:<port>/setup?token=<token>` to stderr (and logs it). A valid
+  token is reused across restarts; an expired one is replaced only at boot or
+  by `switchyard setup-link` (`-new` rotates it). It is consumed by a
+  successful setup. `switchyard admin-password` needs no token.
+- **No loopback exemption**: setup needs the token even from `127.0.0.1`. A
+  tunnel (frp, SSH -R) or a reverse proxy that adds no forwarding headers
+  makes remote visitors look local, so the peer address proves nothing.
+- **Throttle**: login, setup, setup/check and account share one per-IP bucket:
+  5 failures (wrong password / username / token) within a minute →
+  `429 {"code":"throttled"}` with `Retry-After: <seconds>` (≥ 1).
+
+The admin account may also be preset with env `SWITCHYARD_ADMIN_PASSWORD`
+(+ optional `SWITCHYARD_ADMIN_USERNAME`, default `admin`), applied on start only
+if none is stored; an invalid username skips seeding (the setup link is printed
+instead).
 
 ## Status
 
@@ -834,3 +859,255 @@ Settings need no migration (JSON blob, per-field defaults on read).
   gateway + DNS), common routers, DHCP reservation advice, IPv6 caveat, and
   rollback (set the client / DHCP gateway back to the main router; turning
   the switch off removes the tun).
+
+## 中转机 / relays (v0.7)
+
+A **relay** (中转机) is a Linux VPS the user owns. Switchyard logs in over
+SSH and deploys sing-box on it as a shadowsocks-2022 server
+(`2022-blake3-aes-128-gcm`, one random 16-byte key). Nodes that are only
+reachable from the relay (e.g. a socks5 proxy that only accepts the VPS's
+IP, or a name only the VPS can resolve) can then go **through** it:
+Switchyard → relay → node → internet. A relay can also be used directly as an
+exit (`relay:<id>`): traffic then leaves from the relay's IP.
+
+Requirements on the relay: Linux with systemd, x86_64 or arm64, root or a
+sudo user, `sha256sum tar gzip useradd systemctl` present, ≥200 MB free on
+`/opt`. The cloud provider's security group must allow **TCP and UDP** on the
+relay's listen port (Switchyard opens ufw / firewalld itself but cannot touch
+cloud security groups).
+
+### Compile semantics
+
+- A node with `relayId: R` is compiled with `"detour":"relay-R"` (keys sorted
+  as for every node). A detoured node **never** has `domain_resolver`: its
+  server name is resolved **at the relay** (fixes home DNS poisoning and
+  relay-only names). The relay's own server name is resolved through
+  `route.default_domain_resolver` (`dns-direct`) like any dialer.
+- Relay outbound (exact keys, in this order), after all nodes, by id:
+  `{"type":"shadowsocks","tag":"relay-3","server":"<serverAddress or host>","server_port":<listenPort>,"method":"2022-blake3-aes-128-gcm","password":"<key>"}`.
+  With no relays the output is byte-identical to v0.6.
+- **No silent leaks.** A relay outbound is emitted when the relay is enabled
+  OR referenced (the `relayId` of an emitted node, or a `relay:N` ref in an
+  emitted route, `ruleSetDetour` or `gateway.unknownOutbound`). Relay
+  `enabled` / `status` never change how a chained node compiles: if the relay
+  is down, its nodes' connections fail — they never go direct. The only way
+  to stop using a relay is to clear the node's `relayId` (node editor, batch
+  `clearRelay`, or `DELETE /api/relays/{id}?detach=1`). `enabled:false` only
+  means: not emitted when unreferenced, skipped by the health check, greyed
+  out in pickers.
+- `relay:N` is a valid OutboundRef everywhere a node ref is (device default,
+  rules in every layer, `ruleSetDetour`, `gateway.unknownOutbound`); tag
+  `relay-N`. Validation: `出口引用的中转机 #N 不存在`; a node whose relay is
+  missing: `节点 X: 经由的中转机 #N 不存在`; a bad relay record: `中转机 X: 地址 … 无效`,
+  `… 端口 … 无效`, `… 密钥无效`.
+- Gateway mode: a `relay:N` route gets DNS server `dns-via-relay-N`
+  (`detour: relay-N`, same `remoteDns`) and DNS rules mirror it exactly as for
+  `dns-via-node-N` (which keeps `detour: node-N`, itself chained).
+- Activity / topology: a chained node's live flows stay attributed to
+  `node:N` (the first `node-N` element of a connection's chain wins, then
+  `relay-N`).
+- Explain responses gain `"relayId": R` (the relay of the chosen node, or N
+  for `relay:N`; omitted when 0). Latency results gain `relayId` — a node's
+  delay test goes through its relay automatically.
+
+### Settings
+
+- `latencyTestUrl` must be `https://…` (400 `设置: 测速地址必须是 https:// 开头（sing-box 会忽略 http:// 测速地址）`):
+  sing-box 1.14 silently ignores `http://` delay URLs and tests
+  `https://www.gstatic.com/generate_204` instead.
+- `githubMirror` (new, default `""`): prefix for GitHub downloads of the relay
+  binary, e.g. `https://ghfast.top/`; `""` or an https URL ending with `/`
+  (400 `设置: GitHub 加速前缀必须是以 / 结尾的 https 地址，例如 https://ghfast.top/`).
+
+### Security
+
+- The SSH password, private key, key passphrase, sudo password and the relay
+  key are **write-only**: never returned, logged, put in argv or in job logs
+  (every job string is redacted; PEM private-key blocks too).
+- SSH credentials are **not stored** unless `saveCredentials: true`; then they
+  are stored AES-256-GCM-encrypted with the key in `<data>/relay-secret.key`
+  (0600). Without them every deploy / uninstall asks again
+  (`credentials_required`).
+- The relay key is stored (sing-box needs it, like device passwords); on the
+  relay it is in `/etc/switchyard-relay/config.json` (0640 root:sy-relay) and
+  travels only over SSH stdin. `GET /api/config/current` and
+  `GET /api/config/versions/{id}` replace it with `"***"`.
+- Host keys: trust on first use. The probe returns the SHA256 fingerprint; it
+  is stored on create; a later mismatch is a hard error
+  (`host_key_mismatch`) — re-trust with `probe {retrust:true}` + `PUT
+  hostKeyFingerprint`.
+- Remote commands interpolate only validated values (ports, the pinned
+  version / sha, arch, constant paths); user strings (mirror URL, config)
+  go over stdin.
+
+### Relay JSON
+
+```json
+{"id":3,"name":"东京中转","host":"203.0.113.7","sshPort":22,"sshUser":"root",
+ "authType":"password","hasCredentials":false,
+ "hostKeyFingerprint":"SHA256:u7DfrG+TZb+ybViq/rfJyOtefojSdfUB+XOujwEk9SQ",
+ "serverAddress":"","protocol":"ss2022","method":"2022-blake3-aes-128-gcm",
+ "listenPort":34127,"hasKey":true,"status":"ready","statusMessage":"",
+ "arch":"amd64","os":"Debian GNU/Linux 12 (bookworm)","singBoxVersion":"1.14.6",
+ "upgradeAvailable":false,"deployedAt":"2026-11-28T09:00:00Z",
+ "lastCheckAt":"2026-11-28T09:05:00Z","lastDelayMs":182,"enabled":true,
+ "nodeCount":4,"activeJobId":null,"createdAt":"…","updatedAt":"…"}
+```
+
+`status`: `new` (nothing deployed / uninstalled) · `deploying` (a deploy or
+uninstall job runs) · `ready` · `failed` (last deploy failed) · `unreachable`
+(deployed, TCP to `serverAddress||host:listenPort` failed at the last check).
+`upgradeAvailable` = deployed version ≠ the pinned one; `nodeCount` = nodes
+with this `relayId`; `activeJobId` = running job or null. `serverAddress`
+("" = host) is the address the panel dials for the relay inbound.
+
+Credentials object (request only): `{"password","privateKey","passphrase","sudoPassword"}`, all optional.
+For `authType:"password"` the password is also used for sudo unless
+`sudoPassword` is set. When a request carries `credentials` but no
+`authType` (probe with `relayId`, deploy, uninstall, PUT with
+`saveCredentials:true`), the login method follows the credentials: a
+`privateKey` alone means key auth, a `password` alone password auth; PUT then
+stores that method with the credentials. Saved credentials are dropped when
+host, SSH port, user or method change; the trusted fingerprint only when host
+or SSH port change (or the same request sends a new one).
+
+### Endpoints
+
+| Method & path | Body | Response |
+|---|---|---|
+| `POST /api/relays/probe` | `{relayId?, host, sshPort, sshUser, authType, credentials?, hostKeyFingerprint?, listenPort?, retrust?}` | 200 `{ok:true, fingerprint, trusted, system, blockers, warnings}` or 200 `{ok:false, code, error, hint, fingerprint[, expectedFingerprint]}`; 400 validation / `credentials_required` |
+| `POST /api/relays` | `{name?, host, sshPort?, sshUser?, authType?, hostKeyFingerprint, serverAddress?, listenPort? (0 = random 20000-60000), enabled?, saveCredentials?, credentials?}` | `{relay, apply}`; 400 (incl. `请先完成连接检查并确认主机指纹`); 409 name |
+| `GET /api/relays` | – | `{relays:[Relay]}` |
+| `GET /api/relays/{id}` | – | `{relay}`; 404 `未找到：中转机 N` |
+| `PUT /api/relays/{id}` | any of `name, host, sshPort, sshUser, authType, serverAddress, enabled, hostKeyFingerprint, saveCredentials, credentials` (absent = keep) | `{relay, apply}`; `saveCredentials:false` deletes stored creds; `listenPort` → 400 `端口只能在重新部署时修改`; 409 `relay_busy` |
+| `DELETE /api/relays/{id}[?detach=1]` | – | `{apply, detached:[nodeIds]}`; 409 `relay_in_use` (+`nodes:[{id,name}]`), `relay_referenced` (detach does not help), `relay_busy` (+`jobId`) |
+| `POST /api/relays/{id}/deploy` | `{credentials?, listenPort? (absent = keep, 0 = new random), binarySource?: auto\|local\|remote, saveCredentials?}` | 202 `{job}`; 400 `credentials_required`; 409 `relay_busy`, `untrusted` |
+| `POST /api/relays/{id}/uninstall` | `{credentials?, removeRecord?, detach?, saveCredentials?}` | 202 `{job}`; with `removeRecord` the 409s of DELETE are returned up front |
+| `POST /api/relays/{id}/test` | – | `{relay, tcp:{ok,error}, delay:{ok,latencyMs,error}}` — records the check; status flips ready ↔ unreachable only |
+| `POST /api/relays/{id}/suggest` | `{nodeIds?}` (default all enabled — those already on this relay first — capped at 200 with `result.truncated`; an explicit list over 200 is a 400) | 202 `{job}`; 409 `not_deployed`; 503 `sing-box 不可用` |
+| `GET /api/relays/jobs/{jobId}` | – | `{job}`; 404 `任务不存在或已过期` |
+| `POST /api/relays/jobs/{jobId}/cancel` | – | `{job}` (no-op when finished) |
+| `GET /api/relays/binaries` | – | `{version, mirror, items:[{arch, cached, size, sha256 (pin)}]}` |
+| `POST /api/relays/binaries/{arch}` | raw `.tar.gz`, `Content-Type: application/gzip` (or `application/x-gzip`, `application/octet-stream`), ≤64 MiB | `{item}`; 400 `文件校验失败：不是官方 sing-box 1.14.6 linux-amd64 安装包` / `架构只能是 amd64 或 arm64`; 413 `文件过大` |
+
+`deploy` changes the listen port only when the request asks (`listenPort`),
+and it is stored only after the remote deploy succeeded, so the compiled port
+always matches the deployed one. For a relay never deployed whose port is in
+use by another program, a random free port is picked (≤5 tries) and reported
+in the `system` step; an explicitly requested busy port fails with
+`port_busy`. Redeploy is idempotent (same key, same config); the key never
+rotates in v0.7.
+
+Changes to existing endpoints: Node JSON gains `relayId` (number or null);
+`POST /api/nodes` / `PUT /api/nodes/{id}` take `relayId` (absent = keep,
+create: none; `null`/`0` = clear; `N` = set, 400 `中转机 #N 不存在`);
+`POST /api/nodes/import` takes `relayId` (404 `未找到：中转机 N`);
+`POST /api/nodes/batch` adds `{"action":"setRelay","relayId":N}` and
+`{"action":"clearRelay"}` (normal BatchResponse, one apply);
+`GET /api/status` counts gain `relays`, `relaysReady`.
+
+`GET /api/topology`: `outbounds[]` kind adds `"relay"` (a `relay:N` exit;
+`relayId`, label = relay name, `latencyMs` = `lastDelayMs`); node entries
+gain `relayId` (number or null). New top-level `relays:[{id, ref, name, host,
+status, enabled, nodeIds, asOutbound, latencyMs, totals}]` — every relay with
+a chained node among the outbounds or used as an outbound; `totals` = its
+chained nodes' totals + its own. `summary.relays` = its length.
+
+### Jobs
+
+Long operations are in-memory jobs (one running job per relay; finished jobs
+kept 1 hour, at most 100), polled by the UI.
+
+```json
+{"id":"j6f1c0a9b2d3e4f50","relayId":3,"kind":"deploy","status":"running","current":"binary",
+ "code":"","error":"","hint":"",
+ "steps":[{"id":"connect","title":"连接","status":"done","message":"已登录 root@203.0.113.7:22","log":"","progress":null,"startedAt":"…","endedAt":"…","durationMs":412}, …],
+ "startedAt":"…","finishedAt":null,"result":null,"applyResult":null}
+```
+
+- `status`: running · succeeded · failed · canceled. Step status: pending ·
+  running · done · warn · failed · skipped; `log` is redacted, last 4 KiB;
+  `progress` `{done,total}` (bytes for `binary`, nodes for suggest `test`).
+- Deploy steps: `connect` 连接 · `system` 检查系统 · `binary` 准备 sing-box ·
+  `upload` 上传 · `config` 写入配置 · `service` 启动服务 · `firewall` 放行防火墙 ·
+  `verify` 连通性测试. Uninstall: `connect` · `stop` 停止服务 · `firewall`
+  移除防火墙规则 · `cleanup` 删除文件. Suggest: `prepare` 准备检测 · `test` 测速 ·
+  `finish` 汇总.
+- `binarySource` auto: the panel's cache `<data>/relay-bin/` if verified, else
+  download (`githubMirror` + GitHub URL; 60 s stall / 10 min total), else the
+  relay downloads it itself (curl/wget); local: panel only; remote: relay
+  only. Every path is sha256-checked against the pins (locally and with
+  `sha256sum -c` on the relay).
+- `verify`: (a) TCP from the panel to the relay port (5 s) — failure ends
+  the job with `unreachable_port` (relay status `unreachable`, the deploy is
+  still recorded); (b) apply + Clash delay test through `relay-N` (8 s) —
+  failure is a `warn` (the relay may have no internet, or its clock is off),
+  status `ready`; skipped when sing-box is not running.
+- Deploy `result`: `{listenPort, singBoxVersion, arch, os, tcpOk, delayMs}`
+  (delayMs -1 = failed); `applyResult` is the ApplyResult of the verify
+  apply — deliberately not `apply`, so polling never fires the global apply
+  banner. Suggest `result`: `{relayId, testUrl, items:[{nodeId, name,
+  protocol, currentRelayId, direct:{ok,latencyMs,error}, viaRelay:{…},
+  recommend: relay|direct|either|unreachable, faster: direct|relay|"", udp}],
+  total, truncated?}` (`total` = candidate nodes; `truncated` when only the
+  first 200 of the default selection were tested)
+  (`udp:false` for http nodes). The suggest job runs a throw-away sing-box
+  (`compiler.ProbeConfig`, same binary, own loopback Clash API) and never
+  touches the running config.
+
+Error codes (`code` of probe bodies, job `code`): `ssh_timeout`,
+`ssh_refused`, `ssh_dns`, `ssh_auth`, `key_invalid`, `key_encrypted`,
+`key_passphrase`, `host_key_mismatch`, `no_root`, `sudo_password`,
+`sudo_wrong`, `requiretty`, `no_systemd`, `unsupported_arch`,
+`unsupported_os`, `missing_tools`, `disk_full`, `port_busy`,
+`download_failed`, `checksum_mismatch`, `config_check_failed`,
+`service_failed`, `unreachable_port`, `canceled`, `internal`; plus the HTTP
+codes `credentials_required`, `untrusted`, `relay_busy`, `relay_in_use`,
+`relay_referenced`, `not_deployed`. Probe warnings: `clock_skew` (>30 s;
+ss2022 needs the clocks within 30 s), `other_owner`, `port_busy`,
+`firewall_iptables`, `no_ss`, `no_downloader`.
+
+### Remote layout
+
+| What | Where |
+|---|---|
+| binary | `/opt/switchyard-relay/sing-box-<ver>/sing-box`, symlink `/opt/switchyard-relay/current` (current + one previous version kept) |
+| config | `/etc/switchyard-relay/config.json` (0640 root:sy-relay; dir 0750) — shadowsocks inbound on `::` (or `0.0.0.0` without IPv6), `route.final: direct` |
+| markers | `/etc/switchyard-relay/installed.sha256`, `/etc/switchyard-relay/owner` (`<instanceId>:<relayId>`) |
+| state | `/var/lib/switchyard-relay` |
+| service | `/etc/systemd/system/switchyard-relay.service`, user `sy-relay` (system user, nologin), `NoNewPrivileges`, `ProtectSystem=strict`, no capabilities, `Restart=always` |
+| firewall | ufw `allow P/tcp`, `P/udp` (comment switchyard-relay) or firewalld `--add-port`, only for rules not already present; the rules actually added are recorded in `/etc/switchyard-relay/firewall`, and only those are removed on uninstall / port change (pre-existing rules for the same port are never touched) |
+
+Uninstall removes all of it (unit, files, user, firewall rules); nodes that
+go through the relay stop working until their `relayId` is cleared — they
+never fall back to direct.
+
+The panel checks every enabled, deployed relay every 5 minutes (TCP + delay
+when sing-box runs) and flips `ready` ↔ `unreachable`; relays left
+`deploying` by a panel restart become `failed`
+(`部署被中断（面板重启），请重新部署`).
+
+The sing-box version and sha256 pins live in `internal/relay/pins.go`; a
+test asserts they equal the Makefile's `SING_BOX_VERSION` /
+`SING_BOX_SHA256_<arch>` and install.sh. `scripts/e2e-relay.sh` exercises the
+whole flow in Docker.
+
+### Migration (user_version 5)
+
+```sql
+CREATE TABLE relays (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, host TEXT NOT NULL,
+  ssh_port INTEGER NOT NULL DEFAULT 22, ssh_user TEXT NOT NULL DEFAULT 'root',
+  auth_type TEXT NOT NULL DEFAULT 'password', credentials BLOB, host_key_fp TEXT NOT NULL DEFAULT '',
+  server_address TEXT NOT NULL DEFAULT '', protocol TEXT NOT NULL DEFAULT 'ss2022',
+  method TEXT NOT NULL DEFAULT '2022-blake3-aes-128-gcm', listen_port INTEGER NOT NULL, psk TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'new', status_message TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '', singbox_version TEXT NOT NULL DEFAULT '', deployed_at TEXT, last_check_at TEXT,
+  last_delay_ms INTEGER, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+ALTER TABLE nodes ADD COLUMN relay_id INTEGER REFERENCES relays(id);
+CREATE INDEX nodes_relay ON nodes(relay_id);
+```
+Existing nodes get `relay_id NULL` (direct). Settings need no migration
+(`githubMirror` defaults to ""); an existing `http://` latency URL keeps
+working until settings are saved, when it must be changed to https.

@@ -4,6 +4,7 @@ import { ArrowRightOutlined, ReloadOutlined } from '@antdv-next/icons'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
@@ -61,11 +62,7 @@ function markOf(i: number): string {
 </script>
 
 <template>
-  <a-card variant="borderless">
-    <template #title>
-      <span>生效规则预览</span>
-      <span class="ml-2 text-[12.5px] font-400 color-ant-text-tertiary">合并后的完整顺序，先匹配先生效</span>
-    </template>
+  <SectionCard title="生效规则预览" description="合并后的完整顺序，越靠上越优先">
     <template #extra>
       <a-button type="text" size="small" :loading="loading" aria-label="刷新" @click="load">
         <template #icon>
@@ -74,7 +71,7 @@ function markOf(i: number): string {
       </a-button>
     </template>
 
-    <div class="flex flex-wrap items-center gap-1.5 mb-3 text-[12px]">
+    <div class="flex flex-wrap items-center gap-1.5 mb-3 text-caption">
       <span class="sy-chip sy-chip-accent">设备 {{ counts.device }}</span>
       <span class="color-ant-text-tertiary">→</span>
       <span class="sy-chip sy-chip-signal">节点 {{ counts.node }}</span>
@@ -84,13 +81,13 @@ function markOf(i: number): string {
       <span class="sy-chip sy-chip-plain">默认出口</span>
       <span class="flex-1" />
       <a-checkbox v-if="offCount" v-model:checked="showOff">
-        <span class="text-[12px]">显示已停用（{{ offCount }}）</span>
+        <span class="text-caption">显示已停用（{{ offCount }}）</span>
       </a-checkbox>
     </div>
-    <div v-if="data && !data.inheritNodeRules" class="text-[12px] color-ant-text-tertiary mb-1">
+    <div v-if="data && !data.inheritNodeRules" class="text-caption color-ant-text-tertiary mb-1">
       · 这台设备没有继承节点规则
     </div>
-    <div v-if="data && !data.inheritGlobalRules" class="text-[12px] color-ant-text-tertiary mb-1">
+    <div v-if="data && !data.inheritGlobalRules" class="text-caption color-ant-text-tertiary mb-1">
       · 这台设备没有继承全局规则
     </div>
     <a-alert v-if="dirty" type="warning" show-icon class="mb-2" title="设备规则有未保存的修改，这里显示的是已保存的规则" />
@@ -106,11 +103,11 @@ function markOf(i: number): string {
         <span class="sy-chip" :class="`sy-chip-${LAYER_META[r.layer].tone}`">{{ LAYER_META[r.layer].tag }}</span>
         <span class="mono sy-idx">#{{ r.index + 1 }}</span>
         <div class="min-w-0">
-          <div class="text-[13px] truncate">
+          <div class="text-body-sm truncate">
             <span v-if="r.rule.note" class="font-500 mr-1.5">{{ r.rule.note }}</span>
             <span class="color-ant-text-secondary">{{ describeCondition(r.rule.match) }}</span>
           </div>
-          <div class="text-[11.5px] color-ant-text-tertiary">
+          <div class="text-caption color-ant-text-tertiary">
             <template v-if="r.layer === 'device'">
               设备规则，在上方「分流规则」里编辑
             </template>
@@ -131,14 +128,14 @@ function markOf(i: number): string {
       <div class="sy-eff sy-eff-default" :class="markOf(-1)">
         <span class="sy-chip sy-chip-plain">默认</span>
         <span />
-        <div class="text-[13px] color-ant-text-secondary">
+        <div class="text-body-sm color-ant-text-secondary">
           以上都没命中时（默认出口）
         </div>
         <ArrowRightOutlined class="sy-arrow" />
         <OutboundTag :value="data.defaultOutbound" class="sy-target" />
       </div>
     </div>
-  </a-card>
+  </SectionCard>
 </template>
 
 <style scoped>
@@ -149,7 +146,7 @@ function markOf(i: number): string {
   gap: 8px;
   padding: 6px 10px;
   border: 1px solid var(--sy-line);
-  border-radius: 8px;
+  border-radius: var(--sy-radius-md);
   background: var(--sy-surface);
 }
 .sy-eff.is-off { opacity: .55; }

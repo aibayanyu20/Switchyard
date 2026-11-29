@@ -38,8 +38,13 @@ func outboundTag(r model.OutboundRef) string {
 	if id, ok := r.NodeID(); ok {
 		return "node-" + strconv.FormatInt(id, 10)
 	}
+	if id, ok := r.RelayID(); ok {
+		return relayTag(id)
+	}
 	return string(r)
 }
+
+func relayTag(id int64) string { return model.RelayTagPrefix + strconv.FormatInt(id, 10) }
 
 // ---------------------------------------------------------------------------
 // sing-box JSON shapes (field order here = output order)
@@ -169,7 +174,11 @@ type sbCacheFile struct {
 // ---------------------------------------------------------------------------
 
 func compile(in Input) ([]byte, error) {
-	v := &validator{}
+	relaysByID := make(map[int64]model.Relay, len(in.Relays))
+	for _, r := range in.Relays {
+		relaysByID[r.ID] = r
+	}
+	v := &validator{relays: relaysByID}
 	enabled := enabledDevicesSorted(in.Devices)
 	gwActive := in.Gateway.Active
 	nodesByID := make(map[int64]model.Node, len(in.Nodes))
@@ -218,9 +227,13 @@ func compile(in Input) ([]byte, error) {
 	// Which nodes to emit: every enabled node, plus disabled ones referenced
 	// by an enabled device (or by the rule-set detour).
 	referenced := map[int64]bool{}
+	relayUsed := map[int64]bool{}
 	markRef := func(r model.OutboundRef) {
 		if id, ok := r.NodeID(); ok {
 			referenced[id] = true
+		}
+		if id, ok := r.RelayID(); ok {
+			relayUsed[id] = true
 		}
 	}
 	markRef(s.RuleSetDetour)
@@ -249,6 +262,27 @@ func compile(in Input) ([]byte, error) {
 		}
 		if gwActive && hasRoutingMark(n.Outbound) {
 			v.add("节点 %s: 旁路由模式下不能使用 routing_mark", nodeLabel(n))
+		}
+		if n.RelayID != nil {
+			if _, ok := relaysByID[*n.RelayID]; !ok {
+				v.add("节点 %s: 经由的中转机 #%d 不存在", nodeLabel(n), *n.RelayID)
+			}
+			relayUsed[*n.RelayID] = true
+		}
+		outbounds = append(outbounds, raw)
+	}
+	// Relays (v0.7), by id: enabled ones plus every referenced one (a
+	// chained node never silently goes direct because its relay is off).
+	relays := slices.Clone(in.Relays)
+	slices.SortFunc(relays, func(a, b model.Relay) int { return cmpInt64(a.ID, b.ID) })
+	for _, r := range relays {
+		if !r.Enabled && !relayUsed[r.ID] {
+			continue
+		}
+		raw, err := relayOutbound(r)
+		if err != nil {
+			v.add("%v", err)
+			continue
 		}
 		outbounds = append(outbounds, raw)
 	}
@@ -449,6 +483,16 @@ func selfCIDRs(listen, clashAPI string) []string {
 }
 
 func nodeOutbound(n model.Node) (json.RawMessage, error) {
+	detour := ""
+	if n.RelayID != nil {
+		detour = relayTag(*n.RelayID)
+	}
+	return nodeOutboundTagged(n, outboundTag(model.NodeRef(n.ID)), detour)
+}
+
+// nodeOutboundTagged renders n's outbound with the given tag and, when
+// detour != "", "detour":detour (and never a domain_resolver).
+func nodeOutboundTagged(n model.Node, tagName, detour string) (json.RawMessage, error) {
 	if err := linkparse.CheckOutbound(n.Outbound); err != nil {
 		return nil, err
 	}
@@ -460,8 +504,16 @@ func nodeOutbound(n model.Node) (json.RawMessage, error) {
 	if err := json.Unmarshal(obj["type"], &typ); err != nil || typ == "" {
 		return nil, fmt.Errorf("outbound 缺少 \"type\"")
 	}
-	tag, _ := json.Marshal(outboundTag(model.NodeRef(n.ID)))
+	tag, _ := json.Marshal(tagName)
 	obj["tag"] = tag
+	if detour != "" {
+		// Chained through a relay (v0.7). Never a domain_resolver on a
+		// detoured outbound: the node's server name must be resolved at the
+		// relay (local resolution would fail for relay-only names / leak).
+		d, _ := json.Marshal(detour)
+		obj["detour"] = d
+		delete(obj, "domain_resolver")
+	}
 	// Put type and tag first for readability; the rest sorted by key.
 	keys := make([]string, 0, len(obj))
 	for k := range obj {

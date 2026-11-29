@@ -36,7 +36,7 @@ async function enable() {
         <div class="font-500">
           {{ enabled ? '旁路由已开启，但还没生效' : '旁路由模式还没开启' }}
         </div>
-        <div class="text-[12.5px] color-ant-text-secondary leading-relaxed">
+        <div class="text-body-sm color-ant-text-secondary leading-relaxed">
           {{ gateway.unsupportedOs
             ? '旁路由只能在 Linux 主机上运行，当前服务器不是 Linux，这台设备请改用代理账号接入。'
             : enabled ? (gateway.status?.error || '主机检查没有通过，按「旁路由」页的提示修复后会自动生效。') : '开启后，网关指向本服务器的设备才会被识别和分流。' }}
@@ -59,7 +59,7 @@ async function enable() {
         <div class="font-500">
           等待这台设备的流量…
         </div>
-        <div class="text-[12.5px] color-ant-text-secondary leading-relaxed">
+        <div class="text-body-sm color-ant-text-secondary leading-relaxed">
           按下面的教程改好网关和 DNS 后，在设备上随便打开一个网页，这里会自动变绿（每几秒刷新一次）。
         </div>
       </div>
@@ -70,7 +70,7 @@ async function enable() {
         <div class="font-500">
           已收到这台设备的流量，分流正在生效
         </div>
-        <div class="text-[12.5px] color-ant-text-secondary">
+        <div class="text-body-sm color-ant-text-secondary">
           <template v-if="act?.sourceIp">
             来自 <span class="mono">{{ act.sourceIp }}</span> ·
           </template>

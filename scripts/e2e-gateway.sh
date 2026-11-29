@@ -214,8 +214,10 @@ wait_panel() {
 	die "panel on $1 did not come up"
 }
 setup_admin() {
-	api "$1" POST /auth/setup "{\"password\":\"${ADMIN_PW}\"}" >/dev/null
-	api "$1" POST /auth/login "{\"password\":\"${ADMIN_PW}\"}" >/dev/null
+	local tok
+	tok="$(docker exec "${NAME}-$1" /e2e/switchyard setup-link -data /data -token-only)" || die "setup-link on $1 failed"
+	api "$1" POST /auth/setup "{\"username\":\"e2e-admin\",\"password\":\"${ADMIN_PW}\",\"token\":\"${tok}\"}" >/dev/null
+	api "$1" POST /auth/login "{\"username\":\"e2e-admin\",\"password\":\"${ADMIN_PW}\"}" >/dev/null
 }
 # client CLIENT URL [curl args...] -> response body ("" on failure)
 client() {

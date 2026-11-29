@@ -1,8 +1,8 @@
 // TypeScript mirror of internal/model (model.go), internal/compiler.ExplainResult,
 // internal/linkparse.LineError and the response envelopes in docs/API.md.
 
-/** "direct" | "block" | "node:<id>" */
-export type OutboundRef = 'direct' | 'block' | `node:${number}`
+/** "direct" | "block" | "node:<id>" | "relay:<id>" (v0.7: exit straight from a 中转机) */
+export type OutboundRef = 'direct' | 'block' | `node:${number}` | `relay:${number}`
 
 /** v0.5: 'gateway' = 旁路由-only device (identified by sourceIps/sourceMacs, not a proxy user) */
 export type AccessMethod = 'socks5' | 'http' | 'gateway'
@@ -30,6 +30,8 @@ export interface Node {
   latencyAt: string | null
   /** v0.4 node rules (applied to devices that exit via this node and inherit). Server always sends []. */
   rules?: Rule[] | null
+  /** v0.7: chained through this 中转机 (null = direct) */
+  relayId: number | null
   createdAt: string
   updatedAt: string
 }
@@ -91,6 +93,8 @@ export interface Settings {
   exitCheckUrl: string
   subscriptionUa: string
   logLevel: string
+  /** v0.7: prefix prepended to GitHub download URLs ("" or https://…/) */
+  githubMirror?: string
   /** v0.5; read-only here: PUT /api/settings ignores it, use gatewayApi.saveSettings */
   gateway?: GatewaySettings
 }
@@ -144,6 +148,8 @@ export interface ExplainResult {
   source?: RuleSource
   /** v0.4: effective indices of every rule skipped as uncertain (all layers) */
   uncertainEffective?: number[] | null
+  /** v0.7: the chosen exit goes through (or is) this relay; omitted when 0 */
+  relayId?: number
 }
 
 // ---- layered rules (docs/API.md v0.4) ----
@@ -175,6 +181,10 @@ export interface EffectiveRulesResponse {
 export interface AuthState {
   setup: boolean
   loggedIn: boolean
+  /** v0.8: setup must come from the setup link (request is not from loopback) */
+  needsToken?: boolean
+  /** v0.8: admin username, present only when loggedIn */
+  username?: string
 }
 
 export interface SingboxStatus {
@@ -193,14 +203,16 @@ export interface StatusResponse {
   version: string
   singbox: SingboxStatus
   lastVersion: Omit<ConfigVersion, 'config'> | null
-  counts: { devices: number, devicesEnabled: number, nodes: number, nodesEnabled: number }
-  proxy: { listen: string, port: number, publicHost: string }
+  counts: { devices: number, devicesEnabled: number, nodes: number, nodesEnabled: number, relays?: number, relaysReady?: number }
+  proxy: { listen: string, port: number, publicHost: string, /** v0.8: false when the proxy port is not accepting connections */ listening?: boolean }
 }
 
 export interface LatencyResult {
   id: number
   latencyMs: number
   error?: string
+  /** v0.7: measured through this relay */
+  relayId?: number
 }
 
 /** Body of POST/PUT /api/nodes */
@@ -209,6 +221,8 @@ export interface NodeInput {
   source: string
   outbound: OutboundObject
   enabled: boolean
+  /** v0.7: send only when changed. absent = keep (create: none), null / 0 = clear */
+  relayId?: number | null
 }
 
 /** Body of POST /api/devices (PUT ignores rules) */
@@ -234,6 +248,8 @@ export interface DeviceInput {
 export interface ApiErrorBody {
   error: string
   problems?: string[]
+  /** v0.7 relay endpoints: machine-readable error code */
+  code?: string
 }
 
 // ---- easy-mode additions (docs/API.md "Easy-mode additions") ----
@@ -326,8 +342,8 @@ export interface ActivityResponse {
   devices: Record<string, DeviceActivity>
 }
 
-export type NodeBatchAction = 'enable' | 'disable' | 'delete'
-export type DeviceBatchAction = NodeBatchAction | 'check'
+export type NodeBatchAction = 'enable' | 'disable' | 'delete' | 'setRelay' | 'clearRelay'
+export type DeviceBatchAction = 'enable' | 'disable' | 'delete' | 'check'
 
 export interface BatchResponse {
   done: number[]
@@ -490,9 +506,12 @@ export interface TopoClient {
 
 export interface TopoOutbound {
   ref: OutboundRef
-  kind: 'direct' | 'block' | 'node'
+  /** v0.7 'relay' = a relay:N ref used as an exit */
+  kind: 'direct' | 'block' | 'node' | 'relay'
   label: string
   nodeId?: number
+  /** v0.7: node outbounds → the relay they chain through (null = direct); relay outbounds → N */
+  relayId?: number | null
   enabled: boolean
   missing: boolean
   protocol?: string
@@ -509,6 +528,24 @@ export interface TopoSummary {
   discoveredHidden: number
   nodes: number
   unusedNodes: number
+  /** v0.7: length of TopologyResponse.relays */
+  relays?: number
+  totals: TopoStats
+}
+
+/** v0.7: a relay that carries chained nodes and/or is used as an exit */
+export interface TopoRelay {
+  id: number
+  ref: `relay:${number}`
+  name: string
+  host: string
+  status: RelayStatus
+  enabled: boolean
+  /** chained node outbounds in this topology */
+  nodeIds: number[]
+  /** relay:N itself is an exit somewhere */
+  asOutbound: boolean
+  latencyMs: number | null
   totals: TopoStats
 }
 
@@ -517,5 +554,244 @@ export interface TopologyResponse {
   inbounds: TopoInbound[]
   clients: TopoClient[]
   outbounds: TopoOutbound[]
+  /** v0.7 (absent on older servers) */
+  relays?: TopoRelay[]
   summary: TopoSummary
+}
+
+// ---- 中转机 / relays (docs/API.md v0.7) ----
+
+export type RelayStatus = 'new' | 'deploying' | 'ready' | 'failed' | 'unreachable'
+export type RelayAuthType = 'password' | 'key'
+
+export interface Relay {
+  id: number
+  name: string
+  host: string
+  sshPort: number
+  sshUser: string
+  authType: RelayAuthType
+  hasCredentials: boolean
+  /** "SHA256:…"; "" = not trusted yet */
+  hostKeyFingerprint: string
+  /** address the panel dials for the relay inbound; "" = host */
+  serverAddress: string
+  protocol: string
+  method: string
+  listenPort: number
+  hasKey: boolean
+  status: RelayStatus
+  statusMessage: string
+  arch: string
+  os: string
+  singBoxVersion: string
+  upgradeAvailable: boolean
+  deployedAt: string | null
+  lastCheckAt: string | null
+  /** -1 = failed */
+  lastDelayMs: number | null
+  enabled: boolean
+  nodeCount: number
+  activeJobId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/** write-only; never returned by the server */
+export interface RelayCredentials {
+  password?: string
+  privateKey?: string
+  passphrase?: string
+  sudoPassword?: string
+}
+
+export interface RelayIssue {
+  code: string
+  message: string
+}
+
+export interface RelayProbeSystem {
+  os: string
+  osPretty: string
+  arch: string
+  rawArch: string
+  systemd: boolean
+  privilege: 'root' | 'sudo-nopasswd' | 'sudo-password' | string
+  freeMb: number
+  firewall: 'ufw' | 'firewalld' | 'iptables-drop' | ''
+  clockSkewSec: number
+  ipv6: boolean
+  installedVersion: string
+  otherOwner: boolean
+  port: number
+  portBusy: boolean
+}
+
+export interface RelayProbeRequest {
+  relayId?: number
+  host?: string
+  sshPort?: number
+  sshUser?: string
+  authType?: RelayAuthType
+  credentials?: RelayCredentials
+  hostKeyFingerprint?: string
+  listenPort?: number
+  retrust?: boolean
+}
+
+export interface RelayProbeOk {
+  ok: true
+  fingerprint: string
+  trusted: boolean
+  system: RelayProbeSystem
+  blockers: RelayIssue[]
+  warnings: RelayIssue[]
+}
+
+export interface RelayProbeFail {
+  ok: false
+  code: string
+  error: string
+  hint?: string
+  fingerprint?: string
+  expectedFingerprint?: string
+}
+
+export type RelayProbeResponse = RelayProbeOk | RelayProbeFail
+
+export interface RelayCreateInput {
+  name: string
+  host: string
+  sshPort: number
+  sshUser: string
+  authType: RelayAuthType
+  hostKeyFingerprint: string
+  serverAddress: string
+  listenPort: number
+  enabled: boolean
+  saveCredentials: boolean
+  credentials?: RelayCredentials
+}
+
+/** PUT /api/relays/{id}: every field optional (absent = keep); listenPort is not accepted */
+export interface RelayUpdateInput {
+  name?: string
+  host?: string
+  sshPort?: number
+  sshUser?: string
+  authType?: RelayAuthType
+  serverAddress?: string
+  enabled?: boolean
+  hostKeyFingerprint?: string
+  saveCredentials?: boolean
+  credentials?: RelayCredentials
+}
+
+export type RelayBinarySource = 'auto' | 'local' | 'remote'
+
+export interface RelayDeployInput {
+  credentials?: RelayCredentials
+  /** absent = keep current; 0 = pick a new random port */
+  listenPort?: number
+  binarySource?: RelayBinarySource
+}
+
+export interface RelayUninstallInput {
+  credentials?: RelayCredentials
+  removeRecord?: boolean
+  detach?: boolean
+}
+
+export type StepStatus = 'pending' | 'running' | 'done' | 'warn' | 'failed' | 'skipped'
+export type JobStatus = 'running' | 'succeeded' | 'failed' | 'canceled'
+export type JobKind = 'deploy' | 'uninstall' | 'suggest'
+
+export interface RelayJobStep {
+  id: string
+  title: string
+  status: StepStatus
+  message: string
+  log: string
+  progress: { done: number, total: number } | null
+  startedAt: string | null
+  endedAt: string | null
+  durationMs: number
+}
+
+export interface DeployResult {
+  listenPort: number
+  singBoxVersion: string
+  arch: string
+  os: string
+  tcpOk: boolean
+  /** -1 = failed */
+  delayMs: number
+}
+
+export interface SuggestProbe {
+  ok: boolean
+  latencyMs: number
+  error: string
+}
+
+export type SuggestRecommend = 'relay' | 'direct' | 'either' | 'unreachable'
+
+export interface SuggestItem {
+  nodeId: number
+  name: string
+  protocol: string
+  currentRelayId: number | null
+  direct: SuggestProbe
+  viaRelay: SuggestProbe
+  recommend: SuggestRecommend
+  faster: 'direct' | 'relay' | ''
+  udp: boolean
+}
+
+export interface SuggestResult {
+  relayId: number
+  testUrl: string
+  items: SuggestItem[]
+  /** candidate nodes; > items.length when truncated */
+  total?: number
+  /** default selection exceeded 200 nodes: only the first 200 were tested */
+  truncated?: boolean
+}
+
+export interface RelayJob {
+  id: string
+  relayId: number
+  kind: JobKind
+  status: JobStatus
+  current: string
+  code: string
+  error: string
+  hint: string
+  steps: RelayJobStep[]
+  startedAt: string
+  finishedAt: string | null
+  /** deploy → DeployResult, suggest → SuggestResult */
+  result: DeployResult | SuggestResult | null
+  /** deliberately not "apply", so polling never fires the global banner */
+  applyResult: ApplyResult | null
+}
+
+export interface RelayBinaryItem {
+  arch: 'amd64' | 'arm64' | string
+  cached: boolean
+  size: number
+  /** the pin */
+  sha256: string
+}
+
+export interface RelayBinaries {
+  version: string
+  mirror: string
+  items: RelayBinaryItem[]
+}
+
+export interface RelayTestResponse {
+  relay: Relay
+  tcp: { ok: boolean, error: string }
+  delay: SuggestProbe
 }

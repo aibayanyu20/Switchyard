@@ -84,7 +84,7 @@ export interface JsonParseResult {
   problems: string[]
 }
 
-const OUTBOUND_RE = /^(?:direct|block|node:\d+)$/
+const OUTBOUND_RE = /^(?:direct|block|node:\d+|relay:\d+)$/
 const MATCH_KEYS = new Set<string>([...MATCHER_CATEGORIES.map(c => c.key), 'network'])
 export const MAX_RULES = 1000
 
@@ -96,9 +96,10 @@ function isObj(v: unknown): v is Record<string, unknown> {
  * Parse the JSON editor text: an array of rules, or {"rules": [...]}.
  * `enabled` defaults to true, `note` to "". Reports problems as "#n: …" (1-based), the
  * same checks the form does (the server stays the authority, e.g. for regexes).
- * `nodeIds`, when given, is the set of existing node ids for `node:<id>` outbounds.
+ * `nodeIds`, when given, is the set of existing node ids for `node:<id>` outbounds;
+ * `relayIds` (v0.7) the same for `relay:<id>`.
  */
-export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>): JsonParseResult {
+export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, relayIds?: ReadonlySet<number>): JsonParseResult {
   const problems: string[] = []
   if (!text.trim())
     return { rules: [], problems }
@@ -127,12 +128,15 @@ export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>): Jso
     }
     const outbound = raw.outbound
     if (typeof outbound !== 'string' || !OUTBOUND_RE.test(outbound)) {
-      problems.push(`${at}: outbound 应为 "direct"、"block" 或 "node:<编号>"`)
+      problems.push(`${at}: outbound 应为 "direct"、"block"、"node:<编号>" 或 "relay:<编号>"`)
     }
-    else if (nodeIds) {
+    else {
       const id = nodeIdOf(outbound)
-      if (id !== null && !nodeIds.has(id))
+      if (nodeIds && id !== null && !nodeIds.has(id))
         problems.push(`${at}: 节点 #${id} 不存在`)
+      const rid = /^relay:(\d+)$/.exec(outbound)
+      if (relayIds && rid && !relayIds.has(Number(rid[1])))
+        problems.push(`${at}: 中转机 #${rid[1]} 不存在`)
     }
     if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
       problems.push(`${at}: enabled 只能是 true 或 false`)

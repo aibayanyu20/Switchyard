@@ -45,14 +45,17 @@ type importBody struct {
 	Text   string `json:"text"`
 	URL    string `json:"url"`
 	Source string `json:"source"`
+	// RelayID (v0.7): every imported node goes through this relay.
+	RelayID *int64 `json:"relayId"`
 }
 
 // importInput is a decoded parse/import request with the text to parse.
 // sub is non-nil when the text was fetched from a subscription URL.
 type importInput struct {
-	text   string
-	source string
-	sub    *subscriptionInfo
+	text    string
+	source  string
+	sub     *subscriptionInfo
+	relayID *int64
 }
 
 // decodeImport reads {"text"} or {"url"} (exactly one). For a URL it
@@ -64,6 +67,13 @@ func (s *Server) decodeImport(w http.ResponseWriter, r *http.Request) (importInp
 		return in, false
 	}
 	in.source = strings.TrimSpace(b.Source)
+	if b.RelayID != nil && *b.RelayID > 0 {
+		if _, err := s.st.GetRelay(r.Context(), *b.RelayID); err != nil {
+			s.writeStoreErr(w, err)
+			return in, false
+		}
+		in.relayID = b.RelayID
+	}
 	hasText, hasURL := strings.TrimSpace(b.Text) != "", strings.TrimSpace(b.URL) != ""
 	switch {
 	case hasText && hasURL:
@@ -160,6 +170,7 @@ func (s *Server) handleImportNodes(w http.ResponseWriter, r *http.Request) {
 		nodes[i].Source = b.source
 		nodes[i].Enabled = true
 		nodes[i].Name = truncRunes(strings.TrimSpace(nodes[i].Name), maxNodeName)
+		nodes[i].RelayID = b.relayID
 	}
 
 	s.mu.Lock()
@@ -201,6 +212,9 @@ type nodeBody struct {
 	Source   string          `json:"source"`
 	Outbound json.RawMessage `json:"outbound"`
 	Enabled  *bool           `json:"enabled"`
+	// RelayID (v0.7): absent = keep the stored value (create: none);
+	// null or 0 = clear; N = go through relay N.
+	RelayID json.RawMessage `json:"relayId"`
 }
 
 // normalizeOutbound checks the outbound is a JSON object with a string
@@ -234,10 +248,19 @@ func normalizeOutbound(raw json.RawMessage) (json.RawMessage, []string) {
 }
 
 // buildNode validates the body and returns a node (ID = id) or problems.
-func (s *Server) buildNode(ctx context.Context, b nodeBody, id int64) (model.Node, []string, error) {
+// stored is the existing node on update (nil on create).
+func (s *Server) buildNode(ctx context.Context, b nodeBody, id int64, stored *model.Node) (model.Node, []string, error) {
 	n := model.Node{ID: id, Source: strings.TrimSpace(b.Source), Enabled: true}
 	if b.Enabled != nil {
 		n.Enabled = *b.Enabled
+	}
+	if stored != nil {
+		n.RelayID = stored.RelayID
+	}
+	if rid, set, problem := parseRelayIDField(b.RelayID); problem != "" {
+		return n, []string{problem}, nil
+	} else if set {
+		n.RelayID = rid
 	}
 	out, problems := normalizeOutbound(b.Outbound)
 	if problems != nil {
@@ -270,6 +293,9 @@ func (s *Server) buildNode(ctx context.Context, b nodeBody, id int64) (model.Nod
 	if err != nil {
 		return n, nil, err
 	}
+	if n.RelayID != nil && !relayExists(in.Relays, *n.RelayID) {
+		return n, []string{fmt.Sprintf("中转机 #%d 不存在", *n.RelayID)}, nil
+	}
 	cand := n
 	cand.Enabled = true
 	var maxID int64
@@ -296,7 +322,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := ctxNoCancel(r)
-	n, problems, err := s.buildNode(ctx, b, 0)
+	n, problems, err := s.buildNode(ctx, b, 0, nil)
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
@@ -326,11 +352,12 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := ctxNoCancel(r)
-	if _, err := s.st.GetNode(ctx, id); err != nil {
+	old, err := s.st.GetNode(ctx, id)
+	if err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}
-	n, problems, err := s.buildNode(ctx, b, id)
+	n, problems, err := s.buildNode(ctx, b, id, &old)
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
@@ -383,6 +410,8 @@ type latencyResult struct {
 	ID        int64  `json:"id"`
 	LatencyMs int    `json:"latencyMs"`
 	Error     string `json:"error,omitempty"`
+	// RelayID (v0.7): the relay the test went through (detour), if any.
+	RelayID int64 `json:"relayId,omitempty"`
 }
 
 func (s *Server) handleLatency(w http.ResponseWriter, r *http.Request) {
@@ -408,6 +437,12 @@ func (s *Server) handleLatency(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
+	}
+	relayOf := map[int64]int64{}
+	for _, n := range nodes {
+		if n.RelayID != nil {
+			relayOf[n.ID] = *n.RelayID
+		}
 	}
 	var ids []int64
 	if len(b.IDs) == 0 {
@@ -445,7 +480,7 @@ func (s *Server) handleLatency(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			ms, err := s.rt.Delay(ctx, compiler.OutboundTag(model.NodeRef(id)), st.LatencyTestURL, latencyTimeout)
-			res := latencyResult{ID: id, LatencyMs: ms}
+			res := latencyResult{ID: id, LatencyMs: ms, RelayID: relayOf[id]}
 			if err != nil {
 				res.LatencyMs = -1
 				res.Error = err.Error()

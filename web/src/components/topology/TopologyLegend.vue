@@ -2,7 +2,7 @@
 import { LAYER_META } from '@/utils/layers'
 import { TOPO_LAYERS } from '@/utils/topology'
 
-defineProps<{ unusedNodes?: number }>()
+defineProps<{ unusedNodes?: number, relays?: number }>()
 
 const lines = [
   { cls: 'is-live', text: '实时流量' },
@@ -14,7 +14,7 @@ const lines = [
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] color-ant-text-secondary">
+  <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-caption color-ant-text-secondary">
     <span v-for="l in lines" :key="l.cls" class="inline-flex items-center gap-1.5">
       <svg width="26" height="8" aria-hidden="true"><line x1="1" y1="4" x2="25" y2="4" class="sw" :class="l.cls" /></svg>
       {{ l.text }}
@@ -25,6 +25,10 @@ const lines = [
     </span>
     <span class="inline-flex items-center gap-1.5">
       <span v-for="l in TOPO_LAYERS" :key="l" class="sy-chip" :class="`sy-chip-${LAYER_META[l].tone}`">{{ LAYER_META[l].name }}</span>
+    </span>
+    <span v-if="relays" class="inline-flex items-center gap-1.5">
+      <span class="sy-chip sy-chip-signal">中转机</span>
+      <span class="color-ant-text-tertiary">流量先到中转机再到节点</span>
     </span>
     <span v-if="unusedNodes" class="color-ant-text-tertiary">另有 {{ unusedNodes }} 个节点未被使用</span>
   </div>

@@ -18,6 +18,11 @@ type Input struct {
 	// GlobalRules is the global rule list (v0.4); node rules travel on Nodes.
 	// Each enabled device's route is its model.EffectiveRules list.
 	GlobalRules []model.Rule
+	// Relays (v0.7 中转机). A relay outbound "relay-<id>" is emitted when the
+	// relay is enabled, is the RelayID of an emitted node, or is referenced
+	// as "relay:<id>" by an emitted route / ruleSetDetour / gateway ref.
+	// Relay Enabled / Status never change how a chained node compiles.
+	Relays []model.Relay
 	// Clash API for latency tests / stats. Always bound to loopback.
 	ClashAPIListen string // e.g. "127.0.0.1:9090"
 	ClashAPISecret string
@@ -53,7 +58,8 @@ type ValidationError struct {
 func (e *ValidationError) Error() string { return validationErrorString(e) }
 
 // OutboundTag returns the sing-box tag used for a reference:
-// "direct" -> "direct", "block" -> "block", "node:12" -> "node-12".
+// "direct" -> "direct", "block" -> "block", "node:12" -> "node-12",
+// "relay:3" -> "relay-3".
 func OutboundTag(r model.OutboundRef) string { return outboundTag(r) }
 
 // Explain simulates routing for one device and one target, using the same
@@ -95,11 +101,15 @@ type ExplainResult struct {
 	Note               string           `json:"note"`               // matched rule's note; "" for default/builtin
 	Source             model.RuleSource `json:"source"`             // node layer only
 	UncertainEffective []int            `json:"uncertainEffective"` // effective indices of every rule skipped as uncertain (never nil)
+
+	// RelayID (v0.7): for a node:N outbound whose node has a RelayID, that
+	// relay's id; for a relay:N outbound, N; otherwise 0 (omitted).
+	RelayID int64 `json:"relayId,omitempty"`
 }
 
 // RefFromTag is the inverse of OutboundTag: "direct" -> direct, "block" ->
-// block, "node-12" -> "node:12". Any other tag (inbound tags, "dns-out",
-// "node-0", "node-x"…) reports false.
+// block, "node-12" -> "node:12", "relay-3" -> "relay:3". Any other tag
+// (inbound tags, "dns-out", "node-0", "node-x", "probe-…"…) reports false.
 func RefFromTag(tag string) (model.OutboundRef, bool) {
 	switch tag {
 	case "direct":
@@ -107,18 +117,38 @@ func RefFromTag(tag string) (model.OutboundRef, bool) {
 	case "block":
 		return model.OutboundBlock, true
 	}
-	rest, ok := strings.CutPrefix(tag, "node-")
+	if id, ok := tagID(tag, "node-"); ok {
+		return model.NodeRef(id), true
+	}
+	if id, ok := tagID(tag, model.RelayTagPrefix); ok {
+		return model.RelayRef(id), true
+	}
+	return "", false
+}
+
+// tagID parses "<prefix><positive id without leading zero>".
+func tagID(tag, prefix string) (int64, bool) {
+	rest, ok := strings.CutPrefix(tag, prefix)
 	if !ok || rest == "" || rest[0] < '1' || rest[0] > '9' {
-		return "", false
+		return 0, false
 	}
 	for _, c := range rest {
 		if c < '0' || c > '9' {
-			return "", false
+			return 0, false
 		}
 	}
 	id, err := strconv.ParseInt(rest, 10, 64)
 	if err != nil {
-		return "", false
+		return 0, false
 	}
-	return model.NodeRef(id), true
+	return id, true
+}
+
+// ProbeConfig (v0.7, relay "suggest") returns a minimal throw-away config:
+// log warn, dns-direct from s, no inbounds, the relay outbound "relay-<id>"
+// and, per node, "probe-d-<nodeID>" (no detour) and "probe-r-<nodeID>"
+// (detour relay-<id>); default_domain_resolver dns-direct and the Clash API
+// on clashListen. The map gives nodeID -> [directTag, viaTag].
+func ProbeConfig(s model.Settings, nodes []model.Node, relay model.Relay, clashListen, secret string) ([]byte, map[int64][2]string, error) {
+	return probeConfig(s, nodes, relay, clashListen, secret)
 }

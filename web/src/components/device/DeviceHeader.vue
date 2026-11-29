@@ -1,88 +1,140 @@
 <script setup lang="ts">
-import type { Device } from '@/api/types'
-import { EditOutlined } from '@antdv-next/icons'
-import OutboundTag from '@/components/common/OutboundTag.vue'
-import { formatTime } from '@/utils/format'
-import { accessLabel, identifiersText, isGatewayIdentified } from '@/utils/gateway'
+import type { Device, DeviceActivity } from '@/api/types'
+import { EditOutlined, EllipsisOutlined, ThunderboltOutlined } from '@antdv-next/icons'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { detectMode, routeExit, routeSentence } from '@/components/onboarding/onboarding'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import StatusBadge from '@/components/ui/StatusBadge.vue'
+import { useNodesStore } from '@/stores/nodes'
+import { deviceTone } from '@/utils/status'
 
-defineProps<{ device: Device, toggling: boolean }>()
-const emit = defineEmits<{ edit: [], toggle: [enabled: boolean] }>()
+/** 设备详情 header: name (rename in place), status, mode chip, one sentence, 检测连接, ⋯. */
+const props = defineProps<{
+  device: Device
+  activity?: DeviceActivity
+  toggling?: boolean
+  checking?: boolean
+}>()
+const emit = defineEmits<{
+  rename: [name: string]
+  check: []
+  edit: []
+  toggle: [enabled: boolean]
+  remove: []
+}>()
+
+const nodesStore = useNodesStore()
+const tone = computed(() => deviceTone(props.device, props.activity))
+const gateway = computed(() => props.device.access === 'gateway')
+const sentence = computed(() => {
+  const d = props.device
+  const exit = routeExit(d.rules, d.defaultOutbound)
+  return routeSentence(detectMode(d.rules, d.defaultOutbound), exit ? nodesStore.label(exit) : '')
+})
+
+// rename in place
+const renaming = ref(false)
+const draft = ref('')
+const inputRef = useTemplateRef<{ focus: () => void }>('inputRef')
+async function startRename() {
+  draft.value = props.device.name
+  renaming.value = true
+  await nextTick()
+  inputRef.value?.focus?.()
+}
+function commitRename() {
+  const v = draft.value.trim()
+  renaming.value = false
+  if (v && v !== props.device.name && v.length <= 64)
+    emit('rename', v)
+}
+
+function onMenu(info: { key: string | number }) {
+  if (info.key === 'toggle')
+    emit('toggle', !props.device.enabled)
+  else if (info.key === 'edit')
+    emit('edit')
+  else if (info.key === 'remove')
+    emit('remove')
+}
+const menu = computed(() => [
+  { key: 'toggle', label: props.device.enabled ? '停用设备' : '启用设备' },
+  { key: 'edit', label: '编辑' },
+  { type: 'divider' as const },
+  { key: 'remove', label: '删除设备', danger: true },
+])
 </script>
 
 <template>
-  <a-card variant="borderless">
-    <div class="flex flex-wrap items-start gap-x-8 gap-y-4">
-      <div class="min-w-[200px] flex-1">
-        <div class="flex items-center gap-2">
-          <h2 class="text-xl font-600 m-0 color-ant-text-heading">
-            {{ device.name }}
-          </h2>
-          <a-tag v-if="!device.enabled" :bordered="false">
-            已停用
-          </a-tag>
-          <a-button type="text" size="small" aria-label="编辑设备" @click="emit('edit')">
-            <template #icon>
-              <EditOutlined />
-            </template>
-          </a-button>
-        </div>
-        <div class="text-[13px] color-ant-text-tertiary mt-1">
-          {{ device.note || '无备注' }} · 更新于 {{ formatTime(device.updatedAt) }}
-        </div>
-      </div>
-      <dl class="sy-facts">
-        <div>
-          <dt>接入</dt>
-          <dd>{{ accessLabel(device.access) }}<span v-if="device.access !== 'gateway' && isGatewayIdentified(device)" class="color-ant-text-tertiary">&nbsp;+ 旁路由</span></dd>
-        </div>
-        <div v-if="isGatewayIdentified(device)">
-          <dt>识别地址</dt>
-          <dd class="mono" :title="[...(device.sourceIps ?? []), ...(device.sourceMacs ?? [])].join('、')">
-            {{ identifiersText(device) }}
-          </dd>
-        </div>
-        <div v-if="device.access !== 'gateway'">
-          <dt>用户名</dt>
-          <dd class="mono">
-            {{ device.username }}
-          </dd>
-        </div>
-        <div>
-          <dt>默认出口</dt>
-          <dd><OutboundTag :value="device.defaultOutbound" /></dd>
-        </div>
-        <div>
-          <dt>规则</dt>
-          <dd>{{ device.rules?.length ?? 0 }} 条</dd>
-        </div>
-        <div>
-          <dt>启用</dt>
-          <dd>
-            <a-switch size="small" :checked="device.enabled" :loading="toggling" aria-label="启用设备" @change="(v: unknown) => emit('toggle', !!v)" />
-          </dd>
-        </div>
-      </dl>
+  <div class="sy-dh">
+    <PageHeader :title="device.name" :back="{ name: 'devices' }" narrow>
+      <template #primary>
+        <a-button type="primary" :loading="checking" @click="emit('check')">
+          <template #icon>
+            <ThunderboltOutlined />
+          </template>
+          检测连接
+        </a-button>
+        <a-dropdown :trigger="['click']" placement="bottomRight" :menu="{ items: menu }" @menu-click="onMenu">
+          <a-tooltip title="更多操作">
+            <a-button aria-label="更多操作" :loading="toggling">
+              <template #icon>
+                <EllipsisOutlined />
+              </template>
+            </a-button>
+          </a-tooltip>
+        </a-dropdown>
+      </template>
+    </PageHeader>
+
+    <div class="sy-dh-meta">
+      <template v-if="renaming">
+        <a-input
+          ref="inputRef"
+          v-model:value="draft"
+          class="sy-dh-rename"
+          :maxlength="64"
+          aria-label="设备名称"
+          @press-enter="commitRename"
+          @blur="commitRename"
+          @keydown.esc="renaming = false"
+        />
+      </template>
+      <a-tooltip v-else title="改名">
+        <a-button type="text" size="small" aria-label="改名" @click="startRename">
+          <template #icon>
+            <EditOutlined />
+          </template>
+        </a-button>
+      </a-tooltip>
+      <StatusBadge :tone="tone.tone" :label="tone.label" :pulse="tone.tone === 'ok'" />
+      <span class="sy-chip">{{ gateway ? '旁路由' : '代理账号' }}</span>
+      <span class="text-body-sm sy-dh-sentence">{{ sentence }}</span>
     </div>
-  </a-card>
+  </div>
 </template>
 
 <style scoped>
-.sy-facts {
+.sy-dh {
+  max-width: 880px;
+  margin-inline: auto;
+  width: 100%;
+}
+.sy-dh :deep(.sy-ph) {
+  margin-bottom: 8px;
+}
+.sy-dh-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 28px;
-  margin: 0;
-}
-.sy-facts dt {
-  font-size: 12px;
-  color: var(--sy-faint);
-  margin-bottom: 2px;
-}
-.sy-facts dd {
-  margin: 0;
-  font-size: 14px;
-  min-height: 22px;
-  display: flex;
   align-items: center;
+  gap: 8px;
+  margin: 0 0 20px -4px;
+}
+.sy-dh-rename {
+  max-width: 280px;
+}
+.sy-dh-sentence {
+  color: var(--sy-muted);
+  overflow-wrap: anywhere;
 }
 </style>

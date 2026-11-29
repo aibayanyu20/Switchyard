@@ -24,6 +24,7 @@ var validLogLevels = map[string]bool{
 
 type validator struct {
 	problems []string
+	relays   map[int64]model.Relay // v0.7: relay:N existence
 }
 
 func (v *validator) add(format string, args ...any) {
@@ -44,12 +45,17 @@ func deviceLabel(d model.Device) string {
 // location for the message.
 func (v *validator) checkRef(where string, r model.OutboundRef, nodes map[int64]model.Node) {
 	if err := r.Validate(); err != nil {
-		v.add("%s: 出口 %q 无效（应为 direct、block 或 node:<id>）", where, string(r))
+		v.add("%s: 出口 %q 无效（应为 direct、block、node:<id> 或 relay:<id>）", where, string(r))
 		return
 	}
 	if id, ok := r.NodeID(); ok {
 		if _, exists := nodes[id]; !exists {
 			v.add("%s: 出口引用的节点 #%d 不存在", where, id)
+		}
+	}
+	if id, ok := r.RelayID(); ok {
+		if _, exists := v.relays[id]; !exists {
+			v.add("%s: 出口引用的中转机 #%d 不存在", where, id)
 		}
 	}
 }

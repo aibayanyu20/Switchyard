@@ -28,6 +28,20 @@ func storedHash(t *testing.T, dir string) string {
 	return h
 }
 
+func storedUsername(t *testing.T, dir string) string {
+	t.Helper()
+	st, err := store.Open(filepath.Join(dir, "switchyard.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, err := st.AdminUsername(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
 func TestAdminPasswordCmd(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -50,7 +64,7 @@ func TestAdminPasswordCmd(t *testing.T) {
 		{"too short", "short\n", []string{"-data", dir}, exitUsage, "at least 8"},
 		{"too long", strings.Repeat("x", 73) + "\n", []string{"-data", dir}, exitUsage, "at most 72"},
 		{"bad flag", "password123\n", []string{"-nope"}, exitUsage, "flag provided but not defined"},
-		{"missing -data", "password123\n", nil, exitUsage, "-data DIR is required"},
+		{"bad username", "password123\n", []string{"-data", dir, "-username", "a b"}, exitUsage, "用户名需要"},
 		{"positional arg", "password123\n", []string{"-data", dir, "password123"}, exitUsage, "unexpected argument"},
 	}
 	for _, c := range cases {
@@ -65,7 +79,7 @@ func TestAdminPasswordCmd(t *testing.T) {
 
 	// Only the first line counts; CRLF is stripped; spaces are kept.
 	code, msg := run("my secret pw\r\nsecond line\n", "-data", dir)
-	if code != exitOK || !strings.Contains(msg, "admin password updated") {
+	if code != exitOK || !strings.Contains(msg, "用户名：admin") {
 		t.Fatalf("set: code %d msg %q", code, msg)
 	}
 	h := storedHash(t, dir)
@@ -114,6 +128,27 @@ func TestAdminPasswordCmd(t *testing.T) {
 	}
 	if h := storedHash(t, other); bcrypt.CompareHashAndPassword([]byte(h), []byte("password123")) != nil {
 		t.Fatal("-init did not store the password")
+	}
+
+	// -username sets the username too; the password stays the given one.
+	if code, msg := run("password456\n", "-data", dir, "-username", " Home_1 "); code != exitOK || !strings.Contains(msg, "用户名：Home_1") {
+		t.Fatalf("-username: %d %q", code, msg)
+	}
+	if u := storedUsername(t, dir); u != "Home_1" {
+		t.Fatalf("username %q", u)
+	}
+	// Without -username the stored username is kept.
+	if code, msg := run("password789\n", "-data", dir); code != exitOK || !strings.Contains(msg, "用户名：Home_1") {
+		t.Fatalf("keep username: %d %q", code, msg)
+	}
+
+	// No -data: $SWITCHYARD_DATA_DIR is used.
+	t.Setenv("SWITCHYARD_DATA_DIR", other)
+	if code, msg := run("password999\n"); code != exitOK {
+		t.Fatalf("env data dir: %d %q", code, msg)
+	}
+	if h := storedHash(t, other); bcrypt.CompareHashAndPassword([]byte(h), []byte("password999")) != nil {
+		t.Fatal("env data dir not used")
 	}
 
 	if code, _ := run("", "-h"); code != exitOK {

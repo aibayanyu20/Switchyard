@@ -27,7 +27,13 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   /** red border (stands in for the form-item error status) */
   invalid?: boolean
+  /**
+   * v0.8: wait for the parent to call the exposed mount() (e.g. after a dialog / tab opens),
+   * or nextTick + 120 ms as a fallback; an inset placeholder shows meanwhile.
+   */
+  deferMount?: boolean
 }>(), {
+  deferMount: false,
   language: 'plaintext',
   readOnly: false,
   schema: null,
@@ -267,16 +273,42 @@ function teardown() {
   model.value = null
 }
 
+const deferred = ref(props.deferMount)
+let started = false
+let deferTimer: ReturnType<typeof setTimeout> | undefined
+
+function start() {
+  if (started || disposed)
+    return
+  started = true
+  deferred.value = false
+  if (deferTimer)
+    clearTimeout(deferTimer)
+  // the host element renders once `deferred` is false
+  void nextTick(() => init())
+}
+
 onMounted(() => {
-  void init()
+  if (!props.deferMount) {
+    started = true
+    void init()
+    return
+  }
+  void nextTick(() => {
+    deferTimer = setTimeout(start, 120)
+  })
 })
 
 onBeforeUnmount(() => {
   disposed = true
+  if (deferTimer)
+    clearTimeout(deferTimer)
   teardown()
 })
 
 defineExpose({
+  /** deferMount: create the editor now */
+  mount: start,
   /** pretty-prints the document (JSON in fallback mode too) */
   async format() {
     if (editor && state.value === 'ready') {
@@ -312,7 +344,10 @@ function onFallbackKeydown(e: KeyboardEvent) {
 
 <template>
   <div ref="root" class="sy-monaco-root">
-    <template v-if="state !== 'ready'">
+    <div v-if="deferred" class="sy-monaco-ph" :style="hostStyle ?? fallbackStyle" aria-busy="true">
+      <span class="text-caption">编辑器加载中…</span>
+    </div>
+    <template v-else-if="state !== 'ready'">
       <pre
         v-if="readOnly"
         class="code-view"
@@ -334,6 +369,7 @@ function onFallbackKeydown(e: KeyboardEvent) {
       />
     </template>
     <div
+      v-if="!deferred"
       v-show="state === 'ready'"
       ref="host"
       class="sy-monaco"
@@ -348,10 +384,18 @@ function onFallbackKeydown(e: KeyboardEvent) {
 .sy-monaco-root {
   min-width: 0;
 }
+.sy-monaco-ph {
+  display: grid;
+  place-items: center;
+  min-height: 120px;
+  border-radius: var(--sy-radius-md);
+  background: var(--sy-sunken);
+  color: var(--sy-faint);
+}
 .sy-monaco {
-  background: var(--sy-code-bg);
-  border: 1px solid var(--sy-line);
-  border-radius: 8px;
+  background: var(--sy-surface);
+  border: 1px solid var(--sy-line-strong);
+  border-radius: var(--sy-radius-md);
   overflow: hidden;
   min-height: 20px;
   transition: border-color 0.2s;
@@ -369,7 +413,7 @@ function onFallbackKeydown(e: KeyboardEvent) {
 }
 .sy-json {
   font-family: var(--sy-font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
 }
 </style>

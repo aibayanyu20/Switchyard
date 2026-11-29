@@ -29,3 +29,5 @@ services:
     environment:
       # Keep root inside the container so the sing-box child keeps NET_ADMIN.
       SWITCHYARD_GATEWAY: "1"
+      SWITCHYARD_ADMIN_USERNAME: ${SWITCHYARD_ADMIN_USERNAME:-}
+      SWITCHYARD_DATA_DIR: /data

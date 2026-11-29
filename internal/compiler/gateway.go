@@ -197,11 +197,19 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 	p.rules = append(p.rules, sbRule{Inbound: []string{tunTag}, Action: "route", Outbound: "direct"})
 
 	// DNS rules + per-node DNS servers.
+	// Used chained outbounds: nodes (dns-via-node-N, detour node-N — itself
+	// possibly chained through a relay) and relays used as an exit
+	// (dns-via-relay-N, detour relay-N).
 	usedNodes := map[int64]bool{}
+	usedRelays := map[int64]bool{}
 	server := func(ref model.OutboundRef) string {
 		if id, ok := ref.NodeID(); ok {
 			usedNodes[id] = true
 			return dnsViaTag(id)
+		}
+		if id, ok := ref.RelayID(); ok {
+			usedRelays[id] = true
+			return dnsViaRelayTag(id)
 		}
 		return dnsDirectTag
 	}
@@ -243,8 +251,21 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
+	rids := make([]int64, 0, len(usedRelays))
+	for id := range usedRelays {
+		rids = append(rids, id)
+	}
+	slices.Sort(rids)
+	type via struct{ tag, detour string }
+	var vias []via
 	for _, id := range ids {
-		srv, err := remoteDNSServer(g.RemoteDNS, id)
+		vias = append(vias, via{dnsViaTag(id), "node-" + strconv.FormatInt(id, 10)})
+	}
+	for _, id := range rids {
+		vias = append(vias, via{dnsViaRelayTag(id), relayTag(id)})
+	}
+	for _, x := range vias {
+		srv, err := remoteDNSServer(g.RemoteDNS, x.tag, x.detour)
 		if err != nil {
 			v.add("旁路由: 远程 DNS %q 无效: %v", g.RemoteDNS, err)
 			break
@@ -256,6 +277,8 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 
 func dnsViaTag(nodeID int64) string { return "dns-via-node-" + strconv.FormatInt(nodeID, 10) }
 
+func dnsViaRelayTag(relayID int64) string { return "dns-via-relay-" + strconv.FormatInt(relayID, 10) }
+
 func (p *gatewayPlan) apply(cfg *sbConfig) {
 	cfg.Inbounds = append(cfg.Inbounds, p.tun)
 	cfg.Route.Rules = append(cfg.Route.Rules, p.rules...)
@@ -266,13 +289,13 @@ func (p *gatewayPlan) apply(cfg *sbConfig) {
 }
 
 // remoteDNSServer parses GatewaySettings.RemoteDNS (TCP-based only) into a
-// server detoured through node id.
-func remoteDNSServer(spec string, id int64) (sbDNSServer, error) {
+// server with the given tag, detoured through the outbound tag detour.
+func remoteDNSServer(spec, tag, detour string) (sbDNSServer, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		spec = model.GatewayDefaultRemoteNS
 	}
-	srv := sbDNSServer{Tag: dnsViaTag(id), Detour: "node-" + strconv.FormatInt(id, 10)}
+	srv := sbDNSServer{Tag: tag, Detour: detour}
 	var host, port string
 	if !strings.Contains(spec, "://") {
 		srv.Type = "tcp"
@@ -319,7 +342,7 @@ func remoteDNSServer(spec string, id int64) (sbDNSServer, error) {
 
 // ValidateRemoteDNS reports whether spec is a valid GatewaySettings.RemoteDNS.
 func ValidateRemoteDNS(spec string) error {
-	_, err := remoteDNSServer(spec, 0)
+	_, err := remoteDNSServer(spec, dnsViaTag(0), "node-0")
 	return err
 }
 

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import type { ExplainResult } from '@/api/types'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { devicesApi } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
+import { refRelayId } from '@/utils/relay'
 import { LAYER_META, layerHitText } from '@/utils/layers'
 import { describeOutbound } from '@/utils/rules'
 
@@ -13,6 +16,15 @@ const emit = defineEmits<{ result: [r: ExplainResult | null] }>()
 const target = ref('')
 const loading = ref(false)
 const result = ref<ExplainResult | null>(null)
+const relaysStore = useRelaysStore()
+void relaysStore.ensure()
+/** v0.7: "→ 经由中转机 X" when the exit is a node chained through a relay */
+const viaRelay = computed(() => {
+  const r = result.value
+  if (!r?.relayId || refRelayId(r.outbound) !== null)
+    return ''
+  return relaysStore.byId(r.relayId)?.name ?? `#${r.relayId}`
+})
 
 async function run() {
   const t = target.value.trim()
@@ -51,12 +63,15 @@ const examples = [
 ]
 
 const target2 = computed(() => result.value ? `${result.value.host}${result.value.port ? `:${result.value.port}` : ''}` : '')
-const verdict = computed(() => {
+/** the technical 「为什么」 (hidden by default: the headline + 结果可能不准 box say what matters) */
+const whyOpen = ref(false)
+watch(result, () => { whyOpen.value = false })
+const why = computed(() => {
   const r = result.value
   if (!r)
     return ''
   const how = describeOutbound(r.outbound, nodesStore.label)
-  return `${layerHitText(r)}，${how}。`
+  return r.reason ? `${how}。${r.reason}` : `${how}。`
 })
 const uncertainText = computed(() => {
   const r = result.value
@@ -78,6 +93,16 @@ const uncertainText = computed(() => {
   }
   return `${list}规则用到了「网站分类（geosite）」，测试工具没法离线判断 ${r.host} 属不属于这个分类，所以先跳过了它们。实际上网时，如果 ${r.host} 属于那个分类，会先按${list}规则走。${tail}`
 })
+/** 「命中：第 {i} 条例外规则」 for a device-layer hit */
+const hitLine = computed(() => {
+  const r = result.value
+  if (!r)
+    return ''
+  const layer = r.layer ?? (r.ruleIndex >= 0 ? 'device' : 'default')
+  if (layer === 'device')
+    return `命中：第 ${(r.layerIndex ?? r.ruleIndex) + 1} 条例外规则${r.note ? `「${r.note}」` : ''}`
+  return layerHitText(r)
+})
 function tryExample(x: string) {
   target.value = x
   void run()
@@ -85,19 +110,21 @@ function tryExample(x: string) {
 </script>
 
 <template>
-  <a-card title="试一试：这个网站会走哪里？" variant="borderless">
+  <SectionCard title="试一试：这个网站会走哪里？" description="输入一个网址，看看它会怎么走">
     <a-input-search
       v-model:value="target"
-      placeholder="输入一个网址，看看它会走哪里，例如 api.openai.com"
+      placeholder="例如 api.openai.com"
       enter-button="测试"
+      size="large"
       :loading="loading"
       allow-clear
       class="mono-input"
+      aria-label="要测试的网址"
       @search="run"
       @clear="clear"
     />
     <div class="mt-2 flex flex-wrap items-center gap-1.5">
-      <span class="text-[12px] color-ant-text-tertiary">试试：</span>
+      <span class="text-caption color-ant-text-tertiary">试试：</span>
       <a-tag
         v-for="x in examples"
         :key="x.value"
@@ -113,25 +140,28 @@ function tryExample(x: string) {
       </a-tag>
     </div>
     <a-alert v-if="dirty" type="warning" class="mt-3" show-icon title="测试基于已保存的规则，当前有未保存的修改" />
-    <div v-if="result" class="mt-3 grid gap-2" aria-live="polite">
-      <div class="flex flex-wrap items-center gap-2">
-        <span class="mono">{{ target2 }}</span>
-        <a-tag :bordered="false">
-          {{ result.isIp ? 'IP' : '域名' }}
-        </a-tag>
-        <span class="color-ant-text-tertiary">→</span>
-        <OutboundTag :value="result.outbound" />
-        <span v-if="result.layer" class="sy-chip" :class="`sy-chip-${LAYER_META[result.layer].tone}`">由{{ LAYER_META[result.layer].name }}决定</span>
+    <div v-if="result" class="sy-rt-result" aria-live="polite">
+      <div class="sy-rt-target">
+        <span class="mono sy-break">{{ target2 }}</span>
+        <span class="text-caption color-ant-text-tertiary">{{ result.isIp ? 'IP' : '网站' }} · 会走</span>
       </div>
-      <div class="text-[13px]">
-        访问 <span class="mono">{{ target2 }}</span> 时：{{ verdict }}
+      <div class="sy-rt-out">
+        <OutboundTag :value="result.outbound" class="sy-rt-tag" />
+        <span v-if="viaRelay" class="sy-chip sy-chip-signal">经由中转机 {{ viaRelay }}</span>
       </div>
-      <div v-if="result.reason" class="text-[12px] color-ant-text-tertiary">
-        详细原因：{{ result.reason }}
+      <div class="text-body-sm sy-row flex-wrap">
+        <span>{{ hitLine }}</span>
+        <span v-if="result.layer && result.layer !== 'device'" class="sy-chip" :class="`sy-chip-${LAYER_META[result.layer].tone}`">由{{ LAYER_META[result.layer].name }}决定</span>
+      </div>
+      <div class="text-caption">
+        <a role="button" tabindex="0" :aria-expanded="whyOpen" @click="whyOpen = !whyOpen" @keydown.enter.prevent="whyOpen = !whyOpen">{{ whyOpen ? '收起' : '为什么？' }}</a>
+        <div v-if="whyOpen" class="mt-1 color-ant-text-tertiary sy-break">
+          {{ why }}
+        </div>
       </div>
       <a-alert v-if="uncertainText" type="warning" show-icon title="结果可能不准" :description="uncertainText" />
     </div>
-  </a-card>
+  </SectionCard>
 </template>
 
 <style scoped>
@@ -139,6 +169,31 @@ function tryExample(x: string) {
 .sy-example:hover { color: var(--sy-accent); background: var(--sy-accent-soft); }
 .mono-input :deep(input) {
   font-family: var(--sy-font-mono);
-  font-size: 13px;
+}
+.sy-rt-result {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--sy-line);
+  border-radius: var(--sy-radius-lg);
+  background: var(--sy-raised);
+}
+.sy-rt-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.sy-rt-out {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sy-rt-out .sy-rt-tag {
+  font-size: 16px;
+  line-height: 24px;
+  padding: 4px 12px;
 }
 </style>

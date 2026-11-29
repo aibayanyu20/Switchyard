@@ -3,11 +3,15 @@ import type { TableProps } from 'antdv-next'
 import type { Node } from '@/api/types'
 import { BranchesOutlined, DeleteOutlined, EditOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
-import LatencyText from '@/components/common/LatencyText.vue'
+import LatencyBadge from '@/components/ui/LatencyBadge.vue'
+import { confirm } from '@/utils/feedback'
 import { formatTime, hostPort } from '@/utils/format'
+import { useRelaysStore } from '@/stores/relays'
 import NodeTags from './NodeTags.vue'
+import { sourceLabel } from './nodeUtils'
+import RelayBadge from './RelayBadge.vue'
 
-defineProps<{ nodes: Node[], loading: boolean, busyId: number | null, testing: Set<number> }>()
+defineProps<{ nodes: Node[], loading: boolean, busyId: number | null, testing: Set<number>, advanced?: boolean }>()
 const selected = defineModel<number[]>('selected', { required: true })
 const emit = defineEmits<{
   edit: [node: Node]
@@ -15,6 +19,12 @@ const emit = defineEmits<{
   toggle: [node: Node, enabled: boolean]
   rules: [node: Node]
 }>()
+
+const relays = useRelaysStore()
+function latencyTip(n: Node): string {
+  const at = n.latencyAt ? `测于 ${formatTime(n.latencyAt)}` : '未测速'
+  return n.relayId && n.latencyAt ? `${at}（经中转机 ${relays.byId(n.relayId)?.name ?? `#${n.relayId}`} 测得）` : at
+}
 
 const columns: TableProps<Node>['columns'] = [
   { title: '名称', key: 'name', sorter: (a, b) => a.name.localeCompare(b.name, 'zh-CN') },
@@ -24,7 +34,7 @@ const columns: TableProps<Node>['columns'] = [
   {
     title: '延迟',
     key: 'latency',
-    width: 100,
+    width: 110,
     sorter: (a, b) => lat(a) - lat(b),
   },
   { title: '启用', key: 'enabled', width: 70 },
@@ -35,6 +45,11 @@ function lat(n: Node): number {
   if (n.latencyMs === null)
     return Number.MAX_SAFE_INTEGER
   return n.latencyMs < 0 ? Number.MAX_SAFE_INTEGER - 1 : n.latencyMs
+}
+
+async function askRemove(n: Node) {
+  if (await confirm({ title: `删除节点「${n.name}」？`, content: '删除后不能恢复。', okText: '删除', danger: true }))
+    emit('remove', n)
 }
 
 const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
@@ -56,7 +71,10 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
   >
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'name'">
-        <span class="font-500" :class="{ 'color-ant-text-tertiary': !record.enabled }">{{ record.name }}</span>
+        <span class="font-500" :class="{ 'text-sy-faint': !record.enabled }">{{ record.name }}</span>
+        <div v-if="record.relayId" class="mt-1">
+          <RelayBadge :relay-id="record.relayId" />
+        </div>
       </template>
       <template v-else-if="column.key === 'protocol'">
         <NodeTags :node="record" />
@@ -65,38 +83,39 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
         <span class="mono">{{ hostPort(record.server, record.port) }}</span>
       </template>
       <template v-else-if="column.key === 'source'">
-        <span class="color-ant-text-secondary">{{ record.source || '手动添加' }}</span>
+        <span class="text-sy-muted">{{ sourceLabel(record.source) }}</span>
       </template>
       <template v-else-if="column.key === 'latency'">
-        <a-spin v-if="testing.has(record.id)" size="small" />
-        <a-tooltip v-else :title="record.latencyAt ? `测于 ${formatTime(record.latencyAt)}` : '未测速'">
-          <LatencyText :ms="record.latencyMs" />
+        <a-tooltip :title="latencyTip(record)">
+          <span><LatencyBadge :ms="record.latencyMs" :testing="testing.has(record.id)" /></span>
         </a-tooltip>
       </template>
       <template v-else-if="column.key === 'enabled'">
         <a-switch size="small" :checked="record.enabled" :loading="busyId === record.id" :aria-label="`启用 ${record.name}`" @change="(v: unknown) => emit('toggle', record, !!v)" />
       </template>
       <template v-else-if="column.key === 'actions'">
-        <a-tooltip :title="record.rules?.length ? `节点规则（${record.rules.length} 条）` : '节点规则'">
-          <a-button type="text" size="small" aria-label="节点规则" @click="emit('rules', record)">
+        <a-tooltip v-if="advanced || record.rules?.length" :title="record.rules?.length ? `本节点专属规则（${record.rules.length} 条）` : '本节点专属规则（高级）'">
+          <a-button type="text" size="small" aria-label="本节点专属规则" @click="emit('rules', record)">
             <template #icon>
               <BranchesOutlined />
             </template>
-            <span v-if="record.rules?.length" class="text-[12px]">{{ record.rules.length }}</span>
+            <span v-if="record.rules?.length" class="text-caption">{{ record.rules.length }}</span>
           </a-button>
         </a-tooltip>
-        <a-button type="text" size="small" aria-label="编辑" @click="emit('edit', record)">
-          <template #icon>
-            <EditOutlined />
-          </template>
-        </a-button>
-        <a-popconfirm :title="`删除节点「${record.name}」？`" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="emit('remove', record)">
-          <a-button type="text" danger size="small" aria-label="删除">
+        <a-tooltip title="编辑">
+          <a-button type="text" size="small" aria-label="编辑" @click="emit('edit', record)">
+            <template #icon>
+              <EditOutlined />
+            </template>
+          </a-button>
+        </a-tooltip>
+        <a-tooltip title="删除">
+          <a-button type="text" danger size="small" aria-label="删除" @click="askRemove(record)">
             <template #icon>
               <DeleteOutlined />
             </template>
           </a-button>
-        </a-popconfirm>
+        </a-tooltip>
       </template>
     </template>
   </a-table>

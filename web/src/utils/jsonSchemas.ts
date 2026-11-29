@@ -47,7 +47,7 @@ function matchSchema(): JsonSchema {
   }
 }
 
-function ruleSchema(nodes: ReadonlyArray<Pick<Node, 'id' | 'name'>>): JsonSchema {
+function ruleSchema(nodes: ReadonlyArray<Pick<Node, 'id' | 'name'>>, relays: ReadonlyArray<{ id: number, name: string }>): JsonSchema {
   return {
     type: 'object',
     required: ['match', 'outbound'],
@@ -63,17 +63,18 @@ function ruleSchema(nodes: ReadonlyArray<Pick<Node, 'id' | 'name'>>): JsonSchema
       enabled: { type: 'boolean', default: true, description: '是否启用，默认 true' },
       note: { type: 'string', description: '备注，可留空' },
       outbound: {
-        description: '命中后怎么走：direct 直连、block 拦截，或 node:编号 走某个节点',
-        markdownDescription: '命中后怎么走：`"direct"` 直连、`"block"` 拦截，或 `"node:编号"` 走某个节点',
+        description: '命中后怎么走：direct 直连、block 拦截、node:编号 走某个节点，或 relay:编号 从中转机直接出网',
+        markdownDescription: '命中后怎么走：`"direct"` 直连、`"block"` 拦截、`"node:编号"` 走某个节点，或 `"relay:编号"` 从中转机直接出网',
         anyOf: [
           { const: 'direct', description: '直连' },
           { const: 'block', description: '拦截' },
           ...nodes.map(n => ({ const: `node:${n.id}`, description: `节点：${n.name}` })),
+          ...relays.map(r => ({ const: `relay:${r.id}`, description: `中转机：${r.name}` })),
           {
             type: 'string',
-            pattern: '^(?:direct|block|node:\\d+)$',
-            errorMessage: 'outbound 应为 "direct"、"block" 或 "node:<编号>"',
-            patternErrorMessage: 'outbound 应为 "direct"、"block" 或 "node:<编号>"',
+            pattern: '^(?:direct|block|node:\\d+|relay:\\d+)$',
+            errorMessage: 'outbound 应为 "direct"、"block"、"node:<编号>" 或 "relay:<编号>"',
+            patternErrorMessage: 'outbound 应为 "direct"、"block"、"node:<编号>" 或 "relay:<编号>"',
           },
         ],
       },
@@ -83,8 +84,8 @@ function ruleSchema(nodes: ReadonlyArray<Pick<Node, 'id' | 'name'>>): JsonSchema
 }
 
 /** Schema for the rule-list JSON (mirrors parseRulesJson in utils/layers.ts and model.RuleMatch). */
-export function buildRulesSchema(nodes: ReadonlyArray<Pick<Node, 'id' | 'name'>>): JsonSchema {
-  const RULE = ruleSchema(nodes)
+export function buildRulesSchema(nodes: ReadonlyArray<Pick<Node, 'id' | 'name'>>, relays: ReadonlyArray<{ id: number, name: string }> = []): JsonSchema {
+  const RULE = ruleSchema(nodes, relays)
   return {
     $schema: 'http://json-schema.org/draft-07/schema#',
     oneOf: [

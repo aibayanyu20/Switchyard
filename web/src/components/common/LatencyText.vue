@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { latencyLevel, latencyText } from '@/utils/format'
+import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 
-const props = defineProps<{ ms: number | null | undefined }>()
-const cls = computed(() => `lat-${latencyLevel(props.ms)}`)
+/** Legacy wrapper kept for existing callers: renders LatencyBadge. */
+defineProps<{ ms: number | null | undefined }>()
 </script>
 
 <template>
-  <span class="mono" :class="cls">{{ latencyText(ms) }}</span>
+  <LatencyBadge :ms="ms" />
 </template>

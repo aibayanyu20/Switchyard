@@ -31,10 +31,10 @@ function onChange(keys: string[] | string) {
       <template #labelRender="{ item }">
         <span v-if="byId.get(String(item.key))" class="inline-flex flex-wrap items-center gap-x-2">
           <span class="font-500">{{ byId.get(String(item.key))!.name }}</span>
-          <span class="color-ant-text-tertiary text-[12px]">· {{ byId.get(String(item.key))!.modeLabel }}</span>
-          <span v-if="!byId.get(String(item.key))!.enabled" class="text-[12px] color-ant-text-tertiary">· 已停用</span>
-          <span v-else-if="byId.get(String(item.key))!.online" class="text-[12px] lat-good">● 在线</span>
-          <span v-else class="text-[12px] lat-none">● 离线</span>
+          <span class="color-ant-text-tertiary text-caption">· {{ byId.get(String(item.key))!.modeLabel }}</span>
+          <span v-if="!byId.get(String(item.key))!.enabled" class="text-caption color-ant-text-tertiary">· 已停用</span>
+          <span v-else-if="byId.get(String(item.key))!.online" class="text-caption lat-good">● 在线</span>
+          <span v-else class="text-caption lat-none">● 离线</span>
         </span>
       </template>
       <template #contentRender="{ item }">
@@ -43,17 +43,21 @@ function onChange(keys: string[] | string) {
             <li v-for="(s, i) in byId.get(String(item.key))!.steps" :key="i">
               <span class="sy-chip" :class="`sy-chip-${LAYER_META[s.layer].tone}`">{{ s.layer === 'default' ? '其余' : `${LAYER_META[s.layer].name} ${s.rules} 条` }}</span>
               <span class="color-ant-text-tertiary">→</span>
+              <template v-if="s.via">
+                <span class="sy-chip sy-chip-signal">经 {{ s.via }}</span>
+                <span class="color-ant-text-tertiary">→</span>
+              </template>
               <span :class="s.outbound === 'block' ? 'color-[var(--sy-bad)]' : ''">{{ s.label }}</span>
             </li>
           </ol>
-          <div v-else class="text-[12.5px] color-ant-text-tertiary">
+          <div v-else class="text-body-sm color-ant-text-tertiary">
             {{ byId.get(String(item.key))!.enabled ? '跟随旁路由的未登记设备策略' : '已停用：这台设备现在不能上网' }}
           </div>
           <div v-if="byId.get(String(item.key))!.live.length" class="mt-2 grid gap-1">
-            <div class="text-[12px] color-ant-text-tertiary">
+            <div class="text-caption color-ant-text-tertiary">
               正在走（约）
             </div>
-            <div v-for="f in byId.get(String(item.key))!.live" :key="`${f.outbound}|${f.via}`" class="text-[12.5px] mono">
+            <div v-for="f in byId.get(String(item.key))!.live" :key="`${f.outbound}|${f.via}`" class="text-body-sm mono">
               {{ f.text }}
             </div>
           </div>
@@ -61,7 +65,7 @@ function onChange(keys: string[] | string) {
       </template>
     </a-collapse>
     <div v-if="!hideOutbounds && data.outbounds.length" class="grid gap-1">
-      <div class="text-[13px] font-500">
+      <div class="text-body-sm font-500">
         出口
       </div>
       <button
@@ -73,7 +77,7 @@ function onChange(keys: string[] | string) {
         @click="emit('select', selected === `out:${o.ref}` ? null : `out:${o.ref}`)"
       >
         <span class="truncate" :class="o.missing ? 'color-[var(--sy-bad)]' : ''">{{ o.label }}</span>
-        <span class="color-ant-text-tertiary text-[12px] shrink-0">{{ o.clients }} 台 · {{ formatFlow(o.totals) }}</span>
+        <span class="color-ant-text-tertiary text-caption shrink-0">{{ o.clients }} 台 · {{ formatFlow(o.totals) }}</span>
       </button>
     </div>
   </div>

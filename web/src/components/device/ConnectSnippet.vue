@@ -21,8 +21,8 @@ const language = computed(() => props.lang ?? guessSnippetLanguage(props.code))
 
 <template>
   <div class="sy-snippet">
-    <div class="flex items-center gap-2 mb-1.5">
-      <span v-if="title" class="text-[13px] font-500">{{ title }}</span>
+    <div class="sy-snippet-head">
+      <span v-if="title" class="text-body-sm font-500">{{ title }}</span>
       <span class="flex-1" />
       <a-button size="small" @click="copy(props.code, title ? `「${title}」` : '命令')">
         <template #icon>
@@ -40,8 +40,28 @@ const language = computed(() => props.lang ?? guessSnippetLanguage(props.code))
       word-wrap
       :aria-label="title ? `${title}命令` : '命令'"
     />
-    <div v-if="$slots.default" class="text-[12.5px] color-ant-text-tertiary mt-1.5 leading-relaxed">
+    <div v-if="$slots.default" class="text-caption sy-snippet-note">
       <slot />
     </div>
   </div>
 </template>
+
+<style scoped>
+.sy-snippet {
+  min-width: 0;
+}
+.sy-snippet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.sy-snippet-note {
+  margin-top: 6px;
+  color: var(--sy-faint);
+}
+.sy-snippet-note :deep(code) {
+  font-family: var(--sy-font-mono);
+  overflow-wrap: anywhere;
+}
+</style>

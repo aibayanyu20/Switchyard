@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"switchyard/internal/model"
 )
@@ -412,6 +413,10 @@ func TestSettingsDefaultsBackfill(t *testing.T) {
 		}},
 		{"empty object", `{}`, func(d model.Settings) model.Settings { return d }},
 		{"zero values", `{"proxyPort":0,"dnsDirect":"","ruleSetDetour":""}`, func(d model.Settings) model.Settings { return d }},
+		{"v0.6 http latency URL upgraded", `{"latencyTestUrl":"http://cp.cloudflare.com/"}`, func(d model.Settings) model.Settings {
+			d.LatencyTestURL = "https://cp.cloudflare.com/"
+			return d
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -503,6 +508,86 @@ func TestAdminPassword(t *testing.T) {
 		if got, _ := s.AdminPasswordHash(ctx); got != h {
 			t.Errorf("got %q want %q", got, h)
 		}
+	}
+}
+
+func TestAdminAccountAndSetupToken(t *testing.T) {
+	s, path := newStore(t)
+	// Legacy install: only a hash, no username key -> "admin".
+	if u, err := s.AdminUsername(ctx); err != nil || u != DefaultAdminUsername {
+		t.Fatalf("default username = %q %v", u, err)
+	}
+	if tok, exp, err := s.SetupToken(ctx); err != nil || tok != "" || !exp.IsZero() {
+		t.Fatalf("initial token = %q %v %v", tok, exp, err)
+	}
+
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	n := 0
+	gen := func() string { n++; return fmt.Sprintf("tok%d", n) }
+	tok, exp, created, err := s.EnsureSetupToken(ctx, gen, now, 24*time.Hour, false)
+	if err != nil || tok != "tok1" || !created || !exp.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("ensure #1 = %q %v %v %v", tok, exp, created, err)
+	}
+	// Still valid: reused (restarts print the same link).
+	tok, _, created, err = s.EnsureSetupToken(ctx, gen, now.Add(23*time.Hour), 24*time.Hour, false)
+	if err != nil || tok != "tok1" || created {
+		t.Fatalf("ensure reuse = %q %v %v", tok, created, err)
+	}
+	// forceNew rotates.
+	tok, _, created, _ = s.EnsureSetupToken(ctx, gen, now, 24*time.Hour, true)
+	if tok != "tok2" || !created {
+		t.Fatalf("ensure -new = %q %v", tok, created)
+	}
+	// Expired: regenerated.
+	tok, exp, created, _ = s.EnsureSetupToken(ctx, gen, now.Add(25*time.Hour), 24*time.Hour, false)
+	if tok != "tok3" || !created || !exp.Equal(now.Add(49*time.Hour)) {
+		t.Fatalf("ensure expired = %q %v %v", tok, exp, created)
+	}
+	if got, gotExp, _ := s.SetupToken(ctx); got != "tok3" || !gotExp.Equal(exp) {
+		t.Fatalf("SetupToken = %q %v", got, gotExp)
+	}
+	if err := s.SetSetupToken(ctx, "manual", now); err != nil {
+		t.Fatal(err)
+	}
+	if got, gotExp, _ := s.SetupToken(ctx); got != "manual" || !gotExp.Equal(now) {
+		t.Fatalf("SetSetupToken round trip = %q %v", got, gotExp)
+	}
+
+	// Claiming the instance consumes the token.
+	if err := s.SetAdminAccount(ctx, "Alice_1", "$2a$hash"); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := s.AdminUsername(ctx); u != "Alice_1" {
+		t.Errorf("username = %q", u)
+	}
+	if h, _ := s.AdminPasswordHash(ctx); h != "$2a$hash" {
+		t.Errorf("hash = %q", h)
+	}
+	if tok, _, _ := s.SetupToken(ctx); tok != "" {
+		t.Errorf("token not consumed: %q", tok)
+	}
+	if _, _, _, err := s.EnsureSetupToken(ctx, gen, now, time.Hour, false); !errors.Is(err, ErrConflict) {
+		t.Errorf("ensure after setup = %v, want ErrConflict", err)
+	}
+
+	if l, err := s.WebListen(ctx); err != nil || l != "" {
+		t.Fatalf("web listen initial = %q %v", l, err)
+	}
+	if err := s.SetWebListen(ctx, "0.0.0.0:8880"); err != nil {
+		t.Fatal(err)
+	}
+	// Survives a reopen (no schema change needed).
+	s.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if l, _ := s2.WebListen(ctx); l != "0.0.0.0:8880" {
+		t.Errorf("web listen = %q", l)
+	}
+	if u, _ := s2.AdminUsername(ctx); u != "Alice_1" {
+		t.Errorf("username after reopen = %q", u)
 	}
 }
 

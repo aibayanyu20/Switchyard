@@ -32,9 +32,9 @@ const empty = computed(() => ips.value.length + macs.value.length === 0)
 <template>
   <div class="grid gap-3" :class="compact ? '' : 'sm:grid-cols-2'">
     <div class="min-w-0">
-      <div class="text-[13px] mb-1">
+      <div class="text-body-sm mb-1">
         <span v-if="required" class="color-ant-error mr-0.5">*</span>IP 地址
-        <span class="color-ant-text-tertiary text-[12px]">（推荐）</span>
+        <span class="color-ant-text-tertiary text-caption">（推荐）</span>
       </div>
       <a-select
         :value="ips"
@@ -46,13 +46,13 @@ const empty = computed(() => ips.value.length + macs.value.length === 0)
         aria-label="IP 地址"
         @update:value="onIps"
       />
-      <div class="text-[12px] color-ant-text-tertiary mt-1 leading-snug">
+      <div class="text-caption color-ant-text-tertiary mt-1 leading-snug">
         这台设备在局域网里的 IP；也可以填网段（如 192.168.1.64/28）把一组设备当成一台。
       </div>
     </div>
     <div class="min-w-0">
-      <div class="text-[13px] mb-1">
-        MAC 地址 <span class="color-ant-text-tertiary text-[12px]">（可选）</span>
+      <div class="text-body-sm mb-1">
+        MAC 地址 <span class="color-ant-text-tertiary text-caption">（可选）</span>
       </div>
       <a-select
         :value="macs"
@@ -64,16 +64,16 @@ const empty = computed(() => ips.value.length + macs.value.length === 0)
         aria-label="MAC 地址"
         @update:value="onMacs"
       />
-      <div class="text-[12px] color-ant-text-tertiary mt-1 leading-snug">
+      <div class="text-caption color-ant-text-tertiary mt-1 leading-snug">
         IP 会变时的备用识别方式。手机请关闭「私有/随机 MAC 地址」。
       </div>
     </div>
-    <div v-if="errors.length" class="text-[12.5px] color-ant-error sm:col-span-2" role="alert">
+    <div v-if="errors.length" class="text-body-sm color-ant-error sm:col-span-2" role="alert">
       <div v-for="e in errors" :key="e">
         {{ e }}
       </div>
     </div>
-    <div v-else-if="required && empty" class="text-[12.5px] color-ant-warning sm:col-span-2">
+    <div v-else-if="required && empty" class="text-body-sm color-ant-warning sm:col-span-2">
       至少填写一个 IP 或 MAC 地址，系统才知道哪些流量属于这台设备。
     </div>
   </div>

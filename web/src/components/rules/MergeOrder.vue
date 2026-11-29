@@ -19,11 +19,11 @@ const steps: Array<{ key: RuleContext | 'default', title: string, desc: string, 
         <span v-if="i" class="sy-mo-arrow" aria-hidden="true">→</span>
         <div class="sy-mo-step" :class="{ 'is-current': current === s.key }">
           <span class="sy-chip" :class="`sy-chip-${s.tone}`">{{ i + 1 }} · {{ s.title }}</span>
-          <span class="text-[11.5px] color-ant-text-tertiary">{{ s.desc }}</span>
+          <span class="text-caption color-ant-text-tertiary">{{ s.desc }}</span>
         </div>
       </template>
     </div>
-    <div class="text-[12px] color-ant-text-tertiary mt-2">
+    <div class="text-caption color-ant-text-tertiary mt-2">
       上网时按这个顺序从上到下逐条检查，<b>先匹配先生效</b>：设备自己的规则永远最优先，可以覆盖节点和全局规则。设备可以在详情页关闭「继承节点规则」或「继承全局规则」。
     </div>
   </div>

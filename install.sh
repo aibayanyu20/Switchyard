@@ -14,6 +14,9 @@ REPO_PATH="yanyu/proxy-router"
 SERVICE_NAME="switchyard"
 SERVICE_USER="switchyard"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+# "sudo switchyard setup-link / admin-password" (only created when the path
+# is free or already our symlink).
+BIN_LINK="/usr/local/bin/switchyard"
 # 旁路由 (gateway mode, --gateway): kernel forwarding + FORWARD accept rules
 # for the sing-box tun interface (fixed name, see internal/model).
 SYSCTL_FILE="/etc/sysctl.d/99-switchyard.conf"
@@ -38,6 +41,7 @@ PORT="${SWITCHYARD_PORT:-}"
 INSTALL_DIR="${SWITCHYARD_DIR:-}"
 DATA_DIR="${SWITCHYARD_DATA:-}"
 PASSWORD="${SWITCHYARD_PASSWORD:-}"
+USERNAME="${SWITCHYARD_USERNAME:-}"
 PASSWORD_FILE="${SWITCHYARD_PASSWORD_FILE:-}"
 LISTEN="${SWITCHYARD_LISTEN:-}"
 BASE_URL="${SWITCHYARD_BASE_URL:-${REPO_HOST}/${REPO_PATH}/releases/download}"
@@ -83,10 +87,12 @@ Switchyard 一键安装脚本
   --listen ADDR        管理面板监听地址，默认 0.0.0.0       (SWITCHYARD_LISTEN)
   --dir DIR            程序目录，默认 /opt/switchyard       (SWITCHYARD_DIR)
   --data DIR           数据目录，默认 /var/lib/switchyard   (SWITCHYARD_DATA)
-  --password PW        管理员密码，默认随机 16 位           (SWITCHYARD_PASSWORD)
+  --password PW        无人值守安装：直接设置管理员密码      (SWITCHYARD_PASSWORD)
+                       不加时：装完终端里显示一个设置链接，用浏览器打开自己设置
                        已有数据时仅在显式指定时才会重置；命令行参数在 ps 中可见，
                        用 --password - 在终端里输入（不回显），或用 --password-file
   --password-file FILE 从文件第一行读取管理员密码           (SWITCHYARD_PASSWORD_FILE)
+  --username NAME      和 --password 一起用：管理员用户名，默认 admin (SWITCHYARD_USERNAME)
   --base-url URL       发布包下载地址前缀（镜像 / 测试用）  (SWITCHYARD_BASE_URL)
                        实际下载 <URL>/<版本>/<文件名>
   --github-mirror URL  从 GitHub 兜底下载 sing-box 时的前缀 (SWITCHYARD_GITHUB_MIRROR)
@@ -100,7 +106,7 @@ Switchyard 一键安装脚本
                        装好后在面板「旁路由」里打开开关
   --no-gateway         撤销 --gateway 的系统改动                (SWITCHYARD_GATEWAY=0)
   --force-data         数据目录非空且没有 switchyard.db 时仍然使用它 (SWITCHYARD_FORCE_DATA=1)
-  --upgrade            升级：保留数据和密码，沿用现有端口 / 目录
+  --upgrade            升级：保留数据和账号，沿用现有端口 / 目录
   --uninstall          卸载程序和服务，默认保留数据
   --purge              与 --uninstall 一起使用：同时删除数据目录和 switchyard 用户
   -y, --yes            不询问，直接执行                    (SWITCHYARD_YES=1)
@@ -133,6 +139,8 @@ while [ "$#" -gt 0 ]; do
 	--data=*) DATA_DIR="${1#*=}"; shift ;;
 	--password) need_arg "$@"; PASSWORD="$2"; shift 2 ;;
 	--password=*) PASSWORD="${1#*=}"; shift ;;
+	--username) need_arg "$@"; USERNAME="$2"; shift 2 ;;
+	--username=*) USERNAME="${1#*=}"; shift ;;
 	--password-file) need_arg "$@"; PASSWORD_FILE="$2"; shift 2 ;;
 	--password-file=*) PASSWORD_FILE="${1#*=}"; shift ;;
 	--base-url) need_arg "$@"; BASE_URL="$2"; shift 2 ;;
@@ -164,6 +172,14 @@ case "$FORCE_DATA" in 1 | true | yes) FORCE_DATA=1 ;; *) FORCE_DATA=0 ;; esac
 case "$GATEWAY" in '') ;; 1 | true | yes) GATEWAY=1 ;; *) GATEWAY=0 ;; esac
 if [ -n "$PASSWORD" ] && [ -n "$PASSWORD_FILE" ]; then
 	die "--password 和 --password-file 只能用一个"
+fi
+if [ -n "$USERNAME" ]; then
+	if [ -z "$PASSWORD" ] && [ -z "$PASSWORD_FILE" ]; then
+		warn "--username 需要和 --password 一起用，已忽略；打开设置链接时可以自己填用户名"
+		USERNAME=""
+	elif ! [[ "$USERNAME" =~ ^[A-Za-z0-9_-]{3,32}$ ]]; then
+		die "用户名需要 3–32 位，只能用字母、数字、- 或 _"
+	fi
 fi
 
 # Remember which values came from the user so --upgrade / re-runs can fall
@@ -787,37 +803,178 @@ wait_ready() {
 }
 
 set_password() {
-	if [ -z "$PASSWORD" ]; then
-		local rnd
-		rnd="$(head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"
-		PASSWORD="${rnd:0:16}"
-	fi
 	[ "${#PASSWORD}" -ge 8 ] || die "管理员密码至少 8 位"
 	# printf is a shell builtin: the password never appears in ps or any file.
-	local out init=()
+	local out init=() user=()
 	# --force-data: the directory is not empty, let admin-password create the db.
 	if [ "$FORCE_DATA" = 1 ] && [ ! -f "${DATA_DIR}/switchyard.db" ]; then
 		init=(-init)
 	fi
-	if ! out="$(printf '%s\n' "$PASSWORD" | run_as_service_user "${INSTALL_DIR}/switchyard" admin-password -data "$DATA_DIR" "${init[@]}" 2>&1)"; then
+	[ -z "$USERNAME" ] || user=(-username "$USERNAME")
+	if ! out="$(printf '%s\n' "$PASSWORD" | run_as_service_user "${INSTALL_DIR}/switchyard" admin-password -data "$DATA_DIR" "${init[@]}" "${user[@]}" 2>&1)"; then
 		printf '%s\n' "$out" >&2
-		die "设置管理员密码失败（switchyard admin-password）"
+		die "设置管理员账号失败（switchyard admin-password）"
 	fi
-	ok "已设置管理员密码"
+	# admin-password keeps the stored username when -username is not given
+	# (it may have been renamed): take the real name from its success line
+	# "已重置。用户名：NAME，用新密码登录即可。".
+	ADMIN_NAME="$USERNAME"
+	local line
+	line="$(printf '%s\n' "$out" | grep -F '已重置。用户名：' | head -n 1 || true)"
+	if [ -n "$line" ]; then
+		line="${line#*已重置。用户名：}"
+		ADMIN_NAME="${line%%，*}"
+	fi
+	if [ -n "$ADMIN_NAME" ]; then
+		ok "已设置管理员账号：${ADMIN_NAME}"
+	else
+		ok "已重置管理员密码（用户名保持不变）"
+	fi
+}
+
+# fetch_setup_token — SETUP_TOKEN = the first-run setup token, or "" when
+# the instance already has an admin account (ACCOUNT_LINE says so).
+fetch_setup_token() {
+	SETUP_TOKEN=""
+	local out rc=0
+	out="$(run_as_service_user "${INSTALL_DIR}/switchyard" setup-link -data "$DATA_DIR" -init -token-only 2>&1)" || rc=$?
+	case "$rc" in
+	0) SETUP_TOKEN="$(printf '%s\n' "$out" | tail -n 1)" ;;
+	3) ACCOUNT_LINE="管理员账号：保持不变" ;;
+	*)
+		printf '%s\n' "$out" >&2
+		warn "生成设置链接失败；稍后可运行: sudo ${INSTALL_DIR}/switchyard setup-link -data ${DATA_DIR}"
+		;;
+	esac
+	return 0
+}
+
+# install_bin_link — /usr/local/bin/switchyard -> $INSTALL_DIR/switchyard,
+# only when the path is free or already our symlink (to this INSTALL_DIR, or
+# to the previous one recorded in install.conf / the systemd unit).
+install_bin_link() {
+	local target="${INSTALL_DIR}/switchyard" cur prev_conf prev_unit
+	if [ -L "$BIN_LINK" ]; then
+		cur="$(readlink "$BIN_LINK" || true)"
+		prev_conf="$(conf_get INSTALL_DIR)"
+		prev_unit="$(unit_bin_dir)"
+		if [ "$cur" != "$target" ] &&
+			{ [ -z "$prev_conf" ] || [ "$cur" != "${prev_conf}/switchyard" ]; } &&
+			{ [ -z "$prev_unit" ] || [ "$cur" != "${prev_unit}/switchyard" ]; }; then
+			warn "${BIN_LINK} 已存在且不是 Switchyard 的链接，未覆盖；命令请用 ${target}"
+			return 0
+		fi
+	elif [ -e "$BIN_LINK" ]; then
+		warn "${BIN_LINK} 已存在，未覆盖；命令请用 ${target}"
+		return 0
+	fi
+	install -d -m 0755 "$(dirname "$BIN_LINK")"
+	ln -sfn "$target" "$BIN_LINK"
+}
+
+# remove_bin_link — remove /usr/local/bin/switchyard if it is our symlink.
+remove_bin_link() {
+	if [ -L "$BIN_LINK" ] && [ "$(readlink "$BIN_LINK" || true)" = "${INSTALL_DIR}/switchyard" ]; then
+		rm -f "$BIN_LINK"
+	fi
+	return 0
+}
+
+# sy_cmd SUBCOMMAND — how to run a switchyard subcommand as root.
+sy_cmd() {
+	local bin="switchyard"
+	if ! [ -L "$BIN_LINK" ] || [ "$(readlink "$BIN_LINK" || true)" != "${INSTALL_DIR}/switchyard" ]; then
+		bin="${INSTALL_DIR}/switchyard"
+	fi
+	if [ "$DATA_DIR" = "/var/lib/switchyard" ]; then
+		printf 'sudo %s %s' "$bin" "$1"
+	else
+		printf 'sudo %s %s -data %s' "$bin" "$1" "$DATA_DIR"
+	fi
+}
+
+# panel_hosts — host part of the panel URLs (private IPv4 first, at most 3).
+panel_hosts() {
+	case "$LISTEN" in
+	0.0.0.0 | ::)
+		local ips
+		ips="$(local_ips)"
+		if [ -z "$ips" ]; then
+			printf '%s\n' "<服务器IP>"
+			return 0
+		fi
+		{
+			printf '%s\n' "$ips" | grep -E '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' || true
+			printf '%s\n' "$ips" | grep -v -E '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' || true
+		} | head -n 3
+		;;
+	*:*) printf '[%s]\n' "$LISTEN" ;;
+	*) printf '%s\n' "$LISTEN" ;;
+	esac
+}
+
+# print_setup_box TOKEN — the first-run box (same text as the server's).
+# With --no-service nothing is running yet: say to start it first.
+print_setup_box() {
+	local tok="$1" bar urls=() h u loopback=1
+	while IFS= read -r h; do
+		[ -n "$h" ] || continue
+		urls+=("http://${h}:${PORT}/setup?token=${tok}")
+		case "$h" in
+		127.* | localhost | '[::1]') ;;
+		*) loopback=0 ;;
+		esac
+	done < <(panel_hosts)
+	[ "${#urls[@]}" -gt 0 ] || loopback=0
+	bar="$(printf '%*s' 64 '' | tr ' ' '=')"
+	printf '%s\n' "$bar"
+	if [ "$NO_SERVICE" = 1 ]; then
+		printf '  Switchyard 已安装，还差最后一步\n'
+		if [ "${#urls[@]}" -gt 1 ]; then
+			printf '  按上面的命令手动启动后，用浏览器打开下面任意一个链接，\n  创建你的管理员账号和密码：\n\n'
+		else
+			printf '  按上面的命令手动启动后，用浏览器打开下面的链接，\n  创建你的管理员账号和密码：\n\n'
+		fi
+	else
+		printf '  Switchyard 已启动，还差最后一步\n'
+		if [ "${#urls[@]}" -gt 1 ]; then
+			printf '  用浏览器打开下面任意一个链接，创建你的管理员账号和密码：\n\n'
+		else
+			printf '  用浏览器打开下面的链接，创建你的管理员账号和密码：\n\n'
+		fi
+	fi
+	for u in "${urls[@]}"; do
+		printf '    %s%s%s\n' "$C_BOLD" "$u" "$C_RESET"
+	done
+	if [ "$loopback" = 1 ]; then
+		printf '\n  （24 小时内有效，只能用一次；这个地址只能在服务器本机打开（或用 SSH 端口转发））\n'
+	else
+		printf '\n  （24 小时内有效，只能用一次；电脑和服务器要在同一个局域网）\n'
+	fi
+	printf '  链接丢了？在服务器上运行：%s\n' "$(sy_cmd setup-link)"
+	printf '%s\n\n' "$bar"
+}
+
+# firewall_hint — only when a host firewall is actually active.
+firewall_hint() {
+	if ufw_active; then
+		printf -- '%s\n' "$(printf '%*s' 64 '' | tr ' ' '-')"
+		printf '  防火墙（ufw 已启用），放行面板和代理端口:\n'
+		printf '    ufw allow %s/tcp && ufw allow %s\n' "$PORT" "$DEFAULT_PROXY_PORT"
+	elif have firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
+		printf -- '%s\n' "$(printf '%*s' 64 '' | tr ' ' '-')"
+		printf '  防火墙（firewalld 已启用），放行面板和代理端口:\n'
+		printf '    firewall-cmd --permanent --add-port=%s/tcp --add-port=%s/tcp --add-port=%s/udp && firewall-cmd --reload\n' \
+			"$PORT" "$DEFAULT_PROXY_PORT" "$DEFAULT_PROXY_PORT"
+	fi
+	return 0
 }
 
 print_summary() {
-	local proxy_note="代理端口: ${DEFAULT_PROXY_PORT}（默认值，在面板「设置」中修改）" urls=() ip line width=64
-	case "$LISTEN" in
-	0.0.0.0 | ::)
-		while IFS= read -r ip; do
-			[ -n "$ip" ] && urls+=("http://${ip}:${PORT}")
-		done < <(local_ips)
-		[ "${#urls[@]}" -gt 0 ] || urls+=("http://<服务器IP>:${PORT}")
-		;;
-	*:*) urls+=("http://[${LISTEN}]:${PORT}") ;;
-	*) urls+=("http://${LISTEN}:${PORT}") ;;
-	esac
+	local proxy_note="代理端口: ${DEFAULT_PROXY_PORT}（默认值，在面板「设置」中修改）" urls=() h line width=64
+	while IFS= read -r h; do
+		[ -n "$h" ] && urls+=("http://${h}:${PORT}")
+	done < <(panel_hosts)
 
 	local bar
 	bar="$(printf '%*s' "$width" '' | tr ' ' '=')"
@@ -832,18 +989,12 @@ print_summary() {
 	for line in "${urls[@]}"; do
 		printf '    %s%s%s\n' "$C_BOLD" "$line" "$C_RESET"
 	done
-	if [ "$PASSWORD_SHOWN" = 1 ]; then
-		printf '  管理员密码: %s%s%s   （只显示这一次，请妥善保存）\n' "$C_YELLOW" "$PASSWORD" "$C_RESET"
-	else
-		printf '  管理员密码: 保持不变\n'
+	if [ -n "$ACCOUNT_LINE" ]; then
+		printf '  %s\n' "$ACCOUNT_LINE"
 	fi
 	printf '  %s\n' "$proxy_note"
 	printf '  程序目录: %s    数据目录: %s\n' "$INSTALL_DIR" "$DATA_DIR"
-	printf -- '%s\n' "$(printf '%*s' "$width" '' | tr ' ' '-')"
-	printf '  防火墙（如已启用，按需执行）:\n'
-	printf '    ufw allow %s/tcp && ufw allow %s\n' "$PORT" "$DEFAULT_PROXY_PORT"
-	printf '    firewall-cmd --permanent --add-port=%s/tcp --add-port=%s/tcp --add-port=%s/udp && firewall-cmd --reload\n' \
-		"$PORT" "$DEFAULT_PROXY_PORT" "$DEFAULT_PROXY_PORT"
+	firewall_hint
 	printf -- '%s\n' "$(printf '%*s' "$width" '' | tr ' ' '-')"
 	if [ "$NO_SERVICE" = 1 ]; then
 		printf '  未安装 systemd 服务，手动启动:\n'
@@ -870,10 +1021,12 @@ print_summary() {
 	[ "$GATEWAY" = 1 ] && extra="${extra} --gateway"
 	printf '  升级:  curl -fsSL %s/%s/raw/branch/main/install.sh | sudo bash -s -- --upgrade%s\n' "$REPO_HOST" "$REPO_PATH" "$extra"
 	printf '  卸载:  sudo bash %s/install.sh --uninstall   （加 --purge 同时删除数据）\n' "$INSTALL_DIR"
-	printf '  重置密码:  sudo runuser -u %s -- %s/switchyard admin-password -data %s\n' \
-		"$SERVICE_USER" "$INSTALL_DIR" "$DATA_DIR"
-	printf '             （输入新密码后回车）\n'
+	printf '  忘记密码:  %s   （按提示输入新密码）\n' "$(sy_cmd admin-password)"
 	printf '%s%s%s\n\n' "$C_GREEN" "$bar" "$C_RESET"
+	# Last block: the first-run setup link (unclaimed instance only).
+	if [ -n "$SETUP_TOKEN" ]; then
+		print_setup_box "$SETUP_TOKEN"
+	fi
 }
 
 do_install() {
@@ -920,14 +1073,22 @@ do_install() {
 	fi
 	ok "已安装 $("${INSTALL_DIR}/sing-box" version 2>/dev/null | head -n 1)"
 
-	PASSWORD_SHOWN=0
+	install_bin_link
+
+	ACCOUNT_LINE="" SETUP_TOKEN="" ADMIN_NAME=""
+	local account_set=0
 	if [ "$ACTION" = "upgrade" ]; then
 		[ -z "$PASSWORD" ] || warn "--upgrade 不修改密码，已忽略 --password"
-	elif [ "$existing" = 1 ] && [ -z "$PASSWORD" ]; then
-		info "检测到已有数据（${DATA_DIR}），保留原管理员密码；要重置请加 --password"
-	else
+	elif [ -n "$PASSWORD" ]; then
 		set_password
-		PASSWORD_SHOWN=1
+		account_set=1
+		if [ -n "$ADMIN_NAME" ]; then
+			ACCOUNT_LINE="管理员账号：${ADMIN_NAME}（密码是你设置的那个）"
+		else
+			ACCOUNT_LINE="管理员账号：保持原用户名（密码已重置）"
+		fi
+	elif [ "$existing" = 1 ]; then
+		info "检测到已有数据（${DATA_DIR}），保留原管理员账号；要重置请加 --password"
 	fi
 
 	if [ "$GATEWAY" = 1 ]; then
@@ -941,6 +1102,12 @@ do_install() {
 		systemctl enable "$SERVICE_NAME" >/dev/null || die "systemctl enable ${SERVICE_NAME} 失败"
 		systemctl restart "$SERVICE_NAME" || die "systemctl restart ${SERVICE_NAME} 失败；查看日志: journalctl -u ${SERVICE_NAME} -e"
 		wait_ready || true
+	fi
+	# No account set by this run: claimed already ("保持不变") or show the
+	# first-run setup link (after the service is up, so the server and the
+	# installer print the same token).
+	if [ "$account_set" = 0 ]; then
+		fetch_setup_token
 	fi
 	print_summary
 }
@@ -992,6 +1159,7 @@ do_uninstall() {
 		ok "已移除 systemd 服务"
 	fi
 	undo_gateway
+	remove_bin_link
 	rm -f "${INSTALL_DIR}/switchyard" "${INSTALL_DIR}/sing-box" "${INSTALL_DIR}/install.sh" \
 		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new"
 	rmdir "$INSTALL_DIR" 2>/dev/null || true

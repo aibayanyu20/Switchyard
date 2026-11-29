@@ -2,7 +2,8 @@
 import type { CardStatus } from '@/utils/cards'
 
 /**
- * Card shell for list items: colored status stripe, selection checkbox, title,
+ * Card shell for list items (v0.8: the left stripe only marks disabled items, in faint;
+ * status is shown by the pill / StatusBadge), selection checkbox, title,
  * status pill, mono subtitle with right-aligned meta, then tags / tinted panel /
  * footer action slots.
  */
@@ -58,22 +59,24 @@ const selected = defineModel<boolean>('selected', { default: false })
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 14px 16px 10px 20px;
+  padding: 16px 16px 10px;
   background: var(--sy-surface);
   border: 1px solid var(--sy-line);
-  border-radius: 12px;
+  border-radius: var(--sy-radius-lg);
   overflow: hidden;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color .15s ease-out, box-shadow .15s ease-out;
 }
-.sy-rc::before {
+.sy-rc-muted::before {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
-  width: 4px;
-  background: var(--rc-tone);
+  width: 3px;
+  background: var(--sy-faint);
+  opacity: .5;
 }
 .sy-rc:hover {
-  box-shadow: 0 2px 10px rgb(0 0 0 / 0.06);
+  box-shadow: var(--sy-e1);
+  border-color: var(--sy-line-strong);
 }
 .sy-rc-selected {
   border-color: var(--sy-accent);
@@ -94,7 +97,8 @@ const selected = defineModel<boolean>('selected', { default: false })
 .sy-rc-title {
   flex: 1;
   min-width: 0;
-  font-size: 15px;
+  font-size: 16px;
+  line-height: 24px;
   font-weight: 600;
   color: var(--sy-fg);
   white-space: nowrap;
@@ -107,7 +111,7 @@ const selected = defineModel<boolean>('selected', { default: false })
 .sy-rc-pill {
   flex: none;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--sy-radius-sm);
   font-size: 12px;
   line-height: 22px;
   font-weight: 500;
@@ -144,7 +148,7 @@ const selected = defineModel<boolean>('selected', { default: false })
   min-width: 0;
   padding: 10px 12px;
   background: var(--sy-sunken);
-  border-radius: 8px;
+  border-radius: var(--sy-radius-md);
 }
 .sy-rc-panel > :deep(* + *) {
   margin-top: 8px;

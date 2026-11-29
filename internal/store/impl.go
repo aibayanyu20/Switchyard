@@ -120,9 +120,44 @@ var migrations = []string{
 		UNIQUE (kind, value)
 	);
 	CREATE INDEX device_sources_device ON device_sources(device_id, position);`,
+	// v0.7: relays (中转机) and the per-node relay a node is dialled through.
+	`CREATE TABLE relays (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		name            TEXT    NOT NULL UNIQUE,
+		host            TEXT    NOT NULL,
+		ssh_port        INTEGER NOT NULL DEFAULT 22,
+		ssh_user        TEXT    NOT NULL DEFAULT 'root',
+		auth_type       TEXT    NOT NULL DEFAULT 'password',
+		credentials     BLOB,
+		host_key_fp     TEXT    NOT NULL DEFAULT '',
+		server_address  TEXT    NOT NULL DEFAULT '',
+		protocol        TEXT    NOT NULL DEFAULT 'ss2022',
+		method          TEXT    NOT NULL DEFAULT '2022-blake3-aes-128-gcm',
+		listen_port     INTEGER NOT NULL,
+		psk             TEXT    NOT NULL,
+		status          TEXT    NOT NULL DEFAULT 'new',
+		status_message  TEXT    NOT NULL DEFAULT '',
+		arch            TEXT    NOT NULL DEFAULT '',
+		os              TEXT    NOT NULL DEFAULT '',
+		singbox_version TEXT    NOT NULL DEFAULT '',
+		deployed_at     TEXT,
+		last_check_at   TEXT,
+		last_delay_ms   INTEGER,
+		enabled         INTEGER NOT NULL DEFAULT 1,
+		created_at      TEXT    NOT NULL,
+		updated_at      TEXT    NOT NULL
+	);
+	ALTER TABLE nodes ADD COLUMN relay_id INTEGER REFERENCES relays(id);
+	CREATE INDEX nodes_relay ON nodes(relay_id);`,
 }
 
-const kvAdminHash = "admin_password_hash"
+const (
+	kvAdminHash         = "admin_password_hash"
+	kvAdminUsername     = "admin_username"
+	kvSetupToken        = "setup_token"
+	kvSetupTokenExpires = "setup_token_expires"
+	kvWebListen         = "web_listen"
+)
 
 func open(path string) (*Store, error) {
 	q := url.Values{}
@@ -168,7 +203,17 @@ func canonRef(r model.OutboundRef) model.OutboundRef {
 	if id, ok := r.NodeID(); ok {
 		return model.NodeRef(id)
 	}
+	if id, ok := r.RelayID(); ok {
+		return model.RelayRef(id)
+	}
 	return r
+}
+
+// refersToRelay reports whether the stored ref points at relay id
+// ("relay:01" included).
+func refersToRelay(r string, id int64) bool {
+	got, ok := model.OutboundRef(r).RelayID()
+	return ok && got == id
 }
 
 // refersTo reports whether the stored ref points at node id, tolerating
@@ -292,7 +337,7 @@ func validateOutbound(n *model.Node) error {
 // ---------------------------------------------------------------------------
 
 const nodeCols = `id, name, source, protocol, server, port, transport, security, outbound,
-	share_link, enabled, latency_ms, latency_at, created_at, updated_at`
+	share_link, enabled, latency_ms, latency_at, created_at, updated_at, relay_id`
 
 func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 	var (
@@ -302,10 +347,15 @@ func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 		latMs              sql.NullInt64
 		latAt              sql.NullString
 		createdAt, updated string
+		relayID            sql.NullInt64
 	)
 	if err := sc.Scan(&n.ID, &n.Name, &n.Source, &n.Protocol, &n.Server, &n.Port, &n.Transport,
-		&n.Security, &outbound, &n.ShareLink, &enabled, &latMs, &latAt, &createdAt, &updated); err != nil {
+		&n.Security, &outbound, &n.ShareLink, &enabled, &latMs, &latAt, &createdAt, &updated, &relayID); err != nil {
 		return n, err
+	}
+	if relayID.Valid {
+		v := relayID.Int64
+		n.RelayID = &v
 	}
 	n.Outbound = json.RawMessage(outbound)
 	n.Enabled = enabled != 0
@@ -409,12 +459,12 @@ func (s *Store) createNodes(ctx context.Context, nodes []model.Node) ([]model.No
 			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO nodes
 				(name, source, protocol, server, port, transport, security, outbound, share_link,
-				 enabled, latency_ms, latency_at, created_at, updated_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				 enabled, latency_ms, latency_at, created_at, updated_at, relay_id)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				n.Name, n.Source, n.Protocol, n.Server, n.Port, n.Transport, n.Security,
-				string(n.Outbound), n.ShareLink, b2i(n.Enabled), latMs, latAt, fmtTime(t), fmtTime(t))
+				string(n.Outbound), n.ShareLink, b2i(n.Enabled), latMs, latAt, fmtTime(t), fmtTime(t), relayArg(n.RelayID))
 			if err != nil {
-				return err
+				return mapRelayFK(err, n.RelayID)
 			}
 			if n.ID, err = res.LastInsertId(); err != nil {
 				return err
@@ -435,11 +485,15 @@ func (s *Store) updateNode(ctx context.Context, n model.Node) (model.Node, error
 	var result model.Node
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE nodes SET name=?, source=?, protocol=?, server=?, port=?,
-			transport=?, security=?, outbound=?, enabled=?, updated_at=? WHERE id=?`,
+			transport=?, security=?, outbound=?, enabled=?,
+			latency_ms=CASE WHEN relay_id IS ? THEN latency_ms ELSE NULL END,
+			latency_at=CASE WHEN relay_id IS ? THEN latency_at ELSE NULL END,
+			relay_id=?, updated_at=? WHERE id=?`,
 			n.Name, n.Source, n.Protocol, n.Server, n.Port, n.Transport, n.Security,
-			string(n.Outbound), b2i(n.Enabled), fmtTime(now()), n.ID)
+			string(n.Outbound), b2i(n.Enabled), relayArg(n.RelayID), relayArg(n.RelayID), // relay change: old delay is stale
+			relayArg(n.RelayID), fmtTime(now()), n.ID)
 		if err != nil {
-			return err
+			return mapRelayFK(err, n.RelayID)
 		}
 		if c, _ := res.RowsAffected(); c == 0 {
 			return fmt.Errorf("%w: node %d", ErrNotFound, n.ID)
@@ -964,8 +1018,19 @@ func getSettingsQ(ctx context.Context, q queryer) (model.Settings, error) {
 		return st, fmt.Errorf("settings: bad JSON: %w", err)
 	}
 	fillDefaults(&st)
+	upgradeLatencyURL(&st)
 	model.FillGatewayDefaults(&st.Gateway)
 	return st, nil
+}
+
+// upgradeLatencyURL rewrites a stored http:// latency test URL (valid before
+// v0.7) to https://: sing-box 1.14 ignores http:// test URLs and PUT
+// /api/settings now only accepts https, so an upgraded instance must not get
+// unrelated settings saves rejected over a value it never changed.
+func upgradeLatencyURL(st *model.Settings) {
+	if u := st.LatencyTestURL; len(u) > len("http://") && strings.EqualFold(u[:len("http://")], "http://") {
+		st.LatencyTestURL = "https://" + u[len("http://"):]
+	}
 }
 
 func (s *Store) getSettings(ctx context.Context) (model.Settings, error) {
@@ -1074,6 +1139,105 @@ func (s *Store) setAdminPasswordHash(ctx context.Context, hash string) error {
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, kvAdminHash, hash)
 		return err
 	})
+}
+
+func (s *Store) kvGet(ctx context.Context, key string) (string, error) {
+	return kvGetQ(ctx, s.db, key)
+}
+
+func kvGetQ(ctx context.Context, q queryer, key string) (string, error) {
+	var v string
+	err := q.QueryRowContext(ctx, `SELECT value FROM kv WHERE key=?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
+func kvSetTx(ctx context.Context, tx *sql.Tx, key, value string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO kv(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+func (s *Store) kvSet(ctx context.Context, key, value string) error {
+	return s.write(ctx, func(tx *sql.Tx) error { return kvSetTx(ctx, tx, key, value) })
+}
+
+func (s *Store) setAdminAccount(ctx context.Context, username, hash string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := kvSetTx(ctx, tx, kvAdminUsername, username); err != nil {
+			return err
+		}
+		if err := kvSetTx(ctx, tx, kvAdminHash, hash); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM kv WHERE key IN (?, ?)`, kvSetupToken, kvSetupTokenExpires)
+		return err
+	})
+}
+
+func readSetupToken(ctx context.Context, q queryer) (string, time.Time, error) {
+	tok, err := kvGetQ(ctx, q, kvSetupToken)
+	if err != nil || tok == "" {
+		return "", time.Time{}, err
+	}
+	raw, err := kvGetQ(ctx, q, kvSetupTokenExpires)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	exp, perr := time.Parse(time.RFC3339, raw)
+	if perr != nil {
+		// Unparseable expiry: treat the token as already expired.
+		exp = time.Unix(0, 0).UTC()
+	}
+	return tok, exp, nil
+}
+
+func (s *Store) setupToken(ctx context.Context) (string, time.Time, error) {
+	return readSetupToken(ctx, s.db)
+}
+
+func writeSetupToken(ctx context.Context, tx *sql.Tx, tok string, exp time.Time) error {
+	if err := kvSetTx(ctx, tx, kvSetupToken, tok); err != nil {
+		return err
+	}
+	return kvSetTx(ctx, tx, kvSetupTokenExpires, exp.UTC().Format(time.RFC3339))
+}
+
+func (s *Store) setSetupToken(ctx context.Context, tok string, exp time.Time) error {
+	return s.write(ctx, func(tx *sql.Tx) error { return writeSetupToken(ctx, tx, tok, exp) })
+}
+
+func (s *Store) ensureSetupToken(ctx context.Context, gen func() string, now time.Time, ttl time.Duration, forceNew bool) (string, time.Time, bool, error) {
+	var (
+		tok     string
+		exp     time.Time
+		created bool
+	)
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		hash, err := kvGetQ(ctx, tx, kvAdminHash)
+		if err != nil {
+			return err
+		}
+		if hash != "" {
+			return fmt.Errorf("%w: admin account already set up", ErrConflict)
+		}
+		cur, curExp, err := readSetupToken(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !forceNew && cur != "" && now.Before(curExp) {
+			tok, exp = cur, curExp
+			return nil
+		}
+		tok = gen()
+		// Second precision: the stored RFC3339 value has no fraction.
+		exp = now.Add(ttl).UTC().Truncate(time.Second)
+		created = true
+		return writeSetupToken(ctx, tx, tok, exp)
+	})
+	return tok, exp, created, err
 }
 
 // ---------------------------------------------------------------------------

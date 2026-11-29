@@ -2,11 +2,15 @@
 import type { OutboundRef, Rule } from '@/api/types'
 import type { RuleContext } from '@/utils/layers'
 import type { RulePack } from '@/utils/presets'
-import { AppstoreAddOutlined, ArrowRightOutlined, SaveOutlined, SettingOutlined, UndoOutlined } from '@antdv-next/icons'
-import { computed, ref, watch } from 'vue'
+import { ArrowRightOutlined, SettingOutlined } from '@antdv-next/icons'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
+import UnsavedBar from '@/components/ui/UnsavedBar.vue'
+import { countChanges } from '@/composables/useDraft'
 import { useNodesStore } from '@/stores/nodes'
+import { useAdvanced } from '@/stores/prefs'
 import { feedback } from '@/utils/feedback'
 import { rulesSnapshot } from '@/utils/layers'
 import { addPack } from '@/utils/presets'
@@ -36,10 +40,19 @@ const props = withDefaults(defineProps<{
   subtitle?: string
   /** render without the card chrome (inside a drawer) */
   bare?: boolean
-}>(), { defaultOutbound: undefined, context: 'device', highlight: null, title: undefined, subtitle: undefined, bare: false })
+  /** v0.8 novice mode: no JSON, no layer explanation, no 高级添加 */
+  simple?: boolean
+  /** v0.8: show the 表单 / JSON switch in the header (only when advanced features are on) */
+  modeToggle?: boolean
+  /** v0.8: the parent renders its own UnsavedBar (use the exposed save / undo / count) */
+  hideSaveBar?: boolean
+}>(), { defaultOutbound: undefined, context: 'device', highlight: null, title: undefined, subtitle: undefined, bare: false, simple: false, modeToggle: true, hideSaveBar: false })
 const emit = defineEmits<{ save: [rules: Rule[]], dirtyChange: [dirty: boolean] }>()
 
 const nodesStore = useNodesStore()
+const advanced = useAdvanced()
+/** JSON editing is available (header switch or the exposed setMode) */
+const jsonAllowed = computed(() => !props.simple && advanced.value)
 
 interface Item { uid: number, rule: Rule }
 let uidSeq = 0
@@ -59,11 +72,16 @@ watch(() => rulesSnapshot(props.rules), () => {
 })
 const dirty = computed(() => jsonProblems.value.length > 0 || rulesSnapshot(items.value.map(i => i.rule)) !== rulesSnapshot(props.rules))
 watch(dirty, d => emit('dirtyChange', d))
+/** changed rules (UnsavedBar count); JSON errors count as at least one */
+const count = computed(() => {
+  const n = countChanges(items.value.map(i => i.rule), props.rules)
+  return dirty.value ? Math.max(1, n) : 0
+})
 
-const LABELS: Record<RuleContext, { title: string, subtitle: string, effect: string }> = {
-  device: { title: '分流规则', subtitle: '决定哪些网站走代理、哪些直连', effect: '设备马上按新规则上网' },
-  node: { title: '节点规则', subtitle: '默认出口是这个节点的设备都会用到', effect: '使用这个节点的设备马上按新规则上网' },
-  global: { title: '全局规则', subtitle: '所有继承全局规则的设备都会用到', effect: '所有继承全局规则的设备马上按新规则上网' },
+const LABELS: Record<RuleContext, { title: string, subtitle: string }> = {
+  device: { title: '例外规则', subtitle: '哪些网站不按默认方式走' },
+  node: { title: '节点规则', subtitle: '默认出口是这个节点的设备都会用到' },
+  global: { title: '分流规则', subtitle: '对所有设备生效的例外' },
 }
 const labels = computed(() => LABELS[props.context])
 
@@ -88,7 +106,7 @@ function onSaveRule(r: Rule) {
 /** 智能输入: new rules go first so they win over broader ones below */
 function onSmartAdd(r: Rule) {
   items.value.unshift({ uid: ++uidSeq, rule: r })
-  feedback.message.success('已添加到第 1 条，点上方「保存并生效」后生效')
+  feedback.message.success('已添加到第 1 条，点「保存并生效」后生效')
 }
 
 /** 快捷添加: addPack decides placement; keep uids of untouched rules for stable drag keys */
@@ -96,11 +114,8 @@ function onPackAdd(pack: RulePack, outbound: OutboundRef) {
   const byRule = new Map(items.value.map(it => [it.rule, it.uid]))
   const next = addPack(items.value.map(it => it.rule), pack, outbound)
   items.value = next.map(rule => ({ uid: byRule.get(rule) ?? ++uidSeq, rule }))
-  feedback.message.success(`已添加「${pack.label}」，点上方「保存并生效」后生效`)
+  feedback.message.success(`已添加「${pack.label}」，点「保存并生效」后生效`)
 }
-
-// show the quick packs straight away while the list is still (nearly) empty
-const packsOpen = ref(props.rules.length < 3)
 
 function removeAt(i: number) {
   items.value.splice(i, 1)
@@ -131,6 +146,8 @@ function onJsonChange(rules: Rule[] | null, problems: string[]) {
     items.value = rules.map(rule => ({ uid: ++uidSeq, rule }))
 }
 function setMode(m: 'form' | 'json') {
+  if (m === 'json' && !jsonAllowed.value)
+    return
   if (m === 'form' && jsonProblems.value.length) {
     feedback.message.error('JSON 里还有错误：改好，或点「撤销」放弃修改后再切回表单')
     return
@@ -141,8 +158,21 @@ function setMode(m: 'form' | 'json') {
 }
 const modeOptions = [
   { label: '表单', value: 'form' },
-  { label: '高级：JSON', value: 'json' },
+  { label: 'JSON', value: 'json' },
 ]
+watch(jsonAllowed, (ok) => {
+  if (!ok && mode.value === 'json' && !jsonProblems.value.length)
+    mode.value = 'form'
+})
+
+const smartRef = useTemplateRef<{ focus: () => void }>('smart')
+/** focus the 「输入网址或关键词」 box (page 「添加规则」 buttons) */
+function focusInput() {
+  if (mode.value === 'json')
+    setMode('form')
+  smartRef.value?.focus()
+}
+defineExpose({ save, undo, dirty, count, setMode, mode, focusInput, jsonAllowed })
 
 /** highlight only applies to the saved order */
 function markOf(i: number): 'matched' | 'uncertain' | null {
@@ -154,134 +184,113 @@ function markOf(i: number): 'matched' | 'uncertain' | null {
 }
 const fallbackMatched = computed(() => !!props.highlight && !dirty.value && props.highlight.matched === -1)
 const thisNode = computed(() => props.defaultOutbound ? nodesStore.label(props.defaultOutbound) : '')
+const canDrag = computed(() => items.value.length >= 2)
 </script>
 
 <template>
-  <a-card variant="borderless" :styles="bare ? { body: { padding: 0 } } : undefined">
-    <template v-if="!bare" #title>
-      <span>{{ title ?? labels.title }}</span>
-      <span class="ml-2 text-[12.5px] font-400 color-ant-text-tertiary">{{ subtitle ?? labels.subtitle }}</span>
-    </template>
-    <template v-if="!bare" #extra>
-      <a-segmented size="small" :value="mode" :options="modeOptions" @change="(v: unknown) => setMode(v as 'form' | 'json')" />
-    </template>
-
-    <div v-if="bare" class="flex justify-end mb-3">
-      <a-segmented size="small" :value="mode" :options="modeOptions" @change="(v: unknown) => setMode(v as 'form' | 'json')" />
-    </div>
-
-    <a-alert v-if="dirty" type="warning" show-icon class="mb-3">
-      <template #title>
-        规则已修改，还没生效
+  <div class="sy-re">
+    <SectionCard :variant="bare ? 'plain' : 'default'" :title="bare ? undefined : (title ?? labels.title)" :description="bare ? undefined : (subtitle ?? labels.subtitle)">
+      <template v-if="modeToggle && jsonAllowed" #extra>
+        <a-segmented size="small" :value="mode" :options="modeOptions" aria-label="编辑方式" @change="(v: unknown) => setMode(v as 'form' | 'json')" />
       </template>
-      <template #description>
-        点「保存并生效」后，{{ labels.effect }}；不想要这些修改可以点「撤销」。
-      </template>
-      <template #action>
-        <a-space orientation="vertical" :size="6">
-          <a-button size="small" type="primary" :loading="saving" :disabled="jsonProblems.length > 0" @click="save">
-            <template #icon>
-              <SaveOutlined />
-            </template>
-            保存并生效
-          </a-button>
-          <a-button size="small" block @click="undo">
-            <template #icon>
-              <UndoOutlined />
-            </template>
-            撤销
-          </a-button>
-        </a-space>
-      </template>
-    </a-alert>
 
-    <RuleJsonEditor
-      v-if="mode === 'json'"
-      :key="jsonKey"
-      :rules="items.map(i => i.rule)"
-      :node-ids="nodeIds"
-      @change="onJsonChange"
-    />
+      <RuleJsonEditor
+        v-if="mode === 'json'"
+        :key="jsonKey"
+        :rules="items.map(i => i.rule)"
+        :node-ids="nodeIds"
+        @change="onJsonChange"
+      />
 
-    <template v-else>
-      <div class="flex flex-wrap items-center gap-2 mb-3">
-        <a-button size="small" :type="packsOpen ? 'default' : 'primary'" @click="packsOpen = !packsOpen">
-          <template #icon>
-            <AppstoreAddOutlined />
-          </template>
-          {{ packsOpen ? '收起快捷添加' : '快捷添加' }}
-        </a-button>
-        <a-tooltip title="手动填写所有匹配条件（域名正则、协议等）">
-          <a-button size="small" @click="openNew">
-            <template #icon>
-              <SettingOutlined />
-            </template>
-            高级添加
-          </a-button>
-        </a-tooltip>
-      </div>
-
-      <div v-if="packsOpen" class="mb-3">
-        <div class="text-[13px] font-500 mb-1">
-          快捷添加
+      <div v-else class="sy-stack">
+        <SmartRuleInput ref="smart" :default-outbound="defaultOutbound" :context="context" @add="onSmartAdd" />
+        <div class="sy-re-packs">
+          <QuickPacks :rules="items.map(i => i.rule)" :default-outbound="defaultOutbound" :context="context" @add="onPackAdd" />
+          <a-tooltip v-if="!simple" title="手动填写所有匹配条件（域名正则、协议等）">
+            <a-button size="small" type="text" @click="openNew">
+              <template #icon>
+                <SettingOutlined />
+              </template>
+              高级添加
+            </a-button>
+          </a-tooltip>
         </div>
-        <div class="text-[12px] color-ant-text-tertiary mb-2">
-          常用的一组规则，一键加上，会自动放到合适的位置。<template v-if="context === 'node'">
-            「走本节点」= 通过「{{ thisNode }}」访问。
-          </template>
+
+        <div>
+          <div v-if="canDrag" class="text-caption sy-re-hint">
+            越靠上越优先，拖动左侧把手调整顺序
+          </div>
+          <VueDraggable v-model="items" handle=".sy-grip" :animation="150" :disabled="!canDrag" class="grid gap-2">
+            <RuleRow
+              v-for="(it, i) in items"
+              :key="it.uid"
+              :rule="it.rule"
+              :index="i"
+              :mark="markOf(i)"
+              :draggable="canDrag"
+              @edit="openEdit(it.uid)"
+              @remove="removeAt(i)"
+              @toggle="v => toggleAt(i, v)"
+            />
+          </VueDraggable>
+          <div v-if="!items.length" class="sy-re-empty text-body-sm">
+            <template v-if="context === 'device'">
+              还没有例外，所有网站都按默认方式走。
+            </template>
+            <template v-else>
+              还没有规则。
+            </template>
+            在上面输入网址，或点「常用」里的一项就能添加。
+          </div>
         </div>
-        <QuickPacks :rules="items.map(i => i.rule)" :default-outbound="defaultOutbound" :context="context" @add="onPackAdd" />
       </div>
 
-      <SmartRuleInput :default-outbound="defaultOutbound" :context="context" class="mb-3" @add="onSmartAdd" />
+      <template v-if="!simple">
+        <div v-if="context === 'device' && defaultOutbound" class="sy-fallback" :class="{ 'is-matched': fallbackMatched }">
+          <span class="text-caption color-ant-text-tertiary">兜底</span>
+          <span class="text-body-sm color-ant-text-secondary">以上都没命中时（默认出口）</span>
+          <ArrowRightOutlined class="text-caption color-ant-text-tertiary" />
+          <OutboundTag :value="defaultOutbound" />
+        </div>
+        <div v-else-if="context === 'node'" class="sy-fallback sy-fallback-text">
+          <span class="text-caption color-ant-text-tertiary">之后</span>
+          <span class="text-body-sm color-ant-text-secondary">都没命中时，继续检查全局规则，最后走设备的默认出口（也就是「{{ thisNode }}」）</span>
+        </div>
+        <div v-else-if="context === 'global'" class="sy-fallback sy-fallback-text">
+          <span class="text-caption color-ant-text-tertiary">之后</span>
+          <span class="text-body-sm color-ant-text-secondary">都没命中时，每台设备走自己的默认出口</span>
+        </div>
+      </template>
+    </SectionCard>
 
-      <div class="text-[12px] color-ant-text-tertiary mb-2">
-        从上到下逐条检查，命中第一条就按它走；可以拖动左侧把手调整顺序。
-      </div>
-
-      <VueDraggable v-model="items" handle=".sy-grip" :animation="150" class="grid gap-2">
-        <RuleRow
-          v-for="(it, i) in items"
-          :key="it.uid"
-          :rule="it.rule"
-          :index="i"
-          :mark="markOf(i)"
-          @edit="openEdit(it.uid)"
-          @remove="removeAt(i)"
-          @toggle="v => toggleAt(i, v)"
-        />
-      </VueDraggable>
-      <div v-if="!items.length" class="py-6 text-center text-[13px] color-ant-text-tertiary b-1 b-dashed b-ant-border-sec rounded-lg">
-        <template v-if="context === 'device'">
-          还没有规则，所有流量都走下面的默认出口。<br>
-        </template>
-        <template v-else>
-          还没有规则。<br>
-        </template>
-        可以用「快捷添加」一键加上常用规则，或在上面输入网站。
-      </div>
-    </template>
-
-    <div v-if="context === 'device' && defaultOutbound" class="sy-fallback" :class="{ 'is-matched': fallbackMatched }">
-      <span class="text-[12px] color-ant-text-tertiary">兜底</span>
-      <span class="text-[13px] color-ant-text-secondary">以上都没命中时（默认出口）</span>
-      <ArrowRightOutlined class="text-[12px] color-ant-text-tertiary" />
-      <OutboundTag :value="defaultOutbound" />
-    </div>
-    <div v-else-if="context === 'node'" class="sy-fallback sy-fallback-text">
-      <span class="text-[12px] color-ant-text-tertiary">之后</span>
-      <span class="text-[13px] color-ant-text-secondary">都没命中时，继续检查全局规则，最后走设备的默认出口（也就是「{{ thisNode }}」）</span>
-    </div>
-    <div v-else-if="context === 'global'" class="sy-fallback sy-fallback-text">
-      <span class="text-[12px] color-ant-text-tertiary">之后</span>
-      <span class="text-[13px] color-ant-text-secondary">都没命中时，每台设备走自己的默认出口</span>
-    </div>
+    <UnsavedBar v-if="!hideSaveBar" :count="count" :saving="saving" @undo="undo" @save="save" />
 
     <RuleEditModal v-model:open="editOpen" :rule="editingRule" :default-outbound="context === 'node' ? defaultOutbound : undefined" @save="onSaveRule" />
-  </a-card>
+  </div>
 </template>
 
 <style scoped>
+.sy-re {
+  min-width: 0;
+}
+.sy-re-packs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sy-re-hint {
+  margin-bottom: 8px;
+  color: var(--sy-faint);
+}
+.sy-re-empty {
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--sy-faint);
+  border: 1px dashed var(--sy-line-strong);
+  border-radius: var(--sy-radius-lg);
+}
 .sy-fallback {
   display: grid;
   grid-template-columns: auto 1fr auto auto;
@@ -290,7 +299,7 @@ const thisNode = computed(() => props.defaultOutbound ? nodesStore.label(props.d
   margin-top: 8px;
   padding: 8px 12px;
   border: 1px dashed var(--sy-line);
-  border-radius: 8px;
+  border-radius: var(--sy-radius-md);
 }
 .sy-fallback-text { grid-template-columns: auto 1fr; }
 .sy-fallback.is-matched {

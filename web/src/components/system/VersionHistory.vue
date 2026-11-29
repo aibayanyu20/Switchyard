@@ -5,9 +5,10 @@ import { ReloadOutlined } from '@antdv-next/icons'
 import { onMounted, ref } from 'vue'
 import { configApi } from '@/api'
 import ConfigStatusTag from '@/components/common/ConfigStatusTag.vue'
+import CodeBlock from '@/components/ui/CodeBlock.vue'
 import { useAsync } from '@/composables/useAsync'
+import { mapApplyError } from '@/utils/applyErrors'
 import { formatTime } from '@/utils/format'
-import CodeBlock from './CodeBlock.vue'
 
 const list = useAsync(async () => (await configApi.versions()).versions ?? [])
 onMounted(() => void list.run())
@@ -36,13 +37,20 @@ async function view(v: ConfigVersion) {
   }
 }
 
+/** plain-language reason for a failed version ("" when it worked) */
+function failReason(v: Pick<ConfigVersion, 'status' | 'error'>): string {
+  if (v.status === 'applied' || v.status === 'skipped' || !v.error)
+    return ''
+  return mapApplyError(v.error).title
+}
+
 const onRow: TableProps<ConfigVersion>['onRow'] = r => ({ onClick: () => void view(r), style: { cursor: 'pointer' } })
 
 const columns: TableProps<ConfigVersion>['columns'] = [
   { title: '版本', key: 'id', width: 80 },
   { title: '时间', key: 'createdAt', width: 180 },
   { title: '原因', key: 'reason', dataIndex: 'reason', ellipsis: true },
-  { title: '状态', key: 'status', width: 150 },
+  { title: '状态', key: 'status', width: 260 },
   { title: '', key: 'actions', width: 80, align: 'right' },
 ]
 </script>
@@ -50,7 +58,7 @@ const columns: TableProps<ConfigVersion>['columns'] = [
 <template>
   <div class="grid gap-3">
     <div class="flex items-center">
-      <span class="text-[13px] color-ant-text-secondary">最近 50 次生成的配置，点击查看完整内容。</span>
+      <span class="text-body-sm color-ant-text-secondary">最近 50 次生成的配置，点一行查看完整内容。</span>
       <span class="flex-1" />
       <a-button size="small" :loading="list.loading.value" @click="list.run()">
         <template #icon>
@@ -77,9 +85,10 @@ const columns: TableProps<ConfigVersion>['columns'] = [
           <span class="mono">{{ formatTime(record.createdAt) }}</span>
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-tooltip :title="record.error || undefined">
+          <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <ConfigStatusTag :status="record.status" />
-          </a-tooltip>
+            <span v-if="failReason(record)" class="text-caption color-ant-error">{{ failReason(record) }}</span>
+          </div>
         </template>
         <template v-else-if="column.key === 'actions'">
           <a @click.stop.prevent="view(record)">查看</a>
@@ -91,10 +100,10 @@ const columns: TableProps<ConfigVersion>['columns'] = [
       <template v-if="viewing">
         <div class="flex flex-wrap items-center gap-2 mb-3">
           <ConfigStatusTag :status="viewing.status" />
-          <span class="mono text-[12.5px] color-ant-text-tertiary">{{ formatTime(viewing.createdAt) }}</span>
-          <span class="text-[13px]">{{ viewing.reason }}</span>
+          <span class="mono text-body-sm color-ant-text-tertiary">{{ formatTime(viewing.createdAt) }}</span>
+          <span class="text-body-sm">{{ viewing.reason }}</span>
         </div>
-        <a-alert v-if="viewing.error" type="error" class="mb-3">
+        <a-alert v-if="viewing.error" type="error" class="mb-3" :title="failReason(viewing) || undefined">
           <template #description>
             <pre class="m-0 mono whitespace-pre-wrap break-all">{{ viewing.error }}</pre>
           </template>

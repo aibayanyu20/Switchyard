@@ -36,13 +36,15 @@ const scroller = ref<HTMLElement | null>(null)
 const containerWidth = ref(0)
 const zoom = ref(1)
 const userZoomed = ref(false)
-const clamp = (z: number) => Math.round(Math.min(1.5, Math.max(0.5, z)) * 10) / 10
+const MIN_ZOOM = 0.6
+const clamp = (z: number) => Math.round(Math.min(1.5, Math.max(MIN_ZOOM, z)) * 10) / 10
 function fitZoom(): number {
   const w = containerWidth.value
   if (!w)
     return 1
   const fit = Math.min(1, w / layout.value.width)
-  return props.compact ? Math.max(0.6, fit) : Math.max(0.3, fit)
+  // Below 0.6 labels become unreadable; scroll sideways instead.
+  return Math.max(MIN_ZOOM, fit)
 }
 function fit() {
   userZoomed.value = false
@@ -106,12 +108,12 @@ function ariaLabel(b: TopoBox): string {
   <div class="topo-wrap relative min-w-0 w-full">
     <div v-if="!compact" class="flex justify-end mb-1">
       <a-space-compact size="small">
-        <a-button size="small" aria-label="缩小" :disabled="zoom <= 0.5" @click="step(-0.1)">
+        <a-button size="small" aria-label="缩小" :disabled="zoom <= MIN_ZOOM" @click="step(-0.1)">
           <template #icon>
             <MinusOutlined />
           </template>
         </a-button>
-        <a-button size="small" @click="fit">
+        <a-button size="small" aria-label="适应窗口" @click="fit">
           适应
         </a-button>
         <a-button size="small" aria-label="放大" :disabled="zoom >= 1.5" @click="step(0.1)">
@@ -266,6 +268,19 @@ function ariaLabel(b: TopoBox): string {
 .kind-outbound.tone-missing .topo-label { fill: var(--sy-bad); }
 .kind-outbound.tone-disabled .topo-rect { stroke: var(--sy-faint); fill: var(--sy-surface); }
 .kind-outbound.tone-disabled .topo-label { fill: var(--sy-muted); }
+
+.kind-outbound.tone-relay .topo-rect { fill: var(--sy-signal-soft); }
+.kind-outbound.tone-relay .topo-label { fill: var(--sy-signal); }
+
+/* v0.7 relay column (status tones) */
+.kind-relay .topo-rect { fill: var(--sy-signal-soft); stroke: var(--sy-signal); }
+.kind-relay .topo-label { fill: var(--sy-signal); }
+.kind-relay.tone-warn .topo-rect { stroke: var(--sy-warn); }
+.kind-relay.tone-warn .topo-sub { fill: var(--sy-warn); }
+.kind-relay.tone-bad .topo-rect { stroke: var(--sy-bad); }
+.kind-relay.tone-bad .topo-sub { fill: var(--sy-bad); }
+.kind-relay.tone-off .topo-rect { stroke: var(--sy-faint); fill: var(--sy-surface); }
+.kind-relay.tone-off .topo-label { fill: var(--sy-muted); }
 
 .kind-internet .topo-rect { fill: var(--sy-sunken); }
 

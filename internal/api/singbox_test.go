@@ -25,7 +25,7 @@ func TestRealSingBoxApply(t *testing.T) {
 	}
 	clash := "127.0.0.1:" + strconv.Itoa(freePort(t))
 	e := newEnv(t, bin, clash)
-	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"password": "password123"}), 204)
+	e.mustStatus(e.do("POST", "/api/auth/setup", map[string]string{"token": testSetupToken, "password": "password123"}), 204)
 
 	// proxy on a free loopback port so the test does not collide with 1080
 	var sr struct {

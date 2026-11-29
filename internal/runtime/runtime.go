@@ -59,6 +59,24 @@ func (m *Manager) Delay(ctx context.Context, tag, testURL string, timeout time.D
 	return m.delay(ctx, tag, testURL, timeout)
 }
 
+// ProbeDelays (v0.7) runs a throw-away sing-box (same binary) with config in
+// a temp dir under WorkDir/probe-*, Clash API on clashListen (a free
+// 127.0.0.1 port chosen by the caller), waits ≤3s for the API, runs Delay for
+// every tag with ≤16 in parallel, kills the process and removes the dir.
+// Results are keyed by tag; Ms=-1 + Err text on failure. Returns
+// ErrUnavailable if the binary is missing. It never touches the main
+// process or its config.json.
+func (m *Manager) ProbeDelays(ctx context.Context, config []byte, clashListen, secret string,
+	tags []string, testURL string, timeout time.Duration) (map[string]ProbeResult, error) {
+	return m.probeDelays(ctx, config, clashListen, secret, tags, testURL, timeout)
+}
+
+// ProbeResult is one ProbeDelays result.
+type ProbeResult struct {
+	Ms  int
+	Err string
+}
+
 var ErrUnavailable = errUnavailable
 
 type CheckError struct{ Output string }

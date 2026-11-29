@@ -1,34 +1,53 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
-import type { DeviceCheckResult } from '@/api/types'
-import type { Suggestion, SuggestionAction } from '@/components/onboarding/onboarding'
-import { CheckCircleFilled, CloseCircleFilled, ThunderboltOutlined } from '@antdv-next/icons'
+import type { DeviceCheck, DeviceCheckResult } from '@/api/types'
+import type { CheckRow, Suggestion, SuggestionAction } from '@/components/onboarding/onboarding'
+import { CheckCircleFilled, CloseCircleFilled, LoadingOutlined, MinusCircleOutlined, ThunderboltOutlined } from '@antdv-next/icons'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ApiError } from '@/api'
 import { http } from '@/api/http'
 import OutboundTag from '@/components/common/OutboundTag.vue'
-import { checkErrorSuggestions, checkSuggestions, countryName } from '@/components/onboarding/onboarding'
+import { checkErrorSuggestions, checkRows, checkSuggestions, countryName } from '@/components/onboarding/onboarding'
+import SectionCard from '@/components/ui/SectionCard.vue'
+import { useNow } from '@/composables/useNow'
+import { useDevicesStore } from '@/stores/devices'
 import { useGatewayStore } from '@/stores/gateway'
 import { useNodesStore } from '@/stores/nodes'
 import { useOnboardingStore } from '@/stores/onboarding'
+import { useStatusStore } from '@/stores/status'
+import { useUiStore } from '@/stores/ui'
+import { relativeTime, toDeviceCheck } from '@/utils/cards'
 import { formatTime } from '@/utils/format'
 import { gatewayCheckSuggestions } from '@/utils/gateway'
 import { layerHitText } from '@/utils/layers'
+import { checkFreshness } from '@/utils/status'
 
 /**
- * 检测连接: the server probes the internet with this device's own credentials; for 旁路由-only
- * devices (`gateway`) it reports whether captured traffic arrived recently instead.
+ * 检测连接 as a 3-row checklist: 服务器在运行 / 设备连得上 / 能访问外网. The server probes with
+ * this device's own account; for 旁路由-only devices it reports whether its traffic arrived.
  */
-const props = withDefaults(defineProps<{ deviceId: number, bordered?: boolean, gateway?: boolean }>(), { bordered: false, gateway: false })
-const gatewayStore = useGatewayStore()
+const props = withDefaults(defineProps<{
+  deviceId: number
+  bordered?: boolean
+  gateway?: boolean
+  /** the stored last result (device.lastCheck), shown until a new check runs */
+  last?: DeviceCheck | null
+}>(), { bordered: false, gateway: false, last: null })
+const emit = defineEmits<{ checked: [result: DeviceCheckResult], enable: [] }>()
 
+const ui = useUiStore()
+const gatewayStore = useGatewayStore()
+const statusStore = useStatusStore()
+const devicesStore = useDevicesStore()
 const onboarding = useOnboardingStore()
-void useNodesStore().ensure()
+const nodesStore = useNodesStore()
+void nodesStore.ensure()
+const now = useNow(30_000)
 
 const running = ref(false)
 const result = shallowRef<DeviceCheckResult | null>(null)
 /** request-level failure (409 / 503 / network) */
-const failure = shallowRef<{ message: string, suggestions: Suggestion[] } | null>(null)
+const failure = shallowRef<{ status: number, message: string, suggestions: Suggestion[] } | null>(null)
 
 watch(() => props.deviceId, () => {
   result.value = null
@@ -39,152 +58,274 @@ async function run() {
   running.value = true
   failure.value = null
   try {
-    // Same request as devicesApi.check, but silent: this card already explains the
-    // failure, so the global error toast would only repeat it. Switch back to
-    // devicesApi.check(id, { silent: true }) once the client accepts options.
+    // silent: this card explains the failure itself
     const r = await http.post<DeviceCheckResult>(`/devices/${props.deviceId}/check`, undefined, { silent: true })
     result.value = r
+    devicesStore.setCheck(props.deviceId, toDeviceCheck(r))
     if (r.ok)
       onboarding.markChecked()
+    emit('checked', r)
   }
   catch (e) {
     result.value = null
     const err = e instanceof ApiError ? e : new ApiError(0, String(e))
-    failure.value = checkErrorSuggestions(err)
+    failure.value = { status: err.status, ...checkErrorSuggestions(err) }
   }
   finally {
     running.value = false
   }
 }
+defineExpose({ run })
 
+const isGateway = computed(() => result.value?.mode === 'gateway' || (!result.value && props.gateway))
 const suggestions = computed<Suggestion[]>(() => {
   if (failure.value)
     return failure.value.suggestions
-  if (result.value && !result.value.ok) {
-    if (result.value.mode === 'gateway')
-      return gatewayCheckSuggestions(result.value.error, gatewayStore.serverIp)
-    return checkSuggestions(result.value)
-  }
+  const r = result.value
+  if (r && !r.ok)
+    return r.mode === 'gateway' ? gatewayCheckSuggestions(r.error, gatewayStore.serverIp) : checkSuggestions(r)
   return []
 })
 
-const LINKS: Partial<Record<SuggestionAction, { to: RouteLocationRaw, text: string }>> = {
-  latency: { to: '/nodes', text: '去节点页测速' },
-  nodes: { to: '/nodes?import=1', text: '导入节点' },
-  overview: { to: '/', text: '查看 sing-box 状态' },
-  settings: { to: '/system', text: '打开设置' },
-  gateway: { to: '/gateway', text: '打开旁路由设置' },
-}
-const isGatewayResult = computed(() => result.value?.mode === 'gateway' || (!result.value && props.gateway))
-
-const place = computed(() => {
+const exitText = computed(() => {
   const r = result.value
-  if (!r)
+  if (!r?.ok)
     return ''
-  const name = countryName(r.location)
-  return r.location && name !== r.location ? `${name}（${r.location}）` : name
+  if (r.mode === 'gateway')
+    return `走 ${nodesStore.label(r.outbound)}`
+  const place = r.location ? countryName(r.location) : ''
+  return [r.exitIp ? `出口 ${r.exitIp}` : '', place].filter(Boolean).join(' · ')
 })
+const rows = computed<CheckRow[]>(() => checkRows({
+  result: result.value,
+  failure: failure.value,
+  suggestions: suggestions.value,
+  gateway: props.gateway,
+  exitText: exitText.value,
+}))
+const ROW_LABEL_GW: Record<string, string> = { device: '收到了设备的流量' }
+
+// ---- the stored result, until this session runs a check ----
+const lastAppliedAt = computed(() => {
+  const v = statusStore.lastVersion
+  return v && v.status === 'applied' ? v.createdAt : null
+})
+const lastState = computed(() => {
+  const c = props.last
+  if (!c || result.value || failure.value)
+    return null
+  const fresh = checkFreshness(c, lastAppliedAt.value, now.value) === 'fresh'
+  return { ok: c.ok, fresh, when: relativeTime(c.checkedAt, now.value) || formatTime(c.checkedAt), error: c.error }
+})
+
+const ACTIONS: Partial<Record<SuggestionAction, { to?: RouteLocationRaw, text: string }>> = {
+  latency: { to: '/nodes', text: '去测速' },
+  nodes: { text: '导入节点' },
+  overview: { to: '/', text: '查看运行状态' },
+  settings: { to: { path: '/system', query: { tab: 'advanced', focus: 'exitCheckUrl' } }, text: '打开设置' },
+  gateway: { to: '/gateway', text: '打开旁路由' },
+  rules: { to: { query: { tab: 'route' } }, text: '改上网方式' },
+  enable: { text: '启用设备' },
+}
+function act(a: SuggestionAction) {
+  if (a === 'nodes')
+    ui.openAddNode('paste')
+  else if (a === 'enable')
+    emit('enable')
+}
 </script>
 
 <template>
-  <a-card :title="gateway ? '检测旁路由流量' : '检测连接'" :variant="bordered ? 'outlined' : 'borderless'">
+  <SectionCard :title="isGateway ? '检测旁路由流量' : '检测连接'">
     <template #extra>
-      <a-button type="primary" size="small" :loading="running" @click="run">
+      <a-button type="primary" :loading="running" @click="run">
         <template #icon>
           <ThunderboltOutlined />
         </template>
-        {{ result || failure ? '重新检测' : gateway ? '检测' : '检测连接' }}
+        {{ result || failure || last ? '重新检测' : '检测连接' }}
       </a-button>
     </template>
 
-    <div v-if="!result && !failure && gateway" class="text-[13px] color-ant-text-secondary leading-relaxed">
-      检查最近 5 分钟有没有收到这台设备经旁路由过来的流量，并告诉你它的流量会走哪个出口。
-      <span class="color-ant-text-tertiary">（旁路由模式下服务器没法替设备去上网，所以请先在设备上打开任意网页再检测。）</span>
+    <div v-if="lastState" class="text-body-sm sy-dc-last" :class="{ 'sy-dc-last--stale': !lastState.fresh }">
+      <template v-if="lastState.fresh">
+        上次检测：{{ lastState.ok ? '正常' : '失败' }} · {{ lastState.when }}
+      </template>
+      <template v-else>
+        检测结果已过期 ·
+        <a-button type="link" size="small" class="sy-dc-link" @click="run">
+          重新检测
+        </a-button>
+      </template>
     </div>
-    <div v-else-if="!result && !failure" class="text-[13px] color-ant-text-secondary leading-relaxed">
-      服务器会用这台设备的用户名密码通过代理访问一次外网，告诉你出口 IP 和所在地区，确认配置是否正确。
-      <span class="color-ant-text-tertiary">（它检测的是服务器这一侧；VM 那边能否连上，请用“接入教程 → 验证”里的命令。）</span>
-    </div>
+    <p v-else-if="!result && !failure && !running" class="text-body-sm sy-dc-intro">
+      <template v-if="gateway">
+        先在设备上随便打开一个网页，再点检测：看看最近有没有收到它经旁路由过来的流量。
+      </template>
+      <template v-else>
+        服务器会用这台设备的账号试着上一次网，告诉你出口 IP 和地区。
+      </template>
+    </p>
 
-    <template v-else-if="result?.ok && isGatewayResult">
-      <div class="flex items-center gap-2 mb-3 color-ant-success font-500">
-        <CheckCircleFilled />
-        <span>最近收到了这台设备的流量，旁路由分流正常</span>
-      </div>
-      <a-descriptions :column="1" size="small">
-        <a-descriptions-item label="来源 IP">
-          <span class="mono">{{ result.sourceIp || '—' }}</span>
-        </a-descriptions-item>
-        <a-descriptions-item label="最后收到">
-          {{ formatTime(result.lastSeen) }}
-        </a-descriptions-item>
-        <a-descriptions-item label="当前连接">
-          {{ result.connections ?? 0 }} 个
-        </a-descriptions-item>
-        <a-descriptions-item label="默认走的出口">
-          <OutboundTag :value="result.outbound" />
-        </a-descriptions-item>
-        <a-descriptions-item v-if="result.layer" label="由谁决定">
-          <span class="text-[12.5px]">{{ layerHitText({ ...result, ruleIndex: result.layer === 'device' ? (result.layerIndex ?? -1) : -1 }) }}</span>
-        </a-descriptions-item>
-      </a-descriptions>
-    </template>
-
-    <template v-else-if="result?.ok">
-      <div class="flex items-center gap-2 mb-3 color-ant-success font-500">
-        <CheckCircleFilled />
-        <span>连接正常，可以上网</span>
-      </div>
-      <a-descriptions :column="1" size="small">
-        <a-descriptions-item label="出口 IP">
-          <span class="mono">{{ result.exitIp || '—' }}</span>
-        </a-descriptions-item>
-        <a-descriptions-item label="地区">
-          {{ place }}<span v-if="result.colo" class="color-ant-text-tertiary text-[12px] ml-1">机房 {{ result.colo }}</span>
-        </a-descriptions-item>
-        <a-descriptions-item label="耗时">
-          <span class="mono">{{ result.latencyMs }} ms</span>
-        </a-descriptions-item>
-        <a-descriptions-item label="走的出口">
-          <OutboundTag :value="result.outbound" />
-        </a-descriptions-item>
-        <a-descriptions-item v-if="result.layer" label="由谁决定">
-          <span class="text-[12.5px]">{{ layerHitText({ ...result, ruleIndex: result.layer === 'device' ? (result.layerIndex ?? -1) : -1 }) }}</span>
-        </a-descriptions-item>
-        <a-descriptions-item v-if="result.reason" label="原因">
-          <span class="text-[12.5px]">{{ result.reason }}</span>
-        </a-descriptions-item>
-      </a-descriptions>
-    </template>
-
-    <template v-else>
-      <div class="flex items-start gap-2 mb-2 color-ant-error">
-        <CloseCircleFilled class="mt-1" />
-        <div class="min-w-0">
-          <div class="font-500">
-            {{ failure ? '检测失败' : isGatewayResult ? (/未开启|未生效/.test(result?.error ?? '') ? '旁路由还没生效' : '还没收到这台设备的流量') : '连接失败' }}
+    <ol class="sy-dc-rows" :aria-busy="running">
+      <li v-for="r in rows" :key="r.key" class="sy-dc-row" :class="`sy-dc-row--${running ? 'busy' : r.state}`">
+        <span class="sy-dc-icon" aria-hidden="true">
+          <LoadingOutlined v-if="running" />
+          <CheckCircleFilled v-else-if="r.state === 'ok'" />
+          <CloseCircleFilled v-else-if="r.state === 'bad'" />
+          <MinusCircleOutlined v-else />
+        </span>
+        <div class="min-w-0 flex-1">
+          <div class="sy-dc-label">
+            {{ isGateway && ROW_LABEL_GW[r.key] && r.state !== 'idle' ? ROW_LABEL_GW[r.key] : r.label }}
           </div>
-          <div class="text-[12.5px] break-all">
-            {{ failure?.message ?? result?.error }}
-          </div>
+          <template v-if="r.state === 'bad' && !running">
+            <div class="text-body-sm sy-dc-detail">
+              {{ r.detail }}
+            </div>
+            <div v-if="r.action && ACTIONS[r.action]" class="mt-1">
+              <RouterLink v-if="ACTIONS[r.action]!.to" :to="ACTIONS[r.action]!.to!" class="text-body-sm">
+                {{ ACTIONS[r.action]!.text }}
+              </RouterLink>
+              <a-button v-else size="small" @click="act(r.action)">
+                {{ ACTIONS[r.action]!.text }}
+              </a-button>
+            </div>
+          </template>
         </div>
-      </div>
-      <div v-if="result && !result.ok" class="text-[12.5px] color-ant-text-secondary mb-2 flex flex-wrap items-center gap-1">
-        <span>{{ isGatewayResult ? '收到流量后会走的出口：' : '检测时走的出口：' }}</span>
-        <OutboundTag :value="result.outbound" />
-        <span v-if="result.reason" class="color-ant-text-tertiary">（{{ result.reason }}）</span>
-      </div>
-      <div class="text-[13px] font-500 mb-1">
-        可以这样试试：
-      </div>
-      <ul class="m-0 pl-5 text-[13px] leading-6">
-        <li v-for="(sg, i) in suggestions" :key="i">
-          {{ sg.text }}
-          <RouterLink v-if="LINKS[sg.action]" :to="LINKS[sg.action]!.to" class="ml-1">
-            {{ LINKS[sg.action]!.text }}
-          </RouterLink>
-        </li>
-      </ul>
-    </template>
-  </a-card>
+      </li>
+    </ol>
+
+    <details v-if="(result || failure) && !running" class="sy-dc-more">
+      <summary class="text-caption">
+        检测细节
+      </summary>
+      <dl class="sy-dc-facts text-body-sm">
+        <template v-if="failure">
+          <dt>错误</dt>
+          <dd class="sy-break">
+            {{ failure.message }}
+          </dd>
+        </template>
+        <template v-if="result">
+          <template v-if="result.error">
+            <dt>错误</dt>
+            <dd class="sy-break">
+              {{ result.error }}
+            </dd>
+          </template>
+          <template v-if="result.exitIp">
+            <dt>出口 IP</dt>
+            <dd class="mono">
+              {{ result.exitIp }}
+            </dd>
+          </template>
+          <template v-if="result.colo">
+            <dt>机房</dt>
+            <dd>{{ result.colo }}</dd>
+          </template>
+          <template v-if="result.mode !== 'gateway' && result.ok">
+            <dt>耗时</dt>
+            <dd class="mono">
+              {{ result.latencyMs }} ms
+            </dd>
+          </template>
+          <template v-if="result.mode === 'gateway'">
+            <dt>最后收到</dt>
+            <dd>{{ formatTime(result.lastSeen) }}</dd>
+          </template>
+          <dt>走的出口</dt>
+          <dd><OutboundTag :value="result.outbound" /></dd>
+          <template v-if="result.layer">
+            <dt>由谁决定</dt>
+            <dd>{{ layerHitText({ ...result, ruleIndex: result.layer === 'device' ? (result.layerIndex ?? -1) : -1 }) }}</dd>
+          </template>
+        </template>
+      </dl>
+    </details>
+  </SectionCard>
 </template>
+
+<style scoped>
+.sy-dc-intro {
+  margin: 0 0 12px;
+  color: var(--sy-muted);
+}
+.sy-dc-last {
+  margin-bottom: 12px;
+  color: var(--sy-ok);
+}
+.sy-dc-last--stale {
+  color: var(--sy-faint);
+}
+.sy-dc-link {
+  height: auto;
+  padding: 0;
+  font-size: inherit;
+}
+.sy-dc-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sy-dc-row {
+  display: flex;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--sy-radius-md);
+}
+.sy-dc-icon {
+  flex: none;
+  line-height: 22px;
+  font-size: 16px;
+  color: var(--sy-faint);
+}
+.sy-dc-row--ok .sy-dc-icon {
+  color: var(--sy-ok);
+}
+.sy-dc-row--bad {
+  background: var(--sy-bad-soft);
+}
+.sy-dc-row--bad .sy-dc-icon {
+  color: var(--sy-bad);
+}
+.sy-dc-row--busy .sy-dc-icon {
+  color: var(--sy-accent);
+}
+.sy-dc-label {
+  line-height: 22px;
+  color: var(--sy-fg);
+  overflow-wrap: anywhere;
+}
+.sy-dc-row--idle .sy-dc-label {
+  color: var(--sy-muted);
+}
+.sy-dc-row--bad .sy-dc-label {
+  font-weight: 500;
+}
+.sy-dc-detail {
+  color: var(--sy-fg);
+  overflow-wrap: anywhere;
+}
+.sy-dc-more {
+  margin-top: 12px;
+}
+.sy-dc-more summary {
+  cursor: pointer;
+  color: var(--sy-muted);
+}
+.sy-dc-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 8px 0 0;
+}
+.sy-dc-facts dt {
+  color: var(--sy-faint);
+}
+.sy-dc-facts dd {
+  margin: 0;
+}
+</style>

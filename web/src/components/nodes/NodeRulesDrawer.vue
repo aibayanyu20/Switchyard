@@ -5,6 +5,7 @@ import { nodesApi } from '@/api'
 import RuleEditor from '@/components/device/RuleEditor.vue'
 import MergeOrder from '@/components/rules/MergeOrder.vue'
 import { useAction } from '@/composables/useAsync'
+import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useDevicesStore } from '@/stores/devices'
 import { useNodesStore } from '@/stores/nodes'
 import { devicesOnNode } from '@/utils/layers'
@@ -34,10 +35,11 @@ const saveAction = useAction(async (rules: Rule[]) => {
 
 const users = computed(() => props.node ? devicesOnNode(devicesStore.devices, props.node.id) : { inheriting: [], optedOut: [] })
 
-function close() {
-  if (dirty.value && !window.confirm('节点规则有未保存的修改，确定关闭？'))
-    return
-  open.value = false
+// unsaved rules: ask before closing the drawer or leaving the page
+const { confirmDiscard } = useLeaveGuard(computed(() => open.value && dirty.value))
+async function close() {
+  if (await confirmDiscard())
+    open.value = false
 }
 </script>
 
@@ -64,7 +66,7 @@ function close() {
       </a-alert>
 
       <div class="mb-4">
-        <div class="text-[13px] font-500 mb-1.5">
+        <div class="text-body-sm font-500 mb-1.5">
           会用到这些规则的设备（{{ users.inheriting.length }}）
         </div>
         <div v-if="users.inheriting.length" class="flex flex-wrap gap-1.5">
@@ -72,10 +74,10 @@ function close() {
             {{ d.name }}
           </router-link>
         </div>
-        <div v-else class="text-[12.5px] color-ant-text-tertiary">
+        <div v-else class="text-body-sm text-sy-faint">
           暂时没有设备的默认出口是这个节点，规则会先保存，等有设备用它时自动生效。
         </div>
-        <div v-if="users.optedOut.length" class="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] color-ant-text-tertiary">
+        <div v-if="users.optedOut.length" class="mt-2 flex flex-wrap items-center gap-1.5 text-caption text-sy-faint">
           <span>默认出口是它、但关闭了「继承节点规则」：</span>
           <router-link v-for="d in users.optedOut" :key="d.id" :to="{ name: 'device', params: { id: d.id } }" class="sy-chip sy-chip-plain">
             {{ d.name }}

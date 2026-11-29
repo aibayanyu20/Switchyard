@@ -337,6 +337,11 @@ func (m *Manager) status() Status {
 }
 
 func (m *Manager) delay(ctx context.Context, tag, testURL string, timeout time.Duration) (int, error) {
+	return delayAt(ctx, m.opts.ClashAPI, m.opts.Secret, tag, testURL, timeout)
+}
+
+// delayAt runs a Clash API delay test against the API at api.
+func delayAt(ctx context.Context, api, secret, tag, testURL string, timeout time.Duration) (int, error) {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
@@ -346,14 +351,16 @@ func (m *Manager) delay(ctx context.Context, tag, testURL string, timeout time.D
 		timeout = time.Duration(ms) * time.Millisecond
 	}
 	u := fmt.Sprintf("http://%s/proxies/%s/delay?timeout=%d&url=%s",
-		m.opts.ClashAPI, url.PathEscape(tag), ms, url.QueryEscape(testURL))
+		api, url.PathEscape(tag), ms, url.QueryEscape(testURL))
 	ctx, cancel := context.WithTimeout(ctx, timeout+2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0, err
 	}
-	m.auth(req)
+	if secret != "" {
+		req.Header.Set("Authorization", "Bearer "+secret)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err

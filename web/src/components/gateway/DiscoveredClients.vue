@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { Device, DiscoveredClient } from '@/api/types'
-import { PlusOutlined, RadarChartOutlined } from '@antdv-next/icons'
+import { EllipsisOutlined, PlusOutlined } from '@antdv-next/icons'
 import { computed, onMounted } from 'vue'
 import { devicesApi } from '@/api'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useGatewayClients } from '@/composables/useGatewayClients'
 import { useNow } from '@/composables/useNow'
 import { useGatewayStore } from '@/stores/gateway'
@@ -19,8 +20,11 @@ const props = withDefaults(defineProps<{
   /** hide the whole card when there is nothing to show */
   hideWhenEmpty?: boolean
   limit?: number
+  /** v0.8: accepted and ignored */
   bordered?: boolean
-}>(), { devices: () => [], hideWhenEmpty: false, limit: 0, bordered: false })
+  /** v0.8: no card chrome (inside another card) */
+  plain?: boolean
+}>(), { devices: () => [], hideWhenEmpty: false, limit: 0, bordered: false, plain: false })
 const emit = defineEmits<{ added: [device: Device], customize: [client: DiscoveredClient] }>()
 
 const gateway = useGatewayStore()
@@ -35,6 +39,8 @@ const list = computed(() => {
 })
 const more = computed(() => props.limit > 0 ? Math.max(0, unclaimedClients(clients.value, props.devices).length - props.limit) : 0)
 const visible = computed(() => !props.hideWhenEmpty || list.value.length > 0)
+const total = computed(() => list.value.length + more.value)
+const heading = computed(() => total.value ? `发现了 ${total.value} 台新设备` : '发现的设备')
 const outbound = computed(() => gateway.settings?.unknownOutbound ?? 'direct')
 const outboundText = computed(() => nodesStore.label(outbound.value))
 
@@ -58,40 +64,34 @@ async function add(c: DiscoveredClient) {
 </script>
 
 <template>
-  <a-card v-if="visible" :variant="bordered ? 'outlined' : 'borderless'" :styles="{ body: { paddingTop: 8 } }">
-    <template #title>
-      <div class="flex items-center gap-2">
-        <RadarChartOutlined class="color-ant-text-tertiary" />
-        <span>发现的设备</span>
-        <a-tag v-if="list.length" :bordered="false" color="blue" class="m-0!">
-          {{ list.length + more }}
-        </a-tag>
-      </div>
-    </template>
-    <template #extra>
-      <RouterLink :to="{ name: 'gateway' }" class="text-[13px]">
+  <SectionCard v-if="visible" :title="plain ? undefined : heading" :variant="plain ? 'plain' : 'default'">
+    <template v-if="!plain" #extra>
+      <RouterLink :to="{ name: 'gateway' }" class="text-body-sm">
         旁路由设置
       </RouterLink>
     </template>
-    <div class="text-[12.5px] color-ant-text-tertiary mb-2 leading-relaxed">
-      这些设备的网关已经指向本服务器，但还没有添加成设备，目前按「陌生设备」策略上网。添加后就能单独给它们设置出口和规则。
+    <div v-if="plain && total" class="text-title mb-1">
+      {{ heading }}
     </div>
-    <div v-if="!active" class="text-[13px] color-ant-text-secondary py-3">
+    <div v-if="list.length" class="text-body-sm color-ant-text-tertiary mb-2">
+      这些设备的网关已经指向本服务器，但还没添加成设备。添加后就能单独设置出口和规则。
+    </div>
+    <div v-if="!active" class="text-body-sm color-ant-text-secondary py-3">
       旁路由没有在运行，暂时发现不了设备。<RouterLink :to="{ name: 'gateway' }">
         去开启
       </RouterLink>
     </div>
-    <div v-else-if="!list.length" class="text-[13px] color-ant-text-tertiary py-3">
-      暂时没有发现新设备。把某台设备的网关和 DNS 改成本服务器后，它会出现在这里。
+    <div v-else-if="!list.length" class="text-body-sm color-ant-text-tertiary py-3">
+      还没发现新设备。把某台设备的网关和 DNS 改成本服务器后，它会出现在这里（每 10 秒刷新）。
     </div>
     <ul v-else class="sy-dc-list">
       <li v-for="c in list" :key="c.ip" class="sy-dc-row">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-baseline gap-x-2">
             <span class="mono font-500">{{ c.ip }}</span>
-            <span v-if="c.hostname" class="text-[13px]">{{ c.hostname }}</span>
+            <span v-if="c.hostname" class="text-body-sm">{{ c.hostname }}</span>
           </div>
-          <div class="text-[12px] color-ant-text-tertiary flex flex-wrap gap-x-2">
+          <div class="text-caption color-ant-text-tertiary flex flex-wrap gap-x-2">
             <span v-if="c.mac" class="mono">{{ c.mac }}</span>
             <span :title="formatTime(c.lastSeen)">{{ c.connections ? `当前 ${c.connections} 个连接` : `${relativeTime(c.lastSeen, now) || '刚刚'}活跃` }}</span>
             <span>↑{{ formatBytes(c.upload) }} ↓{{ formatBytes(c.download) }}</span>
@@ -117,18 +117,20 @@ async function add(c: DiscoveredClient) {
             @menu-click="(e: { key: string | number }) => e.key === 'custom' ? emit('customize', c) : dismiss(c.ip)"
           >
             <a-button size="small" type="text" aria-label="更多操作">
-              ···
+              <template #icon>
+                <EllipsisOutlined />
+              </template>
             </a-button>
           </a-dropdown>
         </div>
       </li>
     </ul>
-    <div v-if="more" class="text-[12.5px] color-ant-text-tertiary mt-2">
+    <div v-if="more" class="text-body-sm color-ant-text-tertiary mt-2">
       还有 {{ more }} 台，<RouterLink :to="{ name: 'gateway' }">
         查看全部
       </RouterLink>
     </div>
-  </a-card>
+  </SectionCard>
 </template>
 
 <style scoped>

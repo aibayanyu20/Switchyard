@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,3 +25,5 @@ func TestAbsDir(t *testing.T) {
 		}
 	}
 }
+
+func discardLog() *slog.Logger { return slog.New(slog.DiscardHandler) }

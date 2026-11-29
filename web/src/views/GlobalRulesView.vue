@@ -1,20 +1,25 @@
 <script setup lang="ts">
 import type { Rule } from '@/api/types'
+import { EllipsisOutlined, PlusOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import RuleEditor from '@/components/device/RuleEditor.vue'
 import MergeOrder from '@/components/rules/MergeOrder.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useAction } from '@/composables/useAsync'
+import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useDevicesStore } from '@/stores/devices'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
+import { useAdvanced } from '@/stores/prefs'
 import { inheritsGlobal } from '@/utils/layers'
 
 const globalStore = useGlobalRulesStore()
 const devicesStore = useDevicesStore()
 const nodesStore = useNodesStore()
 const { rules, loaded, loading, error } = storeToRefs(globalStore)
+const advanced = useAdvanced()
 
 onMounted(() => {
   void globalStore.load()
@@ -22,57 +27,80 @@ onMounted(() => {
   void nodesStore.ensure()
 })
 
+const editor = useTemplateRef<InstanceType<typeof RuleEditor>>('editor')
 const dirty = ref(false)
 const saveAction = useAction(async (next: Rule[]) => {
   await globalStore.save(next)
 })
+useLeaveGuard(dirty)
 
 const optedOut = computed(() => devicesStore.devices.filter(d => !inheritsGlobal(d)))
 const inheriting = computed(() => devicesStore.devices.length - optedOut.value.length)
 
-onBeforeRouteLeave(() => {
-  if (dirty.value)
-    return window.confirm('全局规则有未保存的修改，确定离开？')
-  return true
-})
+const jsonMode = computed(() => editor.value?.mode === 'json')
+const moreItems = computed(() => [
+  { key: 'json', label: jsonMode.value ? '回到表单编辑' : '用 JSON 编辑（高级）' },
+])
+function onMore(e: { key: string | number }) {
+  if (e.key === 'json')
+    editor.value?.setMode(jsonMode.value ? 'form' : 'json')
+}
 </script>
 
 <template>
-  <div class="page-head">
-    <h2 class="page-title">
-      全局规则
-    </h2>
-    <span class="page-sub">写一次，所有设备都生效，比如「去广告」「局域网直连」</span>
-  </div>
-  <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px]">
-    <div class="grid gap-4 content-start min-w-0">
-      <a-card v-if="!loaded && error && !loading" variant="borderless">
-        <a-result status="warning" title="全局规则加载失败" sub-title="请检查网络或服务状态后重试。">
-          <template #extra>
-            <a-button type="primary" @click="globalStore.load()">
-              重试
-            </a-button>
-          </template>
-        </a-result>
-      </a-card>
-      <a-skeleton v-else-if="!loaded" active />
+  <PageHeader title="分流规则" sub="对所有设备生效的例外。设备自己的规则优先。">
+    <template #primary>
+      <a-button type="primary" :disabled="!loaded" @click="editor?.focusInput()">
+        <template #icon>
+          <PlusOutlined />
+        </template>
+        添加规则
+      </a-button>
+    </template>
+    <template v-if="advanced" #extra>
+      <a-dropdown :menu="{ items: moreItems }" :trigger="['click']" placement="bottomRight" @menu-click="onMore">
+        <a-tooltip title="更多">
+          <a-button aria-label="更多">
+            <template #icon>
+              <EllipsisOutlined />
+            </template>
+          </a-button>
+        </a-tooltip>
+      </a-dropdown>
+    </template>
+  </PageHeader>
+
+  <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] items-start">
+    <div class="min-w-0">
+      <SectionCard v-if="!loaded && error && !loading" title="分流规则加载失败" description="请检查网络或服务状态后重试。">
+        <a-button type="primary" @click="globalStore.load()">
+          重试
+        </a-button>
+      </SectionCard>
+      <SectionCard v-else-if="!loaded" :loading="true">
+        <a-skeleton active />
+      </SectionCard>
       <RuleEditor
         v-else
+        ref="editor"
         context="global"
+        title="全部例外"
+        subtitle="从上到下检查，命中第一条就按它走"
         :rules="rules"
         :saving="saveAction.pending.value"
+        :mode-toggle="false"
         @save="saveAction.exec"
         @dirty-change="v => (dirty = v)"
       />
     </div>
-    <div class="grid gap-4 content-start min-w-0">
-      <a-card title="规则怎么合并" variant="borderless">
+    <div class="sy-stack min-w-0">
+      <SectionCard title="规则怎么生效？" collapsible :default-open="false">
         <MergeOrder current="global" />
-      </a-card>
-      <a-card title="哪些设备会用到" variant="borderless">
-        <div class="text-[13px] mb-2">
-          {{ inheriting }} 台设备继承了全局规则<template v-if="optedOut.length">
-            ，{{ optedOut.length }} 台没有继承：
+      </SectionCard>
+      <SectionCard title="哪些设备会用到">
+        <div class="text-body-sm mb-2">
+          {{ inheriting }} 台设备在用这些规则<template v-if="optedOut.length">
+            ，{{ optedOut.length }} 台没有用：
           </template>
           <template v-else>
             。
@@ -83,10 +111,7 @@ onBeforeRouteLeave(() => {
             {{ d.name }}
           </router-link>
         </div>
-        <div class="text-[12px] color-ant-text-tertiary mt-2">
-          在设备详情页的「继承规则」里可以单独关闭或打开。
-        </div>
-      </a-card>
+      </SectionCard>
     </div>
   </div>
 </template>

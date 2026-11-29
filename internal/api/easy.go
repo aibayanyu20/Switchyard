@@ -284,9 +284,13 @@ func cleanErr(err error) string {
 func classifyProbe(p probeOutcome, outbound model.OutboundRef) (res checkResult) {
 	res.LatencyMs = int(p.dur.Milliseconds())
 	_, viaNode := outbound.NodeID()
+	_, viaRelay := outbound.RelayID()
 	upstream := func(cause string) string {
 		if viaNode {
 			return "节点连接失败：" + cause
+		}
+		if viaRelay {
+			return "中转机连接失败：" + cause
 		}
 		return "直连失败：" + cause
 	}

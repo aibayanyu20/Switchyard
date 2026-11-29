@@ -17,8 +17,14 @@ services:
     volumes:
       - ./data:/data
     environment:
-      # Used only on first start, when no admin password is stored yet.
+      # Optional, first start only (no admin account yet). Leave empty to
+      # create the account in the browser: the setup link is in
+      #   docker compose logs switchyard | grep setup
+      SWITCHYARD_ADMIN_USERNAME: ${SWITCHYARD_ADMIN_USERNAME:-}
       SWITCHYARD_ADMIN_PASSWORD: ${SWITCHYARD_ADMIN_PASSWORD:-}
+      # Lets "docker compose exec switchyard switchyard setup-link" /
+      # "… admin-password" find the database without -data.
+      SWITCHYARD_DATA_DIR: /data
       TZ: Asia/Shanghai
       # The entrypoint drops to uid 10001; set to 1 to stay root (only needed
       # to bind ports < 1024 on the host network).

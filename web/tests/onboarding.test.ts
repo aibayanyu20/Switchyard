@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   addressChoices,
+  autoHost,
   buildRoute,
   checkErrorSuggestions,
   checklistSteps,
@@ -11,11 +12,21 @@ import {
   currentStep,
   defaultNode,
   defaultRouteChoice,
+  detectMode,
+  deviceWorking,
   emptyBasics,
+  guessOs,
+  checkRows,
+  privateIpv4,
+  proxyPackKeys,
   publicHostProblem,
   routeChoiceProblem,
+  routeExit,
+  routeSentence,
   rulePreview,
+  setRouteExit,
   sortNodesForPick,
+  switchMode,
   wizardDeviceInput,
 } from '../src/components/onboarding/onboarding.ts'
 import { buildMode } from '../src/utils/presets.ts'
@@ -41,23 +52,51 @@ test('addressChoices: private first, IPv4 before IPv6, page host appended once',
 test('checklist steps and current step', () => {
   const base = { publicHost: '', nodes: 0, devices: 0, checked: false, skipNodes: false }
   let s = checklistSteps(base)
-  assert.deepEqual(s.map(x => x.done), [false, false, false, false])
+  // no host step unless asked for (single private IP is saved silently)
+  assert.deepEqual(s.map(x => x.key), ['node', 'device', 'check'])
+  assert.deepEqual(s.map(x => x.done), [false, false, false])
   assert.equal(currentStep(s), 0)
 
-  s = checklistSteps({ ...base, publicHost: '10.0.0.2', skipNodes: true })
+  s = checklistSteps({ ...base, needsHost: true })
+  assert.deepEqual(s.map(x => x.key), ['host', 'node', 'device', 'check'])
+  assert.equal(currentStep(s), 0)
+
+  s = checklistSteps({ ...base, needsHost: true, publicHost: '10.0.0.2', skipNodes: true })
   assert.deepEqual(s.map(x => x.done), [true, true, false, false])
   assert.equal(s[1].skipped, true)
   assert.equal(currentStep(s), 2)
 
-  s = checklistSteps({ ...base, publicHost: ' ', nodes: 3, devices: 1, checked: true })
+  s = checklistSteps({ ...base, needsHost: true, publicHost: ' ', nodes: 3, devices: 1, checked: true })
   assert.deepEqual(s.map(x => x.done), [false, true, true, true])
   assert.equal(s[1].skipped, false)
 
-  // check only counts while a device exists
+  // check only counts while a device exists, and never while health is bad
   s = checklistSteps({ publicHost: 'h', nodes: 1, devices: 0, checked: true, skipNodes: false })
-  assert.equal(s[3].done, false)
+  assert.equal(s.at(-1)!.done, false)
   s = checklistSteps({ publicHost: 'h', nodes: 1, devices: 2, checked: true, skipNodes: false })
   assert.equal(currentStep(s), -1)
+  s = checklistSteps({ publicHost: 'h', nodes: 1, devices: 2, checked: true, skipNodes: false, blocked: true })
+  assert.equal(currentStep(s), 2)
+})
+
+test('autoHost: only a single private IPv4 is saved silently', () => {
+  const a = (ip: string, priv: boolean, family: 'ipv4' | 'ipv6' = 'ipv4'): ServerAddress => ({ ip, interface: 'eth0', family, private: priv })
+  assert.equal(autoHost([a('192.168.1.10', true), a('203.0.113.1', false), a('fd00::1', true, 'ipv6')]), '192.168.1.10')
+  assert.equal(autoHost([a('192.168.1.10', true), a('10.0.0.2', true)]), null)
+  assert.equal(autoHost([a('203.0.113.1', false)]), null)
+  assert.equal(autoHost([]), null)
+  assert.deepEqual(privateIpv4([a('10.0.0.2', true), a('10.0.0.2', true)]), ['10.0.0.2'])
+})
+
+test('deviceWorking: check ok, or 旁路由 traffic seen; disabled never', () => {
+  const d = { enabled: true, access: 'socks5' as const, lastCheck: null }
+  assert.equal(deviceWorking(d), false)
+  assert.equal(deviceWorking({ ...d, lastCheck: { ok: true } }), true)
+  assert.equal(deviceWorking({ ...d, enabled: false, lastCheck: { ok: true } }), false)
+  const gw = { enabled: true, access: 'gateway' as const, lastCheck: null }
+  assert.equal(deviceWorking(gw, { online: false, connections: 0, gatewayConnections: 2 }), true)
+  assert.equal(deviceWorking(gw, { online: false, connections: 0, gatewayLastSeen: '2026-01-01T00:00:00Z' }), true)
+  assert.equal(deviceWorking(gw, { online: false, connections: 0, gatewayLastSeen: null }), false)
 })
 
 function node(id: number, latencyMs: number | null, enabled = true): Node {
@@ -86,6 +125,8 @@ test('sortNodesForPick: fastest first, untested next, timeouts last, disabled dr
   assert.equal(defaultNode(ns)?.id, 4)
   assert.equal(defaultNode([node(1, -1), node(2, null)])?.id, 2)
   assert.equal(defaultNode([node(1, 5, false)]), undefined)
+  // never a timed-out node while a healthy one exists
+  assert.equal(defaultNode([node(1, -1), node(2, 900)])?.id, 2)
 })
 
 test('rulePreview reads like plain language', () => {
@@ -205,4 +246,107 @@ test('wizardDeviceInput trims and carries the built rules', () => {
   assert.equal(input.enabled, true)
   assert.equal(input.defaultOutbound, 'node:9')
   assert.deepEqual(input.rules?.map(r => [r.note, r.outbound]), [['局域网直连', 'direct'], ['去广告', 'block']])
+})
+
+test('detectMode recognises the presets', () => {
+  const smart = buildMode('smart', { node: 'node:7', blockAds: true })
+  assert.equal(detectMode(smart.rules, smart.defaultOutbound), 'smart')
+  const all = buildMode('proxy-all', { node: 'node:7' })
+  assert.equal(detectMode(all.rules, all.defaultOutbound), 'proxy-all')
+  const only = buildMode('only-sites', { node: 'node:7', packs: ['ai', 'streaming'] })
+  assert.equal(detectMode(only.rules, only.defaultOutbound), 'only-sites')
+  assert.deepEqual(proxyPackKeys(only.rules), ['ai', 'streaming'])
+  assert.equal(detectMode([], 'direct'), 'direct-all')
+  assert.equal(detectMode(null, 'block'), 'custom')
+  const custom: Rule[] = [{ id: 1, enabled: true, match: { domain: ['x.com'] }, outbound: 'block', note: '' }]
+  assert.equal(detectMode(custom, 'direct'), 'custom')
+  assert.equal(routeExit(only.rules, only.defaultOutbound), 'node:7')
+  assert.equal(routeExit(smart.rules, smart.defaultOutbound), 'node:7')
+  assert.equal(routeExit([], 'direct'), null)
+})
+
+test('switchMode keeps the user rules and 去广告', () => {
+  const mine: Rule = { id: 9, enabled: true, match: { domainSuffix: ['corp.example'] }, outbound: 'direct', note: '公司内网' }
+  const smart = buildMode('smart', { node: 'node:7', blockAds: true })
+  const start = [mine, ...smart.rules]
+
+  const all = switchMode(start, smart.defaultOutbound, 'proxy-all', null)
+  assert.equal(all.defaultOutbound, 'node:7')
+  assert.equal(detectMode(all.rules, all.defaultOutbound), 'proxy-all')
+  assert.ok(all.rules.some(r => r.note === '公司内网'))
+  assert.ok(all.rules.some(r => r.note === '去广告'))
+  assert.ok(!all.rules.some(r => r.note === '国内直连'))
+
+  const only = switchMode(all.rules, all.defaultOutbound, 'only-sites', null)
+  assert.equal(only.defaultOutbound, 'direct')
+  assert.deepEqual(proxyPackKeys(only.rules), ['ai', 'dev'])
+  assert.equal(routeExit(only.rules, only.defaultOutbound), 'node:7')
+  assert.ok(only.rules.some(r => r.note === '公司内网'))
+
+  const back = switchMode(only.rules, only.defaultOutbound, 'smart', null)
+  assert.equal(detectMode(back.rules, back.defaultOutbound), 'smart')
+  assert.deepEqual(proxyPackKeys(back.rules), [])
+  assert.equal(back.rules.filter(r => r.note === '局域网直连').length, 1)
+
+  const direct = switchMode(back.rules, back.defaultOutbound, 'direct-all', null)
+  assert.equal(direct.defaultOutbound, 'direct')
+  assert.deepEqual(direct.rules.map(r => r.note), ['公司内网'])
+})
+
+test('setRouteExit changes the right outbound', () => {
+  const smart = buildMode('smart', { node: 'node:7' })
+  assert.equal(setRouteExit(smart.rules, smart.defaultOutbound, 'node:8').defaultOutbound, 'node:8')
+  const only = buildMode('only-sites', { node: 'node:7', packs: ['ai'] })
+  const moved = setRouteExit(only.rules, only.defaultOutbound, 'node:8')
+  assert.equal(moved.defaultOutbound, 'direct')
+  assert.equal(routeExit(moved.rules, moved.defaultOutbound), 'node:8')
+  assert.equal(moved.rules.find(r => r.note === '局域网直连')?.outbound, 'direct')
+})
+
+test('routeSentence', () => {
+  assert.equal(routeSentence('smart', '美国-01'), '国内直连 · 其他走 美国-01')
+  assert.equal(routeSentence('smart', '美国-01', [], 'long'), '国内网站直连，其他走 美国-01')
+  assert.equal(routeSentence('proxy-all', 'HK'), '全部走 HK')
+  assert.equal(routeSentence('only-sites', 'HK', ['ai', 'dev']), 'AI 服务、开发工具 走 HK，其他直连')
+  assert.equal(routeSentence('direct-all', ''), '全部直连')
+})
+
+test('guessOs picks the tab for the current browser', () => {
+  assert.equal(guessOs('Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'windows')
+  assert.equal(guessOs('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)'), 'macos')
+  assert.equal(guessOs('Mozilla/5.0 (X11; Linux x86_64)'), 'linux')
+  assert.equal(guessOs('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile'), 'mobile')
+  assert.equal(guessOs('Mozilla/5.0 (Linux; Android 14) Mobile'), 'mobile')
+  assert.equal(guessOs('curl/8'), 'browser')
+})
+
+test('checkRows: the first failing row explains itself', () => {
+  const idle = checkRows({})
+  assert.deepEqual(idle.map(r => r.state), ['idle', 'idle', 'idle'])
+
+  const ok = checkRows({ result: { ok: true, error: '', exitIp: '1.2.3.4', location: 'US' }, exitText: '出口 1.2.3.4 · 美国' })
+  assert.deepEqual(ok.map(r => r.state), ['ok', 'ok', 'ok'])
+  assert.equal(ok[2].label, '能访问外网（出口 1.2.3.4 · 美国）')
+
+  const down = checkRows({ result: { ok: false, error: '代理端口没有监听，sing-box 可能未运行', exitIp: '', location: '' }, suggestions: checkSuggestions({ error: '代理端口没有监听', outbound: 'direct' }) })
+  assert.deepEqual(down.map(r => r.state), ['bad', 'idle', 'idle'])
+  assert.equal(down[0].action, 'overview')
+
+  const auth = checkRows({ result: { ok: false, error: '代理认证失败', exitIp: '', location: '' } })
+  assert.deepEqual(auth.map(r => r.state), ['ok', 'bad', 'idle'])
+
+  const net = checkRows({ result: { ok: false, error: '节点连接失败：EOF', exitIp: '', location: '' }, suggestions: checkSuggestions({ error: '节点连接失败：EOF', outbound: 'node:3' }) })
+  assert.deepEqual(net.map(r => r.state), ['ok', 'ok', 'bad'])
+  assert.match(net[2].detail ?? '', /换一个节点/)
+  assert.equal(net[2].action, 'latency')
+
+  const off = checkRows({ failure: { status: 409, message: '设备已停用' } })
+  assert.deepEqual(off.map(r => r.state), ['ok', 'bad', 'idle'])
+  const unavailable = checkRows({ failure: { status: 503, message: 'x' } })
+  assert.equal(unavailable[0].state, 'bad')
+
+  const gw = checkRows({ gateway: true, result: { ok: false, error: '最近 5 分钟没有收到流量', exitIp: '', location: '', mode: 'gateway' } })
+  assert.deepEqual(gw.map(r => r.state), ['ok', 'bad', 'idle'])
+  const gwOff = checkRows({ gateway: true, result: { ok: false, error: '旁路由未开启', exitIp: '', location: '', mode: 'gateway' } })
+  assert.equal(gwOff[0].state, 'bad')
 })

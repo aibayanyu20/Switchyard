@@ -2,6 +2,9 @@
 // snippet language guessing and the theme built from our CSS tokens.
 // No monaco import here (unit-tested with node:test); see src/monaco/setup.ts for the editor.
 
+import type { Palette } from '../theme/palette.ts'
+import { palette } from '../theme/palette.ts'
+
 export type CodeLanguage = 'json' | 'shell' | 'powershell' | 'bat' | 'plaintext'
 export type SnippetLanguage = 'shell' | 'powershell' | 'bat'
 
@@ -36,35 +39,13 @@ export function guessSnippetLanguage(code: string): SnippetLanguage {
   return 'shell'
 }
 
-// Copied from styles/global.css (used when a CSS variable is missing or not a hex colour).
-const LIGHT: Readonly<Record<string, string>> = {
-  '--sy-code-bg': '#f0f3f8',
-  '--sy-fg': '#18202c',
-  '--sy-muted': '#5b6678',
-  '--sy-faint': '#8a94a6',
-  '--sy-line': '#dde3ec',
-  '--sy-surface': '#ffffff',
-  '--sy-accent': '#2f5bd3',
-  '--sy-accent-soft': '#e4ebfb',
-  '--sy-signal': '#c47a12',
-  '--sy-ok': '#1f8a5b',
-  '--sy-warn': '#b7791f',
-  '--sy-bad': '#c2413b',
+// Fallbacks from the design tokens (used when a CSS variable is missing or not a hex colour).
+const VAR_KEYS = ['code-bg', 'fg', 'muted', 'faint', 'line', 'surface', 'accent', 'accent-soft', 'signal', 'ok', 'warn', 'bad'] as const
+function fallbackTable(p: Palette): Readonly<Record<string, string>> {
+  return Object.fromEntries(VAR_KEYS.map(k => [`--sy-${k}`, p[k]]))
 }
-const DARK: Readonly<Record<string, string>> = {
-  '--sy-code-bg': '#111821',
-  '--sy-fg': '#e4e9f1',
-  '--sy-muted': '#9aa6b8',
-  '--sy-faint': '#6c788b',
-  '--sy-line': '#263040',
-  '--sy-surface': '#161d27',
-  '--sy-accent': '#7a9cf5',
-  '--sy-accent-soft': '#1f2b48',
-  '--sy-signal': '#e5a54a',
-  '--sy-ok': '#4cc38a',
-  '--sy-warn': '#e0ad50',
-  '--sy-bad': '#f07a73',
-}
+const LIGHT = fallbackTable(palette.light)
+const DARK = fallbackTable(palette.dark)
 
 /** CSS variable names buildMonacoTheme reads. */
 export const THEME_VARS: readonly string[] = Object.keys(LIGHT)
@@ -105,7 +86,7 @@ export function buildMonacoTheme(vars: Readonly<Record<string, string>>, dark: b
       { token: 'keyword', foreground: bare('--sy-accent') },
     ],
     colors: {
-      'editor.background': c('--sy-code-bg'),
+      'editor.background': c('--sy-surface'),
       'editor.foreground': c('--sy-fg'),
       'editorLineNumber.foreground': c('--sy-faint'),
       'editorLineNumber.activeForeground': c('--sy-muted'),

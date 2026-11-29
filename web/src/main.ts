@@ -5,9 +5,17 @@ import { router } from '@/router'
 import { useApplyStore } from '@/stores/apply'
 import { useAuthStore } from '@/stores/auth'
 import { useStatusStore } from '@/stores/status'
+import { useUiStore } from '@/stores/ui'
 import { feedback } from '@/utils/feedback'
 import App from './App.vue'
 import 'antdv-next/dist/reset.css'
+// Fonts are bundled (latin subsets only; CJK uses system fonts) so the UI
+// works on a LAN without internet access.
+import '@fontsource/ibm-plex-sans/latin-400.css'
+import '@fontsource/ibm-plex-sans/latin-500.css'
+import '@fontsource/ibm-plex-sans/latin-600.css'
+import '@fontsource/jetbrains-mono/latin-400.css'
+import '@fontsource/jetbrains-mono/latin-500.css'
 import 'virtual:uno.css'
 import './styles/global.css'
 
@@ -36,8 +44,9 @@ configureHttp({
       feedback.message.error(err.message)
     }
   },
-  onApply: (a) => {
-    useApplyStore(pinia).report(a)
+  isOffline: () => useUiStore(pinia).offline,
+  onApply: (a, opts) => {
+    useApplyStore(pinia).report(a, { toast: !opts.quietApply })
     void useStatusStore(pinia).load()
   },
 })

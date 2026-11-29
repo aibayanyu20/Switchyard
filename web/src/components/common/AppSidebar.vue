@@ -1,92 +1,251 @@
 <script setup lang="ts">
-import type { MenuItemType } from 'antdv-next'
-import { ApartmentOutlined, BranchesOutlined, DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, NodeIndexOutlined, SettingOutlined } from '@antdv-next/icons'
+import type { NavItem } from './nav'
+import { MenuFoldOutlined, MenuUnfoldOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { useStatusStore } from '@/stores/status'
+import { RouterLink } from 'vue-router'
+import AccountMenu from './AccountMenu.vue'
 import BrandLogo from './BrandLogo.vue'
-import ThemeToggle from './ThemeToggle.vue'
+import HealthPill from './HealthPill.vue'
+import { useNav } from './nav'
 
-defineProps<{ collapsed: boolean }>()
-const emit = defineEmits<{ logout: [] }>()
+/** Desktop navigation: expanded (232px) or a 64px icon rail with tooltips. */
+const props = defineProps<{ rail: boolean }>()
+const emit = defineEmits<{ toggle: [] }>()
 
-const route = useRoute()
-const router = useRouter()
-const statusStore = useStatusStore()
+const { items, active } = useNav()
+const main = computed(() => items.value.filter(i => i.group === 'main'))
+const advanced = computed(() => items.value.filter(i => i.group === 'advanced'))
+const bottom = computed(() => items.value.filter(i => i.group === 'bottom'))
 
-const counts = computed(() => statusStore.status?.counts)
-const gatewayLabel = computed(() => {
-  const g = statusStore.status?.gateway
-  if (!g?.enabled)
-    return '旁路由'
-  return g.active ? '旁路由 · 开' : '旁路由 · 未生效'
-})
-
-const items = computed<MenuItemType[]>(() => [
-  { key: 'overview', label: '总览', icon: DashboardOutlined },
-  { key: 'topology', label: '拓扑', icon: NodeIndexOutlined },
-  { key: 'devices', label: counts.value ? `设备 · ${counts.value.devices}` : '设备', icon: DesktopOutlined },
-  { key: 'nodes', label: counts.value ? `节点 · ${counts.value.nodes}` : '节点', icon: GlobalOutlined },
-  { key: 'gateway', label: gatewayLabel.value, icon: ApartmentOutlined },
-  { key: 'rules', label: '全局规则', icon: BranchesOutlined },
-  { key: 'system', label: '系统', icon: SettingOutlined },
-])
-
-const selected = computed(() => {
-  const name = String(route.name ?? '')
-  return [name === 'device' ? 'devices' : name]
-})
-
-const sb = computed(() => statusStore.status?.singbox)
-const sbText = computed(() => {
-  if (!sb.value)
-    return { cls: 'lat-none', text: '状态未知' }
-  if (!sb.value.available)
-    return { cls: 'lat-fair', text: '未找到 sing-box' }
-  return sb.value.running ? { cls: 'lat-good', text: '运行中' } : { cls: 'lat-bad', text: '未运行' }
-})
-const appVersion = computed(() => statusStore.status?.version ?? '')
-const sbVersion = computed(() => sb.value?.version.replace(/^sing-box version\s*/, '') ?? '')
-
-function go(info: { key: string | number }) {
-  void router.push({ name: String(info.key) })
+function tip(i: NavItem): string | undefined {
+  if (!props.rail)
+    return undefined
+  const extra = i.count ? ` · ${i.count}` : i.dotLabel ? ` · ${i.dotLabel}` : ''
+  return `${i.label}${extra}`
 }
 </script>
 
 <template>
-  <div class="flex flex-col h-full">
-    <div class="px-5 h-14 flex items-center">
-      <BrandLogo :show-text="!collapsed" />
+  <nav class="sy-sb" :class="{ 'sy-sb--rail': rail }" aria-label="主导航">
+    <div class="sy-sb-brand">
+      <RouterLink :to="{ name: 'overview' }" aria-label="Switchyard 首页" class="sy-sb-brandlink">
+        <BrandLogo :show-text="!rail" />
+      </RouterLink>
     </div>
-    <a-menu
-      mode="inline"
-      :selected-keys="selected"
-      :items="items"
-      :inline-collapsed="collapsed"
-      class="flex-1 border-none! bg-transparent!"
-      @click="go"
-    />
-    <div class="px-3 pt-2 flex items-center gap-1" :class="collapsed ? 'flex-col' : ''">
-      <ThemeToggle />
-      <a-tooltip title="退出登录">
-        <a-button type="text" aria-label="退出登录" @click="emit('logout')">
-          <template #icon>
-            <LogoutOutlined />
-          </template>
-        </a-button>
-      </a-tooltip>
+
+    <div class="sy-sb-scroll">
+      <ul class="sy-sb-list">
+        <li v-for="i in main" :key="i.name">
+          <a-tooltip :title="tip(i)" placement="right">
+            <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
+              <span class="sy-sb-icon">
+                <component :is="i.icon" />
+                <span v-if="rail && (i.alert || i.dot)" class="sy-sb-mini" :class="i.alert ? 'sy-tone-bad' : `sy-tone-${i.dot}`" aria-hidden="true" />
+              </span>
+              <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
+              <template v-if="!rail">
+                <span v-if="i.alert" class="sy-sb-dot sy-tone-bad" aria-label="所有节点都连不上" />
+                <span v-else-if="i.dot" class="sy-sb-dot" :class="`sy-tone-${i.dot}`" :aria-label="i.dotLabel" />
+                <span v-if="i.count" class="sy-sb-count">{{ i.count }}</span>
+              </template>
+            </RouterLink>
+          </a-tooltip>
+        </li>
+      </ul>
+
+      <div class="sy-sb-group" :class="{ 'sy-sb-group--rail': rail }">
+        <span v-if="!rail">高级</span>
+      </div>
+      <ul class="sy-sb-list">
+        <li v-for="i in advanced" :key="i.name">
+          <a-tooltip :title="tip(i)" placement="right">
+            <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
+              <span class="sy-sb-icon"><component :is="i.icon" /></span>
+              <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
+              <span v-if="!rail && i.count" class="sy-sb-count">{{ i.count }}</span>
+            </RouterLink>
+          </a-tooltip>
+        </li>
+      </ul>
     </div>
-    <div v-if="!collapsed" class="px-5 py-4 text-[12px] leading-5">
-      <div :class="sbText.cls" class="font-500">
-        ● {{ sbText.text }}
-        <span v-if="sbVersion" class="color-ant-text-tertiary font-400">sing-box {{ sbVersion }}</span>
+
+    <ul class="sy-sb-list sy-sb-bottom">
+      <li v-for="i in bottom" :key="i.name">
+        <a-tooltip :title="tip(i)" placement="right">
+          <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
+            <span class="sy-sb-icon"><component :is="i.icon" /></span>
+            <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
+          </RouterLink>
+        </a-tooltip>
+      </li>
+    </ul>
+
+    <footer class="sy-sb-foot">
+      <HealthPill :compact="rail" />
+      <div class="sy-sb-footrow" :class="{ 'sy-sb-footrow--rail': rail }">
+        <AccountMenu :compact="rail" :placement="rail ? 'rightBottom' : 'topLeft'" />
+        <a-tooltip :title="rail ? '展开侧边栏' : '收起侧边栏'" :placement="rail ? 'right' : 'top'">
+          <a-button type="text" size="small" :aria-label="rail ? '展开侧边栏' : '收起侧边栏'" @click="emit('toggle')">
+            <template #icon>
+              <MenuUnfoldOutlined v-if="rail" />
+              <MenuFoldOutlined v-else />
+            </template>
+          </a-button>
+        </a-tooltip>
       </div>
-      <div v-if="statusStore.status?.lastVersion" class="color-ant-text-tertiary">
-        配置版本 #{{ statusStore.status.lastVersion.id }}
-      </div>
-      <div v-if="appVersion" class="color-ant-text-tertiary mono text-[11.5px]!" :title="`Switchyard ${appVersion}`">
-        Switchyard {{ appVersion }}
-      </div>
-    </div>
-  </div>
+    </footer>
+  </nav>
 </template>
+
+<style scoped>
+.sy-sb {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0 12px 12px;
+}
+.sy-sb--rail {
+  padding-inline: 10px;
+}
+.sy-sb-brand {
+  display: flex;
+  align-items: center;
+  height: 60px;
+  padding-inline: 6px;
+}
+.sy-sb--rail .sy-sb-brand {
+  justify-content: center;
+  padding: 0;
+}
+.sy-sb-brandlink {
+  display: inline-flex;
+  min-width: 0;
+  text-decoration: none;
+}
+.sy-sb-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.sy-sb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sy-sb-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: var(--sy-radius-md);
+  color: var(--sy-muted);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color .15s ease-out, color .15s ease-out;
+}
+.sy-sb--rail .sy-sb-item {
+  justify-content: center;
+  padding: 0;
+}
+.sy-sb-item:hover {
+  background: var(--sy-sunken);
+  color: var(--sy-fg);
+}
+.sy-sb-item--on,
+.sy-sb-item--on:hover {
+  background: var(--sy-accent-soft);
+  color: var(--sy-accent);
+}
+.sy-sb-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  font-size: 16px;
+}
+.sy-sb-mini {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--tone);
+  box-shadow: 0 0 0 2px var(--sy-surface);
+}
+.sy-sb-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sy-sb-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--tone);
+}
+.sy-sb-count {
+  flex: none;
+  min-width: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--sy-sunken);
+  color: var(--sy-muted);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.sy-sb-item--on .sy-sb-count {
+  background: var(--sy-surface);
+  color: var(--sy-accent);
+}
+.sy-sb-group {
+  margin: 16px 10px 6px;
+  color: var(--sy-faint);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  letter-spacing: .5px;
+}
+.sy-sb-group--rail {
+  height: 1px;
+  margin: 12px 8px;
+  background: var(--sy-line);
+}
+.sy-sb-bottom {
+  padding-top: 8px;
+  border-top: 1px solid var(--sy-line);
+}
+.sy-sb-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.sy-sb--rail .sy-sb-foot {
+  align-items: center;
+}
+.sy-sb-footrow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.sy-sb-footrow > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.sy-sb-footrow--rail {
+  flex-direction: column;
+}
+</style>

@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import type { Device } from '@/api/types'
-import { PlusOutlined, ReloadOutlined } from '@antdv-next/icons'
+import { InfoCircleOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined } from '@antdv-next/icons'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
 import TopologyCanvas from '@/components/topology/TopologyCanvas.vue'
 import TopologyDetail from '@/components/topology/TopologyDetail.vue'
 import TopologyLegend from '@/components/topology/TopologyLegend.vue'
 import TopologyList from '@/components/topology/TopologyList.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useTopology } from '@/composables/useTopology'
 import { useNodesStore } from '@/stores/nodes'
+import { useUiStore } from '@/stores/ui'
 
 const { data, loading, error, refresh } = useTopology()
 const phone = useMediaQuery('(max-width: 767px)')
@@ -76,74 +78,84 @@ const liveText = computed(() => {
 const gatewayOn = computed(() => !!data.value?.inbounds.some(i => i.id === 'gateway'))
 const empty = computed(() => !!data.value && data.value.clients.length === 0)
 
-const wizardOpen = ref(false)
-function onCreated(_d: Device) {
-  void refresh()
-}
+const ui = useUiStore()
+// a device added from here (or the detail panel) → redraw
+watch(() => ui.lastCreatedDevice, () => void refresh())
 </script>
 
 <template>
-  <div class="page-head">
-    <h2 class="page-title">
-      路由拓扑
-    </h2>
-    <span class="page-sub">设备的流量怎么走：从哪进来、经过哪层规则、从哪个出口出去</span>
-    <span class="flex-1" />
-    <span v-if="liveText" class="text-[12px]" :class="data?.live.available ? 'lat-good' : 'color-ant-text-tertiary'">● {{ liveText }}</span>
-    <a-segmented v-if="!phone" v-model:value="view" size="small" :options="viewOptions" />
-    <a-button size="small" :loading="refreshing" @click="doRefresh">
-      <template #icon>
-        <ReloadOutlined />
-      </template>
-      刷新
-    </a-button>
-  </div>
-
-  <a-skeleton v-if="loading && !data" active />
-  <a-result v-else-if="!data" status="warning" title="拓扑加载失败" :sub-title="error ?? ''">
+  <PageHeader title="线路图" sub="每台设备的流量怎么走">
     <template #extra>
-      <a-button type="primary" @click="doRefresh">
-        重试
+      <span v-if="liveText" class="text-caption sy-row" :class="data?.live.available ? 'lat-good' : 'color-ant-text-tertiary'">● {{ liveText }}</span>
+      <a-segmented v-if="!phone" v-model:value="view" size="small" :options="viewOptions" aria-label="显示方式" />
+      <a-popover v-if="data && !showList" trigger="click" placement="bottomRight" title="图例">
+        <template #content>
+          <div class="max-w-[420px]">
+            <TopologyLegend :unused-nodes="data.summary.unusedNodes" :relays="data.relays?.length ?? 0" />
+          </div>
+        </template>
+        <a-button size="small">
+          <template #icon>
+            <InfoCircleOutlined />
+          </template>
+          图例
+        </a-button>
+      </a-popover>
+      <a-button size="small" :loading="refreshing" @click="doRefresh">
+        <template #icon>
+          <ReloadOutlined />
+        </template>
+        刷新
       </a-button>
     </template>
-  </a-result>
-  <a-card v-else-if="empty" variant="borderless">
-    <a-empty description="还没有设备。添加一台设备后，这里会画出它的流量走向。">
-      <div v-if="gatewayOn" class="text-[12.5px] color-ant-text-tertiary mb-3">
-        开启旁路由后，局域网里发现的设备也会出现在这里。
-      </div>
-      <a-button type="primary" @click="wizardOpen = true">
-        <template #icon>
-          <PlusOutlined />
-        </template>
-        添加设备
-      </a-button>
-    </a-empty>
-  </a-card>
-  <div v-else class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px]">
-    <a-card variant="borderless" class="min-w-0">
+  </PageHeader>
+
+  <SectionCard v-if="loading && !data" :loading="true">
+    <a-skeleton active />
+  </SectionCard>
+  <SectionCard v-else-if="!data">
+    <EmptyState :icon="NodeIndexOutlined" tone="warn" title="线路图加载失败" :description="error ?? ''">
+      <template #action>
+        <a-button type="primary" @click="doRefresh">
+          重试
+        </a-button>
+      </template>
+    </EmptyState>
+  </SectionCard>
+  <SectionCard v-else-if="empty">
+    <EmptyState :icon="NodeIndexOutlined" title="还没有设备" :description="gatewayOn ? '添加一台设备后，这里会画出它的流量走向。局域网里发现的设备也会出现在这里。' : '添加一台设备后，这里会画出它的流量走向。'">
+      <template #action>
+        <a-button type="primary" @click="ui.openAddDevice()">
+          <template #icon>
+            <PlusOutlined />
+          </template>
+          添加设备
+        </a-button>
+      </template>
+    </EmptyState>
+  </SectionCard>
+  <div v-else class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] items-start">
+    <SectionCard class="min-w-0">
       <div class="grid gap-3 min-w-0 grid-cols-[minmax(0,1fr)]">
-        <TopologyLegend v-if="!showList" :unused-nodes="data.summary.unusedNodes" />
-        <div v-if="data.live.unmapped" class="text-[12px] color-ant-text-tertiary">
+        <div v-if="data.live.unmapped" class="text-caption color-ant-text-tertiary">
           有 {{ data.live.unmapped }} 个连接认不出出口，没有画进来。
         </div>
         <TopologyList v-if="showList" :data="data" :selected="selected" @select="select" />
         <TopologyCanvas v-else :data="data" :selected="selected" @select="select" />
       </div>
-    </a-card>
+    </SectionCard>
     <template v-if="!phone">
-      <a-card v-if="selected" variant="borderless" class="min-w-0 xl:self-start">
+      <SectionCard v-if="selected" class="min-w-0">
         <TopologyDetail :data="data" :selected="selected" @select="select" @refresh="refresh" />
-      </a-card>
-      <a-card v-else variant="borderless" class="xl:self-start">
-        <div class="text-[13px] color-ant-text-tertiary">
-          点击任意设备或出口查看详情。
+      </SectionCard>
+      <SectionCard v-else variant="inset">
+        <div class="text-body-sm color-ant-text-tertiary">
+          点任意设备或出口，查看它的详情。
         </div>
-      </a-card>
+      </SectionCard>
     </template>
     <a-drawer v-else v-model:open="drawerOpen" placement="bottom" :size="drawerSize" title="详情">
       <TopologyDetail v-if="selected" :data="data" :selected="selected" @select="select" @refresh="refresh" />
     </a-drawer>
   </div>
-  <AddDeviceWizard v-model:open="wizardOpen" @created="onCreated" />
 </template>

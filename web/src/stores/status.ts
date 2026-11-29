@@ -1,6 +1,6 @@
 import type { StatusResponse } from '@/api/types'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { statusApi } from '@/api'
 
 export const useStatusStore = defineStore('status', () => {
@@ -39,5 +39,9 @@ export const useStatusStore = defineStore('status', () => {
     }
   }
 
-  return { status, loading, load, poll }
+  /** last config version (persists across reloads, unlike the apply store) */
+  const lastVersion = computed(() => status.value?.lastVersion ?? null)
+  const loadedOnce = computed(() => status.value !== null)
+
+  return { status, loading, lastVersion, loadedOnce, load, poll }
 })

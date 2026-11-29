@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ReloadOutlined } from '@antdv-next/icons'
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ApiError, configApi } from '@/api'
+import CodeBlock from '@/components/ui/CodeBlock.vue'
 import { useAsync } from '@/composables/useAsync'
-import CodeBlock from './CodeBlock.vue'
 
 const problems = ref<string[]>([])
 const cfg = useAsync(async () => {
@@ -28,15 +28,25 @@ function prettify(s: string): string {
   }
 }
 
+/** secret-looking JSON string values (password, uuid, private_key …) */
+const SECRET_RE = /("(?:password|passwd|uuid|private_key|pre_shared_key|psk|secret|auth_str|obfs_password)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi
+const reveal = ref(false)
+const shown = computed(() => {
+  const v = cfg.data.value ?? ''
+  return reveal.value ? v : v.replace(SECRET_RE, '$1"••••"')
+})
+
 onMounted(() => void cfg.run())
 defineExpose({ reload: cfg.run })
 </script>
 
 <template>
   <div class="grid gap-3">
-    <div class="flex items-center gap-2">
-      <span class="text-[13px] color-ant-text-secondary">根据当前数据库内容即时生成（未必已应用）。</span>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-body-sm color-ant-text-secondary">按当前设置即时生成的 sing-box 配置（不一定已经生效）。</span>
       <span class="flex-1" />
+      <a-switch v-model:checked="reveal" size="small" aria-label="显示密码" />
+      <span class="text-body-sm">显示密码</span>
       <a-button size="small" :loading="cfg.loading.value" @click="cfg.run()">
         <template #icon>
           <ReloadOutlined />
@@ -54,6 +64,6 @@ defineExpose({ reload: cfg.run })
       </template>
     </a-alert>
     <a-skeleton v-if="cfg.loading.value && !cfg.data.value" active />
-    <CodeBlock v-else-if="cfg.data.value" :code="cfg.data.value" />
+    <CodeBlock v-else-if="cfg.data.value" :code="shown" />
   </div>
 </template>

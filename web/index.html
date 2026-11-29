@@ -2,15 +2,25 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-    />
     <title>Switchyard</title>
+    <script>
+      // pre-paint theme (no flash): same rules as src/stores/theme.ts
+      (function () {
+        var m = 'system'
+        try {
+          var v = localStorage.getItem('sy-theme')
+          if (v === 'light' || v === 'dark' || v === 'system') m = v
+        } catch (e) {}
+        var dark = m === 'dark' || (m === 'system' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches))
+        var r = document.documentElement
+        r.setAttribute('data-theme', dark ? 'dark' : 'light')
+        if (dark) r.classList.add('dark')
+        r.style.colorScheme = dark ? 'dark' : 'light'
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>

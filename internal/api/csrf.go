@@ -60,10 +60,28 @@ func csrfProblem(r *http.Request) string {
 		return ""
 	}
 	mt, _, err := mime.ParseMediaType(ct)
+	if err == nil && mt != "application/json" && isBinaryUpload(r) {
+		// v0.7: relay tarball upload (raw .tar.gz body). Sec-Fetch-Site and
+		// Origin are still checked above; a cross-origin page can only send
+		// these types with a preflight, which is never granted.
+		switch mt {
+		case "application/gzip", "application/x-gzip", "application/octet-stream":
+			return ""
+		}
+	}
 	if err != nil || mt != "application/json" {
 		return "Content-Type 必须为 application/json"
 	}
 	return ""
+}
+
+// isBinaryUpload reports whether r is POST /api/relays/binaries/{arch}.
+func isBinaryUpload(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, "/api/relays/binaries/")
+	return ok && rest != "" && !strings.Contains(rest, "/")
 }
 
 func originHostAllowed(r *http.Request, host string) bool {

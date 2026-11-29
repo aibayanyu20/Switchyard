@@ -4,10 +4,10 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
 import LatencyText from '@/components/common/LatencyText.vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
-import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
+import { useUiStore } from '@/stores/ui'
 import { LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
-import { formatFlow, formatRate, modeLabel, outboundLabelOf, TOPO_LAYERS, viaLabel } from '@/utils/topology'
+import { chainedRelayOf, formatFlow, formatRate, modeLabel, outboundLabelOf, relayStatusLabel, TOPO_LAYERS, viaLabel } from '@/utils/topology'
 
 /** Side panel for the selected topology box. */
 const props = defineProps<{ data: TopologyResponse, selected: string }>()
@@ -22,6 +22,11 @@ const LAYER_DESC: Record<TopoRouteLayer, string> = {
 
 const client = computed<TopoClient | undefined>(() => props.data.clients.find(c => c.id === props.selected))
 const outbound = computed(() => props.selected.startsWith('out:') ? props.data.outbounds.find(o => `out:${o.ref}` === props.selected) : undefined)
+/** v0.7: relay column box (relay:<id>) */
+const relay = computed(() => props.selected.startsWith('relay:') ? props.data.relays?.find(r => `relay:${r.id}` === props.selected) : undefined)
+const relayNodes = computed(() => relay.value ? props.data.outbounds.filter(o => o.kind === 'node' && o.nodeId !== undefined && relay.value!.nodeIds.includes(o.nodeId)) : [])
+/** the selected node outbound chains through a relay */
+const outboundVia = computed(() => outbound.value ? chainedRelayOf(props.data, outbound.value.ref) : undefined)
 const inbound = computed(() => props.selected.startsWith('in:') ? props.data.inbounds.find(i => `in:${i.id}` === props.selected) : undefined)
 const layer = computed(() => {
   const l = props.selected.startsWith('layer:') ? props.selected.slice(6) : ''
@@ -59,8 +64,8 @@ watch(() => client.value?.kind === 'device' ? `${client.value.deviceId}|${JSON.s
 }, { immediate: true })
 const effRows = computed(() => (eff.value?.rules ?? []).filter(r => r.rule.enabled))
 
-// ---- discovered: one-click register ----
-const wizardOpen = ref(false)
+// ---- discovered: one-click register (the app-wide wizard; the view refreshes on ui.lastCreatedDevice) ----
+const ui = useUiStore()
 const wizardClient = computed<DiscoveredClient | null>(() => {
   const c = client.value
   if (c?.kind !== 'discovered' || !c.sourceIp)
@@ -103,15 +108,15 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
 </script>
 
 <template>
-  <div class="grid gap-3 text-[13px] min-w-0">
+  <div class="grid gap-3 text-body-sm min-w-0">
     <!-- client -->
     <template v-if="client">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="text-[15px] font-600 break-all">{{ client.name }}</span>
+        <span class="text-title font-600 break-all">{{ client.name }}</span>
         <span class="sy-chip" :class="client.mode === 'proxy' ? 'sy-chip-accent' : client.mode === 'gateway' ? 'sy-chip-signal' : 'sy-chip-plain'">{{ client.kind === 'device' ? modeLabel(client.mode) : '旁路由' }}</span>
         <span v-if="client.kind === 'device' && !client.enabled" class="sy-chip">已停用</span>
-        <span v-else-if="client.online" class="lat-good text-[12px]">● 在线</span>
-        <span v-else class="lat-none text-[12px]">● 离线</span>
+        <span v-else-if="client.online" class="lat-good text-caption">● 在线</span>
+        <span v-else class="lat-none text-caption">● 离线</span>
       </div>
       <div v-if="client.sourceIp || client.mac" class="color-ant-text-secondary mono">
         <span v-if="client.sourceIp">IP {{ client.sourceIp }}</span>
@@ -157,13 +162,13 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
 
       <div v-if="client.kind === 'unknown'" class="grid gap-1">
         <div>{{ unknownText }}</div>
-        <div class="color-ant-text-tertiary text-[12px]">
+        <div class="color-ant-text-tertiary text-caption">
           没有登记成设备的局域网设备，把网关指向本服务器后按这个策略上网。
         </div>
       </div>
 
       <div class="font-500 mt-1">
-        正在走<span class="color-ant-text-tertiary font-400 text-[12px]">（约，每 {{ data.live.intervalSec || 10 }} 秒更新）</span>
+        正在走<span class="color-ant-text-tertiary font-400 text-caption">（约，每 {{ data.live.intervalSec || 10 }} 秒更新）</span>
       </div>
       <div v-if="!data.live.available" class="color-ant-text-tertiary">
         实时数据不可用（sing-box 未运行？）
@@ -204,7 +209,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
             </a-button>
           </router-link>
         </template>
-        <a-button v-else-if="client.kind === 'discovered'" size="small" type="primary" @click="wizardOpen = true">
+        <a-button v-else-if="client.kind === 'discovered'" size="small" type="primary" @click="ui.openAddDevice({ client: wizardClient })">
           登记为设备
         </a-button>
         <router-link v-else to="/gateway">
@@ -213,24 +218,31 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
           </a-button>
         </router-link>
       </div>
-      <AddDeviceWizard v-if="client.kind === 'discovered'" v-model:open="wizardOpen" :client="wizardClient" @created="emit('refresh')" />
     </template>
 
     <!-- outbound -->
     <template v-else-if="outbound">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="text-[15px] font-600 break-all">{{ outbound.label }}</span>
+        <span class="text-title font-600 break-all">{{ outbound.label }}</span>
         <span v-if="outbound.missing" class="sy-chip sy-chip-bad">已删除</span>
         <span v-else-if="!outbound.enabled" class="sy-chip">已停用</span>
       </div>
       <div v-if="outbound.kind === 'node' && !outbound.missing" class="color-ant-text-secondary">
         {{ outbound.protocol }} · 延迟 <LatencyText :ms="outbound.latencyMs" />
       </div>
-      <div v-else-if="outbound.kind !== 'node'" class="color-ant-text-secondary">
+      <div v-else-if="outbound.kind === 'relay' && !outbound.missing" class="color-ant-text-secondary">
+        从中转机直接出网（出口 IP 是中转机的 IP）· 延迟 <LatencyText :ms="outbound.latencyMs" />
+      </div>
+      <div v-else-if="outbound.kind !== 'node' && outbound.kind !== 'relay'" class="color-ant-text-secondary">
         {{ outbound.kind === 'direct' ? '不经过代理，直接从本服务器出去' : '直接断开，不让访问' }}
       </div>
+      <div v-if="outboundVia" class="flex flex-wrap items-center gap-1.5 color-ant-text-secondary">
+        经由中转机
+        <a href="#" class="topo-link" @click.prevent="emit('select', `relay:${outboundVia.id}`)">{{ outboundVia.name }}</a>
+        <span v-if="outboundVia.status !== 'ready'" class="sy-chip sy-chip-bad">{{ relayStatusLabel(outboundVia.status) }}：连接会失败，不会改走直连</span>
+      </div>
       <div v-if="outbound.missing" class="color-[var(--sy-bad)]">
-        这个节点已经被删除，但还有规则指向它，请修改这些规则。
+        这个{{ outbound.kind === 'relay' ? '中转机' : '节点' }}已经被删除，但还有规则指向它，请修改这些规则。
       </div>
       <div class="font-500 mt-1">
         谁在用（规则指向这里）
@@ -243,7 +255,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
         <a v-for="c in g.clients" :key="c.id" href="#" class="topo-link" @click.prevent="emit('select', c.id)">{{ c.name }}</a>
       </div>
       <div class="font-500 mt-1">
-        谁在走<span class="color-ant-text-tertiary font-400 text-[12px]">（约）</span>
+        谁在走<span class="color-ant-text-tertiary font-400 text-caption">（约）</span>
       </div>
       <div v-if="!data.live.available" class="color-ant-text-tertiary">
         实时数据不可用（sing-box 未运行？）
@@ -253,12 +265,46 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
       </div>
       <div v-for="r in riders" :key="`${r.client.id}|${r.flow.via}`" class="flex flex-wrap gap-2 items-center">
         <a href="#" class="topo-link" @click.prevent="emit('select', r.client.id)">{{ r.client.name }}</a>
-        <span class="color-ant-text-tertiary text-[12px]">{{ viaLabel(r.flow.via) }} · {{ formatFlow(r.flow) }}</span>
+        <span class="color-ant-text-tertiary text-caption">{{ viaLabel(r.flow.via) }} · {{ formatFlow(r.flow) }}</span>
       </div>
       <div class="mt-1">
-        <router-link to="/nodes">
+        <router-link :to="outbound.kind === 'relay' ? '/relays' : '/nodes'">
           <a-button size="small">
-            去节点页
+            {{ outbound.kind === 'relay' ? '去中转机页' : '去节点页' }}
+          </a-button>
+        </router-link>
+      </div>
+    </template>
+
+    <!-- relay (v0.7) -->
+    <template v-else-if="relay">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-title font-600 break-all">{{ relay.name }}</span>
+        <span class="sy-chip" :class="relay.status === 'ready' ? 'sy-chip-ok' : relay.status === 'failed' ? 'sy-chip-bad' : 'sy-chip-warn'">{{ relayStatusLabel(relay.status) }}</span>
+        <span v-if="!relay.enabled" class="sy-chip">已停用</span>
+      </div>
+      <div class="color-ant-text-secondary">
+        中转机 <span class="mono">{{ relay.host }}</span> · 经中转延迟 <LatencyText :ms="relay.latencyMs" />
+      </div>
+      <div class="color-ant-text-secondary">
+        流量先到这台中转机，再由它连到下面的节点{{ relay.asOutbound ? '；也有规则直接从它出网' : '' }}。
+      </div>
+      <div class="font-500 mt-1">
+        经由它的节点
+      </div>
+      <div v-if="!relayNodes.length" class="color-ant-text-tertiary">
+        暂时没有
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        <a v-for="o in relayNodes" :key="o.ref" href="#" class="topo-link" @click.prevent="emit('select', `out:${o.ref}`)">{{ o.label }}</a>
+      </div>
+      <div v-if="data.live.available" class="color-ant-text-tertiary text-caption">
+        当前 {{ formatFlow(relay.totals) }}
+      </div>
+      <div class="mt-1">
+        <router-link to="/relays">
+          <a-button size="small">
+            去中转机页
           </a-button>
         </router-link>
       </div>
@@ -267,7 +313,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
     <!-- inbound -->
     <template v-else-if="inbound">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="text-[15px] font-600">{{ inbound.label }}</span>
+        <span class="text-title font-600">{{ inbound.label }}</span>
         <span class="sy-chip" :class="inbound.active ? 'sy-chip-ok' : 'sy-chip-bad'">{{ inbound.active ? (inbound.id === 'proxy' ? '运行中' : '已生效') : (inbound.id === 'proxy' ? '未运行' : '未生效') }}</span>
       </div>
       <div v-if="inbound.id === 'proxy'" class="color-ant-text-secondary">

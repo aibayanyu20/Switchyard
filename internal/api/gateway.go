@@ -135,7 +135,7 @@ func (s *Server) handleGatewayPreflight(w http.ResponseWriter, r *http.Request) 
 }
 
 // validateGatewaySettings canonicalises g in place and returns problems.
-func (s *Server) validateGatewaySettings(g *model.GatewaySettings, devs []model.Device, nodes map[int64]model.Node) []string {
+func (s *Server) validateGatewaySettings(g *model.GatewaySettings, devs []model.Device, nodes map[int64]model.Node, relays []model.Relay) []string {
 	var p []string
 	add := func(format string, a ...any) { p = append(p, "旁路由: "+fmt.Sprintf(format, a...)) }
 	g.LANInterface = strings.TrimSpace(g.LANInterface)
@@ -187,10 +187,14 @@ func (s *Server) validateGatewaySettings(g *model.GatewaySettings, devs []model.
 		add("未知设备策略 %q 无效（allow 或 block）", g.UnknownPolicy)
 	}
 	if err := g.UnknownOutbound.Validate(); err != nil {
-		add("未知设备默认出口 %q 无效（应为 direct、block 或 node:<id>）", g.UnknownOutbound)
+		add("未知设备默认出口 %q 无效（应为 direct、block、node:<id> 或 relay:<id>）", g.UnknownOutbound)
 	} else if id, ok := g.UnknownOutbound.NodeID(); ok {
 		if _, exists := nodes[id]; !exists {
 			add("未知设备默认出口引用的节点 #%d 不存在", id)
+		}
+	} else if id, ok := g.UnknownOutbound.RelayID(); ok {
+		if !slices.ContainsFunc(relays, func(r model.Relay) bool { return r.ID == id }) {
+			add("未知设备默认出口引用的中转机 #%d 不存在", id)
 		}
 	}
 	if err := compiler.ValidateRemoteDNS(g.RemoteDNS); err != nil {
@@ -237,7 +241,7 @@ func (s *Server) handlePutGatewaySettings(w http.ResponseWriter, r *http.Request
 	for _, n := range in.Nodes {
 		nodes[n.ID] = n
 	}
-	if problems := s.validateGatewaySettings(&g, in.Devices, nodes); len(problems) > 0 {
+	if problems := s.validateGatewaySettings(&g, in.Devices, nodes, in.Relays); len(problems) > 0 {
 		writeProblems(w, "旁路由设置校验失败", problems)
 		return
 	}

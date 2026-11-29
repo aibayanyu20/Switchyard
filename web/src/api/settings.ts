@@ -1,9 +1,10 @@
+import type { RequestOptions } from './http'
 import type { ApplyResult, ConfigVersion, Settings } from './types'
 import { http } from './http'
 
 export const settingsApi = {
   get: () => http.get<{ settings: Settings }>('/settings'),
-  save: (s: Settings) => http.put<{ settings: Settings, apply: ApplyResult }>('/settings', s),
+  save: (s: Settings, opts?: RequestOptions) => http.put<{ settings: Settings, apply: ApplyResult }>('/settings', s, opts),
 }
 
 export const configApi = {

@@ -43,6 +43,9 @@ func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
 	if in.GlobalRules, err = s.st.GetGlobalRules(ctx); err != nil {
 		return in, err
 	}
+	if in.Relays, err = s.st.ListRelays(ctx); err != nil {
+		return in, err
+	}
 	// Candidate checks compile with the gateway state of the running config
 	// (applyLocked re-evaluates it with a fresh preflight).
 	if active, _, lan := s.gw.get(); active && in.Settings.Gateway.Enabled {
@@ -274,7 +277,18 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	counts := map[string]int{"devices": len(devs), "nodes": len(nodes), "devicesEnabled": 0, "nodesEnabled": 0}
+	relays, err := s.st.ListRelays(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	counts := map[string]int{"devices": len(devs), "nodes": len(nodes), "devicesEnabled": 0, "nodesEnabled": 0,
+		"relays": len(relays), "relaysReady": 0}
+	for _, r := range relays {
+		if r.Status == model.RelayReady {
+			counts["relaysReady"]++
+		}
+	}
 	for _, d := range devs {
 		if d.Enabled {
 			counts["devicesEnabled"]++
@@ -306,8 +320,16 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 func validateSettingsExtra(st model.Settings) []string {
 	var p []string
-	if !strings.HasPrefix(st.LatencyTestURL, "http://") && !strings.HasPrefix(st.LatencyTestURL, "https://") {
-		p = append(p, "设置: 测速地址必须是 http(s) URL")
+	// sing-box 1.14 silently ignores http:// delay-test URLs (it tests
+	// https://www.gstatic.com/generate_204 instead), so only https is valid.
+	if u, err := url.Parse(st.LatencyTestURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		p = append(p, "设置: 测速地址必须是 https:// 开头（sing-box 会忽略 http:// 测速地址）")
+	}
+	if st.GithubMirror != "" {
+		if u, err := url.Parse(st.GithubMirror); err != nil || u.Scheme != "https" || u.Host == "" ||
+			!strings.HasSuffix(st.GithubMirror, "/") || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(st.GithubMirror, " \t\n'\"") {
+			p = append(p, "设置: GitHub 加速前缀必须是以 / 结尾的 https 地址，例如 https://ghfast.top/")
+		}
 	}
 	if u, err := url.Parse(st.ExitCheckURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		p = append(p, "设置: 出口检测地址必须是 http(s) URL")
@@ -356,6 +378,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	fill(&st.LogLevel, def.LogLevel)
 	fill(&st.ExitCheckURL, def.ExitCheckURL)
 	fill(&st.SubscriptionUA, def.SubscriptionUA)
+	st.GithubMirror = strings.TrimSpace(st.GithubMirror)
 	if st.RuleSetDetour == "" {
 		st.RuleSetDetour = def.RuleSetDetour
 	}
@@ -409,7 +432,7 @@ func (s *Server) handleConfigCurrent(w http.ResponseWriter, r *http.Request) {
 		writeProblems(w, err.Error(), nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"config": string(cfg)})
+	writeJSON(w, http.StatusOK, map[string]string{"config": redactRelayPasswords(string(cfg))})
 }
 
 func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
@@ -437,6 +460,7 @@ func (s *Server) handleGetVersion(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	v.Config = redactRelayPasswords(v.Config)
 	writeJSON(w, http.StatusOK, map[string]any{"version": v})
 }
 

@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
+import { refRelayId } from '@/utils/relay'
 
 const props = defineProps<{ value: string }>()
 const nodesStore = useNodesStore()
+const relaysStore = useRelaysStore()
+onMounted(() => {
+  if (refRelayId(props.value) !== null)
+    void relaysStore.ensure()
+})
 const label = computed(() => nodesStore.label(props.value))
-const kind = computed(() => props.value === 'block' ? 'block' : props.value === 'direct' ? 'direct' : 'node')
+const kind = computed(() => props.value === 'block' ? 'block' : props.value === 'direct' ? 'direct' : refRelayId(props.value) !== null ? 'relay' : 'node')
 </script>
 
 <template>
-  <span class="sy-out" :class="`sy-out-${kind}`">{{ label }}</span>
+  <span class="sy-out" :class="`sy-out-${kind}`" :title="kind === 'relay' ? `中转机：${label}（从中转机直接出网）` : undefined">{{ label }}</span>
 </template>
 
 <style scoped>
@@ -18,8 +25,8 @@ const kind = computed(() => props.value === 'block' ? 'block' : props.value === 
   align-items: center;
   max-width: 100%;
   padding: 1px 8px;
-  border-radius: 6px;
-  font-size: 12.5px;
+  border-radius: var(--sy-radius-sm);
+  font-size: 13px;
   line-height: 20px;
   white-space: nowrap;
   overflow: hidden;
@@ -30,6 +37,10 @@ const kind = computed(() => props.value === 'block' ? 'block' : props.value === 
 .sy-out-direct {
   background: var(--sy-sunken);
   color: var(--sy-muted);
+}
+.sy-out-relay {
+  background: var(--sy-signal-soft);
+  color: var(--sy-signal);
 }
 .sy-out-block {
   background: var(--sy-bad-soft);

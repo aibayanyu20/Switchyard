@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import type { Node } from '@/api/types'
+import { protocolTone } from '@/utils/cards'
 
+/** protocol · transport · security chips; the one look for cards, tables and the import preview */
 defineProps<{ node: Pick<Node, 'protocol' | 'transport' | 'security'> }>()
 </script>
 
 <template>
-  <span class="inline-flex flex-wrap gap-1">
-    <a-tag color="blue" :bordered="false" class="mono m-0!">{{ node.protocol || '?' }}</a-tag>
-    <a-tag v-if="node.transport" :bordered="false" class="mono m-0!">{{ node.transport }}</a-tag>
-    <a-tag v-if="node.security" :color="node.security === 'reality' ? 'gold' : 'default'" :bordered="false" class="mono m-0!">{{ node.security }}</a-tag>
+  <span class="inline-flex flex-wrap items-center gap-1">
+    <span class="sy-chip mono" :class="`sy-chip-${protocolTone(node.protocol || '')}`">{{ node.protocol || '?' }}</span>
+    <span v-if="node.transport" class="sy-chip mono">{{ node.transport }}</span>
+    <span v-if="node.security" class="sy-chip mono" :class="node.security === 'reality' ? 'sy-chip-signal' : ''">{{ node.security === 'reality' ? 'Reality' : node.security }}</span>
   </span>
 </template>

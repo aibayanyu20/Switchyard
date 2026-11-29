@@ -146,3 +146,81 @@ export function detectImportInput(s: string): 'empty' | 'url' | 'links' | 'other
     return 'links'
   return 'other'
 }
+
+/** Group name shown for a node's source ('' = added by hand). */
+export function sourceLabel(source: string | null | undefined): string {
+  return source?.trim() || '手动添加'
+}
+
+/** Prefilled 组名 for a paste import: the subscription host, else 「粘贴导入」. */
+export function defaultImportSource(text: string): string {
+  const t = text.trim()
+  if (detectImportInput(t) === 'url')
+    return urlHost(t) || '粘贴导入'
+  return '粘贴导入'
+}
+
+/** Number of share links in pasted text. */
+export function countShareLinks(text: string): number {
+  return text.trim().split(/\s+/).filter(l => SHARE_LINK_RE.test(l) || isHttpProxyLink(l)).length
+}
+
+/** The 「识别为：…」 chip for the paste box ('' when empty). */
+export function importKindLabel(text: string): string {
+  const t = text.trim()
+  switch (detectImportInput(t)) {
+    case 'empty':
+      return ''
+    case 'url':
+      return '识别为：订阅链接'
+    case 'links':
+      return `识别为：${countShareLinks(t)} 条分享链接`
+    default:
+      return /^[\w+/=\s-]+$/.test(t) ? '识别为：Base64 订阅内容' : '识别为：配置内容'
+  }
+}
+
+export type ImportErrorKind = 'empty' | 'network' | 'none' | 'other'
+
+/**
+ * What went wrong with a paste import, from the API error (status + message) or an empty
+ * preview: 'empty' = the subscription answered with nothing / 4xx (try another UA),
+ * 'network' = the server could not download it, 'none' = no node links found.
+ */
+export function importErrorKind(err: { status: number, message: string } | null, nodesFound = 0): ImportErrorKind {
+  if (!err)
+    return nodesFound > 0 ? 'other' : 'none'
+  const m = err.message
+  if (err.status === 403 || /订阅内容为空|HTTP 4\d\d/.test(m))
+    return 'empty'
+  if (err.status === 502 || err.status === 504 || /订阅下载失败/.test(m))
+    return 'network'
+  return 'other'
+}
+
+export interface NodeGroup<T> {
+  source: string
+  label: string
+  nodes: T[]
+  /** fastest successful latency in the group (null = none) */
+  fastestMs: number | null
+}
+
+/** Nodes grouped by source (manual nodes last), keeping the given order inside a group. */
+export function groupNodesBySource<T extends Pick<Node, 'source' | 'latencyMs' | 'enabled'>>(nodes: readonly T[]): NodeGroup<T>[] {
+  const m = new Map<string, T[]>()
+  for (const n of nodes) {
+    const k = n.source?.trim() ?? ''
+    m.set(k, [...(m.get(k) ?? []), n])
+  }
+  return [...m.entries()]
+    .sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'zh-CN')))
+    .map(([source, list]) => {
+      let fastestMs: number | null = null
+      for (const n of list) {
+        if (n.enabled && n.latencyMs !== null && n.latencyMs >= 0 && (fastestMs === null || n.latencyMs < fastestMs))
+          fastestMs = n.latencyMs
+      }
+      return { source, label: sourceLabel(source), nodes: list, fastestMs }
+    })
+}

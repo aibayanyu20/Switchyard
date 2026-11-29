@@ -22,6 +22,7 @@ import (
 //	"direct"      connect directly from the server
 //	"block"       reject the connection
 //	"node:<id>"   a Node by its database id, e.g. "node:12"
+//	"relay:<id>"  a Relay (v0.7 中转机) used directly as an exit, e.g. "relay:3"
 //
 // "group:<id>" is reserved for M2 (node groups) and must be rejected by
 // Validate until groups exist.
@@ -48,7 +49,26 @@ func (r OutboundRef) NodeID() (int64, bool) {
 	return id, true
 }
 
-// Validate checks the syntax only (not whether the node exists).
+const relayPrefix = "relay:"
+
+// RelayRef builds a reference to a relay used as an exit (v0.7).
+func RelayRef(id int64) OutboundRef { return OutboundRef(relayPrefix + strconv.FormatInt(id, 10)) }
+
+// RelayID returns the relay id and true when the ref points at a relay
+// (same parsing rules as NodeID).
+func (r OutboundRef) RelayID() (int64, bool) {
+	s, ok := strings.CutPrefix(string(r), relayPrefix)
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+// Validate checks the syntax only (not whether the node / relay exists).
 func (r OutboundRef) Validate() error {
 	switch r {
 	case OutboundDirect, OutboundBlock:
@@ -57,7 +77,10 @@ func (r OutboundRef) Validate() error {
 	if _, ok := r.NodeID(); ok {
 		return nil
 	}
-	return fmt.Errorf("invalid outbound %q: want direct, block or node:<id>", string(r))
+	if _, ok := r.RelayID(); ok {
+		return nil
+	}
+	return fmt.Errorf("invalid outbound %q: want direct, block, node:<id> or relay:<id>", string(r))
 }
 
 // ---------------------------------------------------------------------------
@@ -97,6 +120,14 @@ type Node struct {
 	// UpdateNode ignore it (UpdateNode keeps the stored rules). Outbounds may
 	// reference any existing node, including this node itself.
 	Rules []Rule `json:"rules"`
+	// RelayID (v0.7): when set, the node is dialled THROUGH that relay
+	// (compiled with "detour":"relay-<id>"; the node's server name is then
+	// resolved at the relay). nil = direct. Written by CreateNodes and
+	// UpdateNode (callers that do not intend to change it pass the stored
+	// value) and by SetNodesRelay. Relay status/enabled never change how a
+	// chained node compiles: if the relay is down its connections fail, they
+	// never silently go direct.
+	RelayID *int64 `json:"relayId"`
 	// Last latency test result; nil = never tested. -1 = timed out / failed.
 	LatencyMs *int       `json:"latencyMs"`
 	LatencyAt *time.Time `json:"latencyAt"`
@@ -500,6 +531,11 @@ type Settings struct {
 
 	LogLevel string `json:"logLevel"` // sing-box log level, default "warn"
 
+	// GithubMirror (v0.7) is an optional prefix prepended to GitHub download
+	// URLs (relay sing-box binaries), e.g. "https://ghfast.top/". "" = direct.
+	// Must be "" or an https URL ending with "/".
+	GithubMirror string `json:"githubMirror"`
+
 	// Gateway is the v0.5 旁路由 (side-router) configuration. It is returned
 	// by GET /api/settings but PUT /api/settings IGNORES it (keeps the stored
 	// value); it is changed only by PUT /api/gateway/settings.
@@ -686,6 +722,79 @@ func DefaultSettings() Settings {
 		LogLevel:       "warn",
 		Gateway:        DefaultGatewaySettings(),
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Relays (中转机) — v0.7
+// ---------------------------------------------------------------------------
+
+// RelayStatus is the deploy / health state of a relay.
+type RelayStatus string
+
+const (
+	RelayNew         RelayStatus = "new"         // created / uninstalled, nothing running
+	RelayDeploying   RelayStatus = "deploying"   // a deploy or uninstall job is running
+	RelayReady       RelayStatus = "ready"       // deployed, port reachable at last check
+	RelayFailed      RelayStatus = "failed"      // last deploy failed
+	RelayUnreachable RelayStatus = "unreachable" // deployed, but TCP connect to server:listenPort failed at last check
+)
+
+// RelayAuthType is how Switchyard logs in over SSH: "password" | "key".
+type RelayAuthType string
+
+const (
+	RelayAuthPassword RelayAuthType = "password"
+	RelayAuthKey      RelayAuthType = "key"
+)
+
+const (
+	RelayProtocolSS2022 = "ss2022"
+	RelaySS2022Method   = "2022-blake3-aes-128-gcm"
+	// RelayTagPrefix is the sing-box outbound tag prefix of relays.
+	RelayTagPrefix = "relay-"
+)
+
+// Relay is a VPS owned by the user on which Switchyard deploys a sing-box
+// shadowsocks-2022 server over SSH. Nodes with RelayID go through it, and
+// "relay:<id>" may be used as an exit. Key and Credentials never leave the
+// server (json:"-").
+type Relay struct {
+	ID                 int64         `json:"id"`
+	Name               string        `json:"name"`               // unique, 1–64 runes
+	Host               string        `json:"host"`               // SSH host: hostname or IP, no scheme/port
+	SSHPort            int           `json:"sshPort"`            // default 22
+	SSHUser            string        `json:"sshUser"`            // default "root"
+	AuthType           RelayAuthType `json:"authType"`           // password | key
+	HasCredentials     bool          `json:"hasCredentials"`     // encrypted SSH creds stored
+	HostKeyFingerprint string        `json:"hostKeyFingerprint"` // "SHA256:…", "" = not trusted yet
+	ServerAddress      string        `json:"serverAddress"`      // address the control plane dials for the relay inbound; "" = Host
+	Protocol           string        `json:"protocol"`           // "ss2022"
+	Method             string        `json:"method"`             // RelaySS2022Method
+	ListenPort         int           `json:"listenPort"`         // deployed (or planned) inbound port
+	HasKey             bool          `json:"hasKey"`             // always true after create
+	Status             RelayStatus   `json:"status"`
+	StatusMessage      string        `json:"statusMessage"`  // Chinese, "" when fine
+	Arch               string        `json:"arch"`           // "amd64"|"arm64"|"" (from last deploy)
+	OS                 string        `json:"os"`             // e.g. "Debian GNU/Linux 12 (bookworm)"
+	SingBoxVersion     string        `json:"singBoxVersion"` // deployed version, "" = not deployed
+	DeployedAt         *time.Time    `json:"deployedAt"`
+	LastCheckAt        *time.Time    `json:"lastCheckAt"`
+	LastDelayMs        *int          `json:"lastDelayMs"` // -1 = failed
+	Enabled            bool          `json:"enabled"`
+	CreatedAt          time.Time     `json:"createdAt"`
+	UpdatedAt          time.Time     `json:"updatedAt"`
+	// server-side only
+	Key         string `json:"-"` // base64 of 16 random bytes (ss2022 PSK)
+	Credentials []byte `json:"-"` // sealed SSH credentials (nil = none); HasCredentials = len>0
+}
+
+// DialAddress is the address the control plane dials for the relay inbound:
+// ServerAddress, or Host when it is empty.
+func (r Relay) DialAddress() string {
+	if r.ServerAddress != "" {
+		return r.ServerAddress
+	}
+	return r.Host
 }
 
 // ---------------------------------------------------------------------------

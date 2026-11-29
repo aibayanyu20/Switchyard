@@ -229,14 +229,15 @@ test('formatBytes', () => {
   assert.equal(formatBytes(5 * 1024 ** 3), '5.0 GB')
 })
 
-test('onboarding: gateway mode replaces the server-address step', () => {
+test('onboarding: 旁路由 needs no extra step (v0.8: optional host + 3 steps)', () => {
   const base = { publicHost: '', nodes: 1, devices: 1, checked: true, skipNodes: false }
-  let s = checklistSteps({ ...base, mode: 'gateway', gatewayActive: false })
-  assert.deepEqual(s.map(x => x.key), ['gateway', 'node', 'device', 'check'])
-  assert.equal(currentStep(s), 0)
-  s = checklistSteps({ ...base, mode: 'gateway', gatewayActive: true })
+  let s = checklistSteps(base)
+  assert.deepEqual(s.map(x => x.key), ['node', 'device', 'check'])
   assert.equal(currentStep(s), -1)
-  assert.equal(checklistSteps(base)[0].key, 'host')
+  // a 旁路由 device that sent traffic counts as checked; nothing is done while health is bad
+  s = checklistSteps({ ...base, blocked: true })
+  assert.equal(currentStep(s), 2)
+  assert.equal(checklistSteps({ ...base, needsHost: true })[0]!.key, 'host')
 })
 
 test('wizardDeviceInput carries identifiers and drops the password for gateway devices', () => {
