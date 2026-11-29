@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue'
 import DeadNodeHint from '@/components/common/DeadNodeHint.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
 import { smartInitialOutbound } from '@/utils/layers'
 
 /**
@@ -22,6 +23,9 @@ const model = defineModel<OutboundRef | undefined>('value')
 
 type Kind = 'proxy' | 'direct' | 'block'
 const nodesStore = useNodesStore()
+const relaysStore = useRelaysStore()
+/** nothing 走代理 could go through yet (fresh install): the picker stays empty with a hint */
+const noExit = computed(() => nodesStore.loaded && nodesStore.nodes.length === 0 && relaysStore.loaded && relaysStore.relays.length === 0)
 
 const kindOf = (v: OutboundRef | undefined): Kind => v === 'direct' ? 'direct' : v === 'block' || v === 'drop' ? 'block' : 'proxy'
 const kind = computed(() => kindOf(model.value))
@@ -45,7 +49,13 @@ function setKind(k: Kind) {
     model.value = 'direct'
   else if (k === 'block')
     model.value = 'block'
-  else model.value = lastProxy.value ?? smartInitialOutbound(props.context, props.defaultOutbound, nodesStore.preferredRef)
+  else {
+    // smartInitialOutbound falls back to 'direct' when there is no node yet;
+    // that must not swallow the click: switch to 走代理 with nothing picked
+    // (saving then asks to pick an exit) instead of staying on 直连.
+    const pick = lastProxy.value ?? smartInitialOutbound(props.context, props.defaultOutbound, nodesStore.preferredRef)
+    model.value = kindOf(pick) === 'proxy' ? pick : undefined
+  }
 }
 
 const proxyRef = computed<OutboundRef | undefined>({
@@ -65,6 +75,15 @@ const blockMethod = computed({
       <OutboundSelect v-if="kind === 'proxy'" v-model:value="proxyRef" nodes-only compact :size="size" placeholder="选择走哪个节点" class="sy-ap-select" />
     </div>
     <DeadNodeHint v-if="kind === 'proxy'" v-model:value="proxyRef" />
+    <a-alert v-if="kind === 'proxy' && noExit" type="info" show-icon class="sy-ap-empty">
+      <template #title>
+        还没有可以走的代理：先去
+        <RouterLink :to="{ name: 'nodes' }">节点</RouterLink>
+        导入机场订阅/分享链接，或在
+        <RouterLink :to="{ name: 'servers' }">我的服务器</RouterLink>
+        把自己的 VPS 部署成出口。
+      </template>
+    </a-alert>
     <a-radio-group v-if="kind === 'block' && allowDrop" v-model:value="blockMethod" class="sy-ap-method">
       <a-radio value="block">
         立即断开（默认）
