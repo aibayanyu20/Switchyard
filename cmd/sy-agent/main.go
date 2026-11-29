@@ -8,6 +8,12 @@
 // connection to its user through the matched route rule
 // ("auth_user=s12 => route(direct)"), accumulates byte deltas into hourly
 // buckets and writes them to D/<unix hour>.json. It listens on nothing.
+// Per-connection counters are kept in D/state.json so an agent restart
+// does not re-add the bytes live connections already moved. Bytes of
+// connections that closed between polls are NOT estimated by default
+// (estimateClosed): splitting them by guesswork could charge one
+// subscriber's quota with another's (or unattributed relay) traffic, so
+// usage stays a slight undercount, as the UI says.
 // "export" prints the buckets of hours >= since as JSON lines; the control
 // plane pulls them over SSH and upserts them, so pulls are idempotent.
 package main
@@ -35,11 +41,12 @@ import (
 )
 
 const (
-	pollEvery  = 5 * time.Second
+	pollEvery  = 2 * time.Second
 	flushEvery = 30 * time.Second
 	keepFor    = 35 * 24 * time.Hour
 	maxBody    = 32 << 20
 	maxIPs     = 256 // distinct source IPs tracked per user per hour
+	stateFile  = "state.json"
 )
 
 // UserUsage is one user's usage in one hour.
@@ -86,28 +93,121 @@ type conn struct {
 	} `json:"metadata"`
 }
 
+// snapshot is the body of GET /connections. The totals are cumulative since
+// sing-box started and include connections that have already closed.
+type snapshot struct {
+	UploadTotal   int64  `json:"uploadTotal"`
+	DownloadTotal int64  `json:"downloadTotal"`
+	Connections   []conn `json:"connections"`
+}
+
+// seen tracks one connection; user is "" for connections without auth_user
+// (they still count as attributed traffic when reconciling totals).
 type seen struct {
 	user     string
 	up, down int64
-	gen      int
+	// bytes moved in the poll this connection was last seen in (a proxy for
+	// its tail when it closes)
+	lastUp, lastDown int64
+	gen              int
+}
+
+// persisted per-connection counters (D/state.json).
+type stateConn struct {
+	User string `json:"user"`
+	Up   int64  `json:"up"`
+	Down int64  `json:"down"`
+}
+
+type agentState struct {
+	Saved int64                 `json:"saved"`
+	Conns map[string]*stateConn `json:"conns"`
 }
 
 // Collector accumulates usage; safe for concurrent use.
 type Collector struct {
-	mu      sync.Mutex
-	dir     string
-	now     func() time.Time
-	cur     *Bucket
-	seen    map[string]*seen
-	gen     int
-	lastRX  int64
-	lastTX  int64
-	haveNet bool
-	readNet func() (int64, int64, bool)
+	// estimateClosed splits the uploadTotal/downloadTotal growth that no
+	// live connection explains among users (see reconcileLocked). Off in
+	// production: it can overcharge a quota with unattributed traffic.
+	estimateClosed bool
+
+	mu   sync.Mutex
+	dir  string
+	now  func() time.Time
+	cur  *Bucket
+	seen map[string]*seen
+	gen  int
+	// primed is false until the first snapshot has been taken as a baseline
+	// (only when there are buckets but no state file: the bytes of
+	// connections that were already live may have been counted).
+	primed bool
+	// totals of the previous snapshot; haveTotals is false until a snapshot
+	// with totals has been seen since start (or after a sing-box restart).
+	lastUpTotal, lastDownTotal int64
+	haveTotals                 bool
+	// negative remainders (timing skew between totals and per-connection
+	// counters) carried into the next poll so they net out.
+	carryUp, carryDown int64
+	lastRX             int64
+	lastTX             int64
+	haveNet            bool
+	readNet            func() (int64, int64, bool)
 }
 
 func newCollector(dir string, now func() time.Time) *Collector {
-	return &Collector{dir: dir, now: now, seen: map[string]*seen{}, readNet: netTotals}
+	c := &Collector{dir: dir, now: now, seen: map[string]*seen{}, readNet: netTotals}
+	if st, err := readState(filepath.Join(dir, stateFile)); err == nil {
+		for id, x := range st.Conns {
+			if x != nil {
+				c.seen[id] = &seen{user: x.User, up: x.Up, down: x.Down}
+			}
+		}
+		c.primed = true
+	} else {
+		// no state: count from zero on a fresh install, but take the first
+		// snapshot as a baseline when buckets already exist (upgrade from an
+		// agent without state, or a crash before the first flush)
+		c.primed = !hasBuckets(dir)
+	}
+	return c
+}
+
+func hasBuckets(dir string) bool {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if _, err := strconv.ParseInt(strings.TrimSuffix(e.Name(), ".json"), 10, 64); err == nil && strings.HasSuffix(e.Name(), ".json") {
+			return true
+		}
+	}
+	return false
+}
+
+func readState(p string) (*agentState, error) {
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return nil, err
+	}
+	var st agentState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
+}
+
+func (c *Collector) writeStateLocked() error {
+	st := agentState{Saved: c.now().Unix(), Conns: make(map[string]*stateConn, len(c.seen))}
+	for id, s := range c.seen {
+		st.Conns[id] = &stateConn{User: s.user, Up: s.up, Down: s.down}
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(c.dir, stateFile)
+	if err := os.WriteFile(p+".tmp", data, 0o640); err != nil {
+		return err
+	}
+	return os.Rename(p+".tmp", p)
 }
 
 func hourOf(t time.Time) int64 { return t.Unix() / 3600 * 3600 }
@@ -118,7 +218,11 @@ func (c *Collector) bucketLocked() *Bucket {
 		return c.cur
 	}
 	if c.cur != nil {
-		_ = c.writeLocked(c.cur)
+		// state first, as in Flush: a crash between the two loses bytes
+		// instead of re-adding them after a restart
+		if err := c.writeStateLocked(); err == nil {
+			_ = c.writeLocked(c.cur)
+		}
 	}
 	b, err := readBucket(filepath.Join(c.dir, strconv.FormatInt(h, 10)+".json"))
 	if err != nil {
@@ -133,36 +237,56 @@ func ipHash(ip string) string {
 	return hex.EncodeToString(s[:6])
 }
 
-// Observe folds one connection snapshot into the current hour.
-func (c *Collector) Observe(conns []conn) {
+// Observe folds one connection list (without totals) into the current hour.
+func (c *Collector) Observe(conns []conn) { c.ObserveSnapshot(snapshot{Connections: conns}) }
+
+// ObserveSnapshot folds one /connections snapshot into the current hour.
+func (c *Collector) ObserveSnapshot(snap snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b := c.bucketLocked()
 	c.gen++
-	for _, x := range conns {
-		m := reAuthUser.FindStringSubmatch(x.Rule)
-		if m == nil {
-			continue
-		}
-		user := m[1]
-		u := b.Users[user]
-		if u == nil {
-			u = &UserUsage{}
-			b.Users[user] = u
+	baseline := !c.primed
+	c.primed = true
+	// bytes attributed by per-connection deltas this poll, and the weights
+	// used to share out what the totals say was moved by closed connections
+	var attrUp, attrDown int64
+	wUp, wDown := map[string]int64{}, map[string]int64{}
+	for _, x := range snap.Connections {
+		user := ""
+		if m := reAuthUser.FindStringSubmatch(x.Rule); m != nil {
+			user = m[1]
 		}
 		s, ok := c.seen[x.ID]
-		if !ok {
+		if !ok || s.user != user {
 			s = &seen{user: user}
+			if baseline {
+				s.up, s.down = x.Upload, x.Download
+			}
 			c.seen[x.ID] = s
-			u.Conns++
+			if user != "" && !baseline {
+				c.userLocked(b, user).Conns++
+			}
 		}
-		if d := x.Upload - s.up; d > 0 {
-			u.Up += d
+		var du, dd int64
+		if x.Upload > s.up {
+			du = x.Upload - s.up
 		}
-		if d := x.Download - s.down; d > 0 {
-			u.Down += d
+		if x.Download > s.down {
+			dd = x.Download - s.down
 		}
 		s.up, s.down, s.gen = x.Upload, x.Download, c.gen
+		s.lastUp, s.lastDown = du, dd
+		attrUp += du
+		attrDown += dd
+		wUp[user] += du
+		wDown[user] += dd
+		if user == "" {
+			continue
+		}
+		u := c.userLocked(b, user)
+		u.Up += du
+		u.Down += dd
 		if x.Metadata.SourceIP != "" && len(u.IPs) < maxIPs {
 			h := ipHash(x.Metadata.SourceIP)
 			found := false
@@ -177,10 +301,19 @@ func (c *Collector) Observe(conns []conn) {
 			}
 		}
 	}
+	// connections gone since the previous poll: their last bytes are in the
+	// totals only; weight their owners by what they moved in their last poll
 	for id, s := range c.seen {
 		if s.gen != c.gen {
+			wUp[s.user] += s.lastUp
+			wDown[s.user] += s.lastDown
 			delete(c.seen, id)
 		}
+	}
+	if !baseline && c.estimateClosed {
+		c.reconcileLocked(b, snap, attrUp, attrDown, wUp, wDown)
+	} else if snap.UploadTotal > 0 || snap.DownloadTotal > 0 {
+		c.lastUpTotal, c.lastDownTotal, c.haveTotals = snap.UploadTotal, snap.DownloadTotal, true
 	}
 	if rx, tx, ok := c.readNet(); ok {
 		if c.haveNet && rx >= c.lastRX && tx >= c.lastTX {
@@ -191,12 +324,112 @@ func (c *Collector) Observe(conns []conn) {
 	}
 }
 
+func (c *Collector) userLocked(b *Bucket, user string) *UserUsage {
+	u := b.Users[user]
+	if u == nil {
+		u = &UserUsage{}
+		b.Users[user] = u
+	}
+	return u
+}
+
+// reconcileLocked adds the bytes the snapshot totals grew by beyond what the
+// per-connection deltas explain: connections that closed after their last
+// poll, or opened and closed between two polls. Those bytes have no owner in
+// the snapshot, so they are shared out by this poll's weights (live traffic
+// plus the last-poll bytes of connections that just closed); traffic without
+// auth_user takes its share too, which is then dropped. With no weight at all
+// the hour's per-user totals are used instead.
+func (c *Collector) reconcileLocked(b *Bucket, snap snapshot, attrUp, attrDown int64, wUp, wDown map[string]int64) {
+	if snap.UploadTotal == 0 && snap.DownloadTotal == 0 {
+		return // no totals in this snapshot
+	}
+	if !c.haveTotals || snap.UploadTotal < c.lastUpTotal || snap.DownloadTotal < c.lastDownTotal {
+		// first totals since start (bytes during agent downtime are unknown)
+		// or sing-box restarted: baseline only
+		c.lastUpTotal, c.lastDownTotal, c.haveTotals = snap.UploadTotal, snap.DownloadTotal, true
+		c.carryUp, c.carryDown = 0, 0
+		return
+	}
+	remUp := snap.UploadTotal - c.lastUpTotal - attrUp + c.carryUp
+	remDown := snap.DownloadTotal - c.lastDownTotal - attrDown + c.carryDown
+	c.lastUpTotal, c.lastDownTotal = snap.UploadTotal, snap.DownloadTotal
+	c.carryUp, c.carryDown = min(remUp, 0), min(remDown, 0)
+	if remUp > 0 {
+		for user, n := range share(remUp, c.weights(b, wUp)) {
+			c.userLocked(b, user).Up += n
+		}
+	}
+	if remDown > 0 {
+		for user, n := range share(remDown, c.weights(b, wDown)) {
+			c.userLocked(b, user).Down += n
+		}
+	}
+}
+
+func (c *Collector) weights(b *Bucket, w map[string]int64) map[string]int64 {
+	for _, n := range w {
+		if n > 0 {
+			return w
+		}
+	}
+	h := map[string]int64{}
+	for user, u := range b.Users {
+		h[user] = u.Up + u.Down
+	}
+	return h
+}
+
+// share splits n proportionally to w (exactly, largest weight takes the
+// rounding remainder) and returns the non-empty user shares; the "" share
+// (traffic without auth_user) is left out.
+func share(n int64, w map[string]int64) map[string]int64 {
+	var sum int64
+	keys := make([]string, 0, len(w))
+	for k, v := range w {
+		if v > 0 {
+			sum += v
+			keys = append(keys, k)
+		}
+	}
+	out := map[string]int64{}
+	if sum == 0 {
+		return out
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if w[keys[i]] != w[keys[j]] {
+			return w[keys[i]] > w[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
+	given := int64(0)
+	for _, k := range keys[1:] {
+		// n*w/sum without overflow for large byte counts
+		v := int64(float64(n) * (float64(w[k]) / float64(sum)))
+		out[k] = v
+		given += v
+	}
+	out[keys[0]] = n - given
+	delete(out, "")
+	for k, v := range out {
+		if v <= 0 {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
 // Flush writes the current bucket and prunes old files.
 func (c *Collector) Flush() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.cur == nil {
 		return nil
+	}
+	// state before bucket: a crash in between loses a flush interval of
+	// bytes instead of counting it twice
+	if err := c.writeStateLocked(); err != nil {
+		return err
 	}
 	if err := c.writeLocked(c.cur); err != nil {
 		return err
@@ -274,29 +507,27 @@ func netTotals() (int64, int64, bool) {
 	return rx, tx, true
 }
 
-func poll(ctx context.Context, cl *http.Client, api, secret string) ([]conn, error) {
+func poll(ctx context.Context, cl *http.Client, api, secret string) (snapshot, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+api+"/connections", nil)
 	if err != nil {
-		return nil, err
+		return snapshot{}, err
 	}
 	if secret != "" {
 		req.Header.Set("Authorization", "Bearer "+secret)
 	}
 	resp, err := cl.Do(req)
 	if err != nil {
-		return nil, err
+		return snapshot{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("clash api: %s", resp.Status)
+		return snapshot{}, fmt.Errorf("clash api: %s", resp.Status)
 	}
-	var body struct {
-		Connections []conn `json:"connections"`
-	}
+	var body snapshot
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&body); err != nil {
-		return nil, err
+		return snapshot{}, err
 	}
-	return body.Connections, nil
+	return body, nil
 }
 
 func run(args []string) error {
@@ -327,7 +558,7 @@ func run(args []string) error {
 		case <-ctx.Done():
 			return c.Flush()
 		case <-pt.C:
-			conns, err := poll(ctx, cl, *api, secret)
+			snap, err := poll(ctx, cl, *api, secret)
 			if err != nil {
 				fails++
 				if fails == 1 || fails%60 == 0 {
@@ -336,7 +567,7 @@ func run(args []string) error {
 				continue
 			}
 			fails = 0
-			c.Observe(conns)
+			c.ObserveSnapshot(snap)
 		case <-ft.C:
 			if err := c.Flush(); err != nil {
 				fmt.Fprintln(os.Stderr, "flush:", err)

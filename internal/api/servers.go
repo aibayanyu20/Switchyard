@@ -757,7 +757,8 @@ func (s *Server) runServerDeploy(jctx context.Context, run *relay.Run, req relay
 	}
 	var re *relay.Error
 	errors.As(err, &re)
-	if re != nil && (re.Code == relay.CodeUnreachablePort || re.Code == relay.CodeChainUnreachable) {
+	adopting := req.Legacy != nil
+	if !adopting && re != nil && (re.Code == relay.CodeUnreachablePort || re.Code == relay.CodeChainUnreachable) {
 		// The service runs (Deployed already recorded it): keep the nodes,
 		// mark the server unreachable.
 		_ = s.st.SetRelayCheck(bg, id, -1, s.now().UTC(), model.RelayUnreachable, re.Hint)
@@ -781,7 +782,20 @@ func (s *Server) runServerDeploy(jctx context.Context, run *relay.Run, req relay
 	}
 	msg = relay.Redact(msg, append(req.Credentials.Secrets(), req.Relay.Key)...)
 	msg = run.Redact(msg) // server secrets (incl. material generated during the job)
-	if derr := s.st.SetRelayDeploy(bg, id, store.RelayDeployState{Status: model.RelayFailed, Message: msg}); derr != nil {
+	st := store.RelayDeployState{Status: model.RelayFailed, Message: msg}
+	if adopting {
+		// A failed takeover is rolled back to the old install (even when
+		// only the final reachability check failed), so Switchyard's config
+		// does not run there: undo the deployed mark Deployed wrote, or the
+		// panel would show it deployed and auto-redeploys onto the old
+		// service would follow.
+		if deployed {
+			prev := req.Relay.DeployedAt
+			st.DeployedAt = &prev
+		}
+		st.Message = "接管失败（已尝试恢复旧服务，详见部署记录）：" + msg
+	}
+	if derr := s.st.SetRelayDeploy(bg, id, st); derr != nil {
 		s.log.Warn("server: record failure", "server", id, "err", derr)
 	}
 	s.log.Info("server deploy failed", "server", id, "code", codeOf(err))

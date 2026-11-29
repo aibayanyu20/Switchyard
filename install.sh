@@ -268,10 +268,17 @@ EOF
 	mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
 }
 
-# Read "-flag value" from the ExecStart line of an existing unit.
+# Read "-flag value" or "-flag=value" from the ExecStart line of an existing unit.
 unit_arg() {
 	[ -f "$UNIT_FILE" ] || return 0
-	sed -n "s/^ExecStart=.* $1 \([^ ]*\).*/\1/p" "$UNIT_FILE" | head -n 1
+	sed -n -e "s/^ExecStart=.* $1=\([^ ]*\).*/\1/p" \
+		-e "s/^ExecStart=.* $1 \([^ -][^ ]*\).*/\1/p" "$UNIT_FILE" | head -n 1
+}
+
+# unit_has_flag -flag: the existing unit's ExecStart passes -flag (either form).
+unit_has_flag() {
+	[ -f "$UNIT_FILE" ] || return 1
+	grep -q -e "^ExecStart=.* $1[= ]" -e "^ExecStart=.* $1\$" "$UNIT_FILE"
 }
 
 unit_bin_dir() {
@@ -467,10 +474,22 @@ resolve_settings() {
 	*) LISTEN_ADDR="${LISTEN}:${PORT}" ;;
 	esac
 	# subscription port (v0.10): flag > previous unit > previous conf > 8881
-	old_sub="$(unit_arg -sub-listen 2>/dev/null || true)"
-	old_sub_port="${old_sub##*:}"
-	[ -n "$old_sub" ] || old_sub_port="$(conf_get SUB_PORT 2>/dev/null || true)"
-	SUB_PORT="${USER_SUB_PORT:-${old_sub_port:-8881}}"
+	# ("-sub-listen=" with an empty value means subscriptions were off -> 0)
+	old_sub_port=""
+	if unit_has_flag -sub-listen; then
+		old_sub="$(unit_arg -sub-listen 2>/dev/null || true)"
+		if [ -n "$old_sub" ]; then old_sub_port="${old_sub##*:}"; else old_sub_port=0; fi
+	fi
+	[ -n "$old_sub_port" ] || old_sub_port="$(conf_get SUB_PORT 2>/dev/null || true)"
+	SUB_PORT="${USER_SUB_PORT:-${old_sub_port:-}}"
+	if [ -z "$SUB_PORT" ]; then
+		# default only: never fatal when the panel already sits on 8881 (v0.8 upgrades)
+		SUB_PORT=8881
+		if [ "$PORT" = 8881 ]; then
+			SUB_PORT=8882
+			warn "面板端口占用 8881，订阅端口改用 8882（可用 --sub-port 指定）"
+		fi
+	fi
 	case "$SUB_PORT" in
 	'' | *[!0-9]*) die "订阅端口必须是数字: $SUB_PORT" ;;
 	esac
@@ -995,9 +1014,11 @@ firewall_hint() {
 		[ "${SUB_PORT:-0}" = 0 ] || printf '    ufw allow %s/tcp\n' "$SUB_PORT"
 	elif have firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
 		printf -- '%s\n' "$(printf '%*s' 64 '' | tr ' ' '-')"
-		printf '  防火墙（firewalld 已启用），放行面板和代理端口:\n'
-		printf '    firewall-cmd --permanent --add-port=%s/tcp --add-port=%s/tcp --add-port=%s/udp && firewall-cmd --reload\n' \
-			"$PORT" "$DEFAULT_PROXY_PORT" "$DEFAULT_PROXY_PORT"
+		local sub_arg=''
+		[ "${SUB_PORT:-0}" = 0 ] || sub_arg=" --add-port=${SUB_PORT}/tcp"
+		printf '  防火墙（firewalld 已启用），放行面板、代理和订阅端口:\n'
+		printf '    firewall-cmd --permanent --add-port=%s/tcp --add-port=%s/tcp --add-port=%s/udp%s && firewall-cmd --reload\n' \
+			"$PORT" "$DEFAULT_PROXY_PORT" "$DEFAULT_PROXY_PORT" "$sub_arg"
 	fi
 	return 0
 }

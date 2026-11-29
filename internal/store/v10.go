@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -191,6 +192,27 @@ CREATE TABLE alerts (
 	resolved_at TEXT
 );
 CREATE UNIQUE INDEX alerts_open ON alerts(kind, ref) WHERE resolved_at IS NULL;`
+
+// migrationV10b: subscriber ids are never handed out twice (the table has
+// no AUTOINCREMENT and usage / fetch-log / alert rows outlive a delete, so a
+// reused id would inherit them). subscriber_id_seq is the high-water mark,
+// seeded from every place an id may still be referenced. ext_sub_groups.guess
+// keeps the automatic guess apart from a manual target so "back to auto"
+// can restore it at once.
+const migrationV10b = `
+CREATE TABLE subscriber_id_seq (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	seq INTEGER NOT NULL
+);
+INSERT INTO subscriber_id_seq (id, seq) SELECT 1, MAX(m) FROM (
+	SELECT COALESCE(MAX(id), 0) AS m FROM subscribers
+	UNION ALL SELECT COALESCE(MAX(subscriber_id), 0) FROM usage_hourly
+	UNION ALL SELECT COALESCE(MAX(subscriber_id), 0) FROM usage_daily
+	UNION ALL SELECT COALESCE(MAX(subscriber_id), 0) FROM sub_fetch_log
+	UNION ALL SELECT COALESCE(MAX(CAST(substr(ref, 12) AS INTEGER)), 0) FROM alerts WHERE ref LIKE 'subscriber:%'
+);
+ALTER TABLE ext_sub_groups ADD COLUMN guess TEXT NOT NULL DEFAULT '';
+UPDATE ext_sub_groups SET guess = target WHERE auto = 1;`
 
 func optTimeStr(t *time.Time) any {
 	if t == nil {
@@ -484,10 +506,20 @@ func (s *Store) SaveSubscriber(ctx context.Context, x model.Subscriber) (model.S
 			x.PeriodStart = now()
 		}
 		if x.ID == 0 {
-			res, err := tx.ExecContext(ctx, `INSERT INTO subscribers (name, note, token_sealed, token_hash, rule_profile_id, enabled, expires_at,
+			// Never reuse an id: usage / fetch-log / alert rows of a deleted
+			// subscriber are keyed by it (and the agent user is "s<id>").
+			var id int64
+			if err := tx.QueryRowContext(ctx, `SELECT MAX(COALESCE((SELECT seq FROM subscriber_id_seq WHERE id=1), 0),
+				COALESCE((SELECT MAX(id) FROM subscribers), 0)) + 1`).Scan(&id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO subscriber_id_seq (id, seq) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET seq=excluded.seq`, id); err != nil {
+				return err
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO subscribers (id, name, note, token_sealed, token_hash, rule_profile_id, enabled, expires_at,
 				quota_bytes, quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed, created_at, updated_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				x.Name, x.Note, x.TokenSealed, x.TokenHash, profArg(x.RuleProfileID), b2i(x.Enabled), optTimeStr(x.ExpiresAt),
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				id, x.Name, x.Note, x.TokenSealed, x.TokenHash, profArg(x.RuleProfileID), b2i(x.Enabled), optTimeStr(x.ExpiresAt),
 				x.QuotaBytes, x.QuotaResetDay, fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers),
 				blobArg(x.SecretsSealed), t, t)
 			if err != nil {
@@ -542,17 +574,22 @@ func (s *Store) SetSubscriberPause(ctx context.Context, id int64, reason string,
 	return err
 }
 
-// DeleteSubscriber deletes a subscriber (usage rows are kept for history
-// only until they age out).
+// DeleteSubscriber deletes a subscriber and resolves its open alerts (usage
+// rows are kept for history only until they age out; ids are never reused,
+// see SaveSubscriber, so a later subscriber cannot inherit them).
 func (s *Store) DeleteSubscriber(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM subscribers WHERE id=?`, id)
-	if err != nil {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM subscribers WHERE id=?`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: subscriber %d", ErrNotFound, id)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE ref=? AND resolved_at IS NULL`,
+			fmtTime(now()), "subscriber:"+strconv.FormatInt(id, 10))
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: subscriber %d", ErrNotFound, id)
-	}
-	return nil
+	})
 }
 
 // RecordFetch updates the last fetch of a subscriber and appends the log.
@@ -1329,11 +1366,12 @@ func (s *Store) ApplyExtRefresh(ctx context.Context, id int64, r model.ExtRefres
 			return err
 		}
 		for _, g := range r.Groups {
+			guess := g.Target
 			if o, ok := old[g.Name]; ok && !o.Auto {
 				g.Target, g.Auto = o.Target, false
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO ext_sub_groups (ext_id, name, target, auto, hint) VALUES (?,?,?,?,?)`,
-				id, g.Name, g.Target, b2i(g.Auto), g.Hint); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO ext_sub_groups (ext_id, name, target, auto, hint, guess) VALUES (?,?,?,?,?,?)`,
+				id, g.Name, g.Target, b2i(g.Auto), g.Hint, guess); err != nil {
 				return err
 			}
 		}
@@ -1400,14 +1438,17 @@ func (s *Store) ExtGroups(ctx context.Context, id int64) ([]model.ExtGroup, erro
 	return out, rows.Err()
 }
 
-// SetExtGroupTargets sets user targets (name → target; "" = back to auto
-// with the given fallback guess kept).
+// SetExtGroupTargets sets user targets (name → target; "" = back to auto,
+// restoring the stored automatic guess right away).
 func (s *Store) SetExtGroupTargets(ctx context.Context, id int64, targets map[string]string) error {
 	defer s.ext.invalidate()
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for n, t := range targets {
 			if t == "" {
-				if _, err := tx.ExecContext(ctx, `UPDATE ext_sub_groups SET auto=1 WHERE ext_id=? AND name=?`, id, n); err != nil {
+				// guess is empty only for groups set manually before it was
+				// stored; keep their target until the next refresh re-guesses.
+				if _, err := tx.ExecContext(ctx, `UPDATE ext_sub_groups SET auto=1, target=CASE WHEN guess<>'' THEN guess ELSE target END
+					WHERE ext_id=? AND name=?`, id, n); err != nil {
 					return err
 				}
 				continue

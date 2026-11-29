@@ -30,8 +30,15 @@ const (
 	ChunkItems = 5000
 	// MaxProviderItems caps one rule provider.
 	MaxProviderItems = 100000
-	// MaxRules caps the imported rule lines.
+	// MaxRules caps the imported rule lines, and the converted rules after
+	// RULE-SET expansion.
 	MaxRules = 20000
+	// MaxExpandedItems caps the list items of all converted rules together
+	// (RULE-SET expansion), so a small subscription cannot multiply a big
+	// provider into millions of items.
+	MaxExpandedItems = MaxProviderItems * 4
+	// MaxProviderFetches caps the distinct rule-provider downloads per parse.
+	MaxProviderFetches = 64
 )
 
 // Fetcher downloads a rule provider (url → body).
@@ -73,6 +80,12 @@ func Parse(body string, extID int64, fetch Fetcher) (Result, error) {
 	nodes, errs := linkparse.Parse(body)
 	r.NodeErrors = errs
 	for _, n := range nodes {
+		// node fields end up raw in line-based configs (Quantumult X
+		// [server_local]); a line break there would inject directives
+		if jsonHasLineBreak(n.Outbound) {
+			r.NodeErrors = append(r.NodeErrors, linkparse.LineError{Input: truncRunes(n.Name, 120), Error: "节点参数含有换行等控制字符，已跳过"})
+			continue
+		}
 		r.Nodes = append(r.Nodes, model.ExtNode{Key: NodeKey(n.Outbound), Name: n.Name, Outbound: n.Outbound, ShareLink: n.ShareLink})
 	}
 	if len(r.Nodes) == 0 && len(errs) > 0 {
@@ -94,6 +107,47 @@ func Parse(body string, extID int64, fetch Fetcher) (Result, error) {
 		}
 	}
 	return r, nil
+}
+
+// jsonHasLineBreak reports whether any string value of an outbound (other
+// than its tag, which is cleaned separately) contains \r, \n or NUL.
+func jsonHasLineBreak(raw json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	var walk func(v any, key string) bool
+	walk = func(v any, key string) bool {
+		switch x := v.(type) {
+		case string:
+			return key != "tag" && strings.ContainsAny(x, "\r\n\x00")
+		case map[string]any:
+			for k, e := range x {
+				if walk(e, k) {
+					return true
+				}
+			}
+		case []any:
+			for _, e := range x {
+				if walk(e, key) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(v, "")
+}
+
+func truncRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+func matchItems(m model.RuleMatch) int {
+	return len(m.Domain) + len(m.DomainSuffix) + len(m.DomainKeyword) + len(m.DomainRegex) + len(m.IPCIDR) + len(m.Geosite) + len(m.GeoIP)
 }
 
 func looksYAML(s string) bool {
@@ -250,11 +304,19 @@ func parseClashRules(body string, extID int64, self string, fetch Fetcher, r *Re
 	// providers
 	provMatches := map[string][]model.RuleMatch{}
 	provWarn := map[string]string{}
+	type fetchedProv struct {
+		ms []model.RuleMatch
+		w  string
+	}
+	fetched := map[string]fetchedProv{} // by url+behavior+format
 	names := make([]string, 0, len(doc.RuleProviders))
 	for n := range doc.RuleProviders {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	if len(doc.Rules) > MaxRules {
+		doc.Rules = doc.Rules[:MaxRules]
+	}
 	usedProv := map[string]bool{}
 	for _, l := range doc.Rules {
 		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(l)), "RULE-SET,") {
@@ -292,23 +354,39 @@ func parseClashRules(body string, extID int64, self string, fetch Fetcher, r *Re
 		case fetch == nil:
 			provWarn[n] = "规则集未下载"
 		default:
-			text, err := fetch(p.URL)
-			if err != nil {
-				provWarn[n] = "规则集下载失败：" + err.Error()
+			key := p.URL + "\x00" + p.Behavior + "\x00" + p.Format
+			if c, ok := fetched[key]; ok {
+				provMatches[n], provWarn[n] = c.ms, c.w
 				continue
 			}
-			ms, w := ProviderMatches(text, p.Behavior, p.Format)
-			provMatches[n], provWarn[n] = ms, w
+			if len(fetched) >= MaxProviderFetches {
+				provWarn[n] = fmt.Sprintf("规则集数量过多（最多下载 %d 个），未下载", MaxProviderFetches)
+				continue
+			}
+			var c fetchedProv
+			if text, err := fetch(p.URL); err != nil {
+				c.w = "规则集下载失败：" + err.Error()
+			} else {
+				c.ms, c.w = ProviderMatches(text, p.Behavior, p.Format)
+			}
+			fetched[key] = c
+			provMatches[n], provWarn[n] = c.ms, c.w
 		}
 	}
 	var used []string
-	if len(doc.Rules) > MaxRules {
-		doc.Rules = doc.Rules[:MaxRules]
-	}
+	items := 0
+	expanded := map[[2]string]bool{} // (provider, policy) already expanded
+	full := func(n int) bool { return len(r.Rules) >= MaxRules || items+n > MaxExpandedItems }
+	const fullWarn = "转换后的规则过多，后面的规则已忽略"
+rules:
 	for _, line := range doc.Rules {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
+		}
+		if full(0) {
+			r.Rules = append(r.Rules, model.ExtRule{Raw: line, Warning: fullWarn})
+			break
 		}
 		typ, _, _ := strings.Cut(line, ",")
 		typ = strings.ToUpper(strings.TrimSpace(typ))
@@ -329,6 +407,12 @@ func parseClashRules(body string, extID int64, self string, fetch Fetcher, r *Re
 			name, pol := strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
 			used = append(used, pol)
 			ms := provMatches[name]
+			if len(ms) > 0 && expanded[[2]string{name, pol}] {
+				// a repeated reference cannot match anything the first did not
+				r.Rules = append(r.Rules, model.ExtRule{Raw: line, Group: pol, Warning: "重复引用同一规则集，已跳过"})
+				continue
+			}
+			expanded[[2]string{name, pol}] = true
 			if len(ms) == 0 {
 				w := provWarn[name]
 				if w == "" {
@@ -346,6 +430,12 @@ func parseClashRules(body string, extID int64, self string, fetch Fetcher, r *Re
 				warn := ""
 				if i == 0 {
 					warn = provWarn[name]
+				}
+				if n := matchItems(m); full(n) {
+					r.Rules = append(r.Rules, model.ExtRule{Raw: raw, Group: pol, Warning: fullWarn})
+					break rules
+				} else {
+					items += n
 				}
 				r.Rules = append(r.Rules, model.ExtRule{Raw: raw, Match: &m, Group: pol, Warning: warn})
 			}

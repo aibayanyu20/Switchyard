@@ -8,10 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +30,9 @@ const (
 	maxExtInterval      = 7 * 24 * 60
 	extCheckEvery       = time.Minute
 	maxProviderDownload = 8 << 20
+	// provider stage of one refresh: total bytes and wall time
+	maxProviderTotal   = maxProviderDownload * 4
+	providerStageLimit = 2 * time.Minute
 )
 
 // maskURL hides the secret parts of a subscription URL.
@@ -329,6 +335,42 @@ func (s *Server) handleExternalSubGroups(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"groups": groups, "apply": apply})
 }
 
+const msgProviderHost = "规则集下载地址不能是本机或链路本地地址"
+
+// fetchProvider downloads one rule provider of an external subscription.
+// Every connection (redirects and DNS names included) is checked against
+// compiler.PublicRuleSetHost on the dialed IP; a blocked dial is cancelled
+// and never returns a connection, so no request is sent (at most a SYN).
+func fetchProvider(ctx context.Context, u *url.URL, ua string) (string, error) {
+	fctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var blocked atomic.Bool
+	fctx = httptrace.WithClientTrace(fctx, &httptrace.ClientTrace{
+		ConnectStart: func(_, addr string) {
+			h, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				h = addr
+			}
+			if !compiler.PublicRuleSetHost(h) {
+				blocked.Store(true)
+				cancel() // the dial fails once its context is done
+			}
+		},
+	})
+	b, _, err := fetchSubscription(fctx, u, ua)
+	if blocked.Load() {
+		return "", errors.New(msgProviderHost)
+	}
+	if err != nil {
+		var fe *fetchError
+		if errors.As(err, &fe) {
+			return "", errors.New(fe.msg)
+		}
+		return "", err
+	}
+	return b, nil
+}
+
 // refreshExternal downloads, parses and stores subscription id, then
 // applies the local config.
 func (s *Server) refreshExternal(ctx context.Context, id int64) (model.ExtRefreshResult, error) {
@@ -369,18 +411,32 @@ func (s *Server) refreshExternal(ctx context.Context, id int64) (model.ExtRefres
 	if err != nil {
 		return fail(err)
 	}
+	// Rule-provider URLs come from the third-party content: bound the
+	// stage (time, bytes) and keep them off loopback / link-local hosts
+	// like the user's own rule sets (compiler.PublicRuleSetHost).
+	pctx, pcancel := context.WithTimeout(ctx, providerStageLimit)
+	defer pcancel()
+	provTotal := 0
 	fetch := func(pu string) (string, error) {
 		pu2, err := validSubURL(pu)
 		if err != nil {
 			return "", err
 		}
-		b, _, err := fetchSubscription(ctx, pu2, ua)
+		if !compiler.PublicRuleSetHost(pu2.Hostname()) {
+			return "", errors.New(msgProviderHost)
+		}
+		if pctx.Err() != nil {
+			return "", errors.New("规则集下载总时间超过 2 分钟，未下载")
+		}
+		if provTotal >= maxProviderTotal {
+			return "", fmt.Errorf("规则集总大小超过 %d MB，未下载", maxProviderTotal>>20)
+		}
+		b, err := fetchProvider(pctx, pu2, ua)
 		if err != nil {
-			var fe *fetchError
-			if errors.As(err, &fe) {
-				return "", errors.New(fe.msg)
-			}
 			return "", err
+		}
+		if provTotal += len(b); provTotal > maxProviderTotal {
+			return "", fmt.Errorf("规则集总大小超过 %d MB，未下载", maxProviderTotal>>20)
 		}
 		return b, nil
 	}

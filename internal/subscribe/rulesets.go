@@ -66,6 +66,10 @@ var ListFormats = []string{"clash", "shadowrocket", "quanx"}
 func RuleSetList(src RuleSetSource, format string) (body []byte, skipped int, err error) {
 	var b strings.Builder
 	write := func(kind, v string) {
+		if hasLineBreak(v) {
+			skipped++ // would inject extra lines
+			return
+		}
 		switch format {
 		case "clash", "shadowrocket":
 			b.WriteString(kind + "," + v + "\n")

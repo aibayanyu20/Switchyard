@@ -167,6 +167,8 @@ var migrations = []string{
 	CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL;`,
 	// v0.10: subscribers, rule profiles, external subscriptions, usage (v10.go).
 	migrationV10,
+	// v0.10.1: never-reused subscriber ids + external group guesses (v10.go).
+	migrationV10b,
 }
 
 const (

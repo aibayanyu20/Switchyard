@@ -44,42 +44,88 @@ var (
 		subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
 )
 
+// subLimMaxIPs: above this many tracked IPs the limiter sweeps expired
+// entries early (at most once a second); subLimHardCap: a new IP is refused
+// while this many IPs still have live entries (fail closed, never evict a
+// live, possibly throttled, entry).
+const (
+	subLimMaxIPs  = 10000
+	subLimHardCap = 50000
+)
+
 type subLimiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
-	fail map[string][]time.Time
+	mu        sync.Mutex
+	hits      map[string][]time.Time
+	fail      map[string][]time.Time
+	lastSweep time.Time
+}
+
+func pruneWindow(ts []time.Time, now time.Time) []time.Time {
+	out := ts[:0]
+	for _, t := range ts {
+		if now.Sub(t) < subRateWindow {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (l *subLimiter) init() {
+	if l.hits == nil {
+		l.hits = map[string][]time.Time{}
+	}
+	if l.fail == nil {
+		l.fail = map[string][]time.Time{}
+	}
+}
+
+// sweep drops every entry whose timestamps are all outside the window.
+func (l *subLimiter) sweep(now time.Time) {
+	l.lastSweep = now
+	for _, m := range []map[string][]time.Time{l.hits, l.fail} {
+		for k, ts := range m {
+			if ts = pruneWindow(ts, now); len(ts) == 0 {
+				delete(m, k)
+			} else {
+				m[k] = ts
+			}
+		}
+	}
 }
 
 func (l *subLimiter) allow(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.hits == nil {
-		l.hits, l.fail = map[string][]time.Time{}, map[string][]time.Time{}
+	l.init()
+	since := now.Sub(l.lastSweep)
+	if since >= subRateWindow || since < 0 ||
+		((len(l.hits) > subLimMaxIPs || len(l.fail) > subLimMaxIPs) && since >= time.Second) {
+		l.sweep(now)
 	}
-	prune := func(ts []time.Time) []time.Time {
-		out := ts[:0]
-		for _, t := range ts {
-			if now.Sub(t) < subRateWindow {
-				out = append(out, t)
-			}
-		}
-		return out
+	if _, known := l.hits[ip]; !known && len(l.hits) >= subLimHardCap {
+		return false
 	}
-	l.hits[ip] = append(prune(l.hits[ip]), now)
-	l.fail[ip] = prune(l.fail[ip])
-	if len(l.hits) > 10000 { // bound memory
-		for k := range l.hits {
-			delete(l.hits, k)
-			break
-		}
+	h := pruneWindow(l.hits[ip], now)
+	if len(h) <= subRateMax { // over the limit already: no need to grow
+		h = append(h, now)
 	}
-	return len(l.hits[ip]) <= subRateMax && len(l.fail[ip]) < subFailMax
+	l.hits[ip] = h
+	f := pruneWindow(l.fail[ip], now)
+	if len(f) == 0 {
+		delete(l.fail, ip)
+	} else {
+		l.fail[ip] = f
+	}
+	return len(h) <= subRateMax && len(f) < subFailMax
 }
 
 func (l *subLimiter) failed(ip string, now time.Time) {
 	l.mu.Lock()
-	l.fail[ip] = append(l.fail[ip], now)
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	l.init()
+	if f := l.fail[ip]; len(f) < subFailMax { // enough to block; keep it bounded
+		l.fail[ip] = append(f, now)
+	}
 }
 
 // SubHandler is the handler of the subscription port.
@@ -193,7 +239,8 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
 func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
-	if _, _, ok := s.subLookup(w, r); !ok {
+	x, tok, ok := s.subLookup(w, r)
+	if !ok {
 		return
 	}
 	m := reRuleFile.FindStringSubmatch(r.PathValue("file"))
@@ -202,6 +249,16 @@ func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, format := m[1], m[3]
+	// only the rule sets this subscriber's own rules reference
+	p, err := s.buildProfile(r.Context(), x, "", tok)
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !profileRuleSetNames(p.Rules)[name] {
+		http.NotFound(w, r)
+		return
+	}
 	src, err := s.rulesetSource(r.Context(), name)
 	if err != nil {
 		s.log.Info("subscription: rule set", "name", name, "err", err)
@@ -228,29 +285,92 @@ func (s *Server) rulesetDir() string {
 	return filepath.Join(s.dataDir, "subscribe", "rulesets")
 }
 
+// profileRuleSetNames is the set of rule-set files ("geosite-<n>",
+// "user-<n>") the rules reference, the names the renderers put in the
+// rule-set URLs. External provider sets are not served here.
+func profileRuleSetNames(rules []subscribe.Rule) map[string]bool {
+	out := map[string]bool{}
+	var walk func(m model.RuleMatch)
+	walk = func(m model.RuleMatch) {
+		for _, g := range m.Geosite {
+			out["geosite-"+g] = true
+		}
+		for _, n := range m.RuleSet {
+			if !strings.HasPrefix(n, subscribe.ExtSetPrefix) {
+				out["user-"+n] = true
+			}
+		}
+		if m.Logical != nil {
+			for _, c := range m.Logical.Rules {
+				walk(c)
+			}
+		}
+	}
+	for _, r := range rules {
+		walk(r.Match)
+	}
+	return out
+}
+
+// rulesetLocks serialises refreshes per cache file (key: cache path) so a
+// slow download of one name never blocks the others; rulesetFailed
+// remembers a failed refresh for rulesetRetry.
+var (
+	rulesetLocks  sync.Map // string → *sync.Mutex
+	rulesetFailed sync.Map // string → time.Time
+)
+
+const rulesetRetry = time.Minute
+
+func readFreshRuleset(cache string) ([]byte, bool) {
+	fi, err := os.Stat(cache)
+	if err != nil || time.Since(fi.ModTime()) >= rulesetTTL {
+		return nil, false
+	}
+	b, err := os.ReadFile(cache)
+	return b, err == nil
+}
+
 // rulesetSource returns the rule-set source of name ("geosite-<n>" or
 // "user-<n>"), downloading / decompiling at most once per rulesetTTL; a
 // stale copy is served when a refresh fails.
 func (s *Server) rulesetSource(ctx context.Context, name string) (subscribe.RuleSetSource, error) {
-	s.rsMu.Lock()
-	defer s.rsMu.Unlock()
 	dir := s.rulesetDir()
-	_ = os.MkdirAll(dir, 0o700)
 	cache := filepath.Join(dir, name+".json")
-	if fi, err := os.Stat(cache); err == nil && time.Since(fi.ModTime()) < rulesetTTL {
-		if b, err := os.ReadFile(cache); err == nil {
-			return subscribe.ParseRuleSetSource(b)
-		}
+	// fresh copy: no lock (writes are tmp + rename)
+	if b, ok := readFreshRuleset(cache); ok {
+		return subscribe.ParseRuleSetSource(b)
 	}
-	b, err := s.fetchRulesetSource(ctx, name, dir)
-	if err != nil {
+	mv, _ := rulesetLocks.LoadOrStore(cache, &sync.Mutex{})
+	mu := mv.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+	// refreshed while we waited
+	if b, ok := readFreshRuleset(cache); ok {
+		return subscribe.ParseRuleSetSource(b)
+	}
+	stale := func(err error) (subscribe.RuleSetSource, error) {
 		if old, rerr := os.ReadFile(cache); rerr == nil {
 			return subscribe.ParseRuleSetSource(old)
 		}
 		return subscribe.RuleSetSource{}, err
 	}
-	_ = os.WriteFile(cache+".tmp", b, 0o600)
-	_ = os.Rename(cache+".tmp", cache)
+	if t, ok := rulesetFailed.Load(cache); ok && time.Since(t.(time.Time)) < rulesetRetry {
+		return stale(errors.New("规则集刚刚下载失败，稍后再试"))
+	}
+	_ = os.MkdirAll(dir, 0o700)
+	b, err := s.fetchRulesetSource(ctx, name, dir)
+	if err != nil {
+		if ctx.Err() == nil { // a client hanging up is not a failure of the set
+			rulesetFailed.Store(cache, time.Now())
+		}
+		return stale(err)
+	}
+	rulesetFailed.Delete(cache)
+	tmp := cache + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, cache)
+	}
 	return subscribe.ParseRuleSetSource(b)
 }
 

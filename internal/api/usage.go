@@ -173,14 +173,17 @@ func periodStartFor(now time.Time, d int) time.Time {
 // evaluateUsage applies quota resets / pauses and refreshes the alerts.
 func (s *Server) evaluateUsage(ctx context.Context) {
 	now := s.now().UTC()
-	subs, err := s.st.ListSubscribers(ctx)
-	if err != nil {
-		return
-	}
 	peaks, _ := s.st.PeakIPs(ctx, now.Add(-24*time.Hour))
 	fetchIPs, _ := s.st.FetchIPsSince(ctx, now.Add(-24*time.Hour))
 	changed := false
+	// Read the subscribers under s.mu (the lock handleUpdateSubscriber holds)
+	// so pause / reset decisions never act on a copy an admin edit outdated.
 	s.mu.Lock()
+	subs, err := s.st.ListSubscribers(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return
+	}
 	for _, x := range subs {
 		ref := subRef(x.ID)
 		if x.QuotaResetDay > 0 {

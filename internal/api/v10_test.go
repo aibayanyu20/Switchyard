@@ -368,6 +368,16 @@ func TestV10RuleSetEndpoint(t *testing.T) {
 	}
 	var sub subscriberView
 	e.mustStatus(e.do("POST", "/api/subscribers", map[string]any{"name": "bob"}), 201).json(t, &sub)
+	// only sets bob's own rules reference are served
+	e.srv.dataDir = t.TempDir()
+	prof, err := e.st.GetRuleProfile(ctx, *sub.RuleProfileID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof.Rules = append(prof.Rules, model.ProfileRule{Enabled: true, Match: model.RuleMatch{RuleSet: []string{"work"}}, Target: "direct"})
+	if _, err := e.st.SaveRuleProfile(ctx, prof); err != nil {
+		t.Fatal(err)
+	}
 	ts := httptest.NewServer(e.srv.SubHandler())
 	defer ts.Close()
 	for f, want := range map[string]string{"clash": "DOMAIN-SUFFIX,corp.example\n", "quanx": "IP-CIDR,10.8.0.0/16,proxy\n"} {

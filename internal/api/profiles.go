@@ -219,9 +219,28 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 			key = x.Key
 		}
 	}
-	// one subscriber per old password, carrying it on this server only
-	var created []string
+	// one subscriber per old password, carrying it on this server only;
+	// passwords already held on this inbound (a repeated adopt after a
+	// failed deploy) are skipped, so retries create no duplicates.
+	subs, err := s.st.ListSubscribers(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	have := map[string]bool{}
+	ck := relay.CredKey(saved.ID, key)
+	for _, x := range subs {
+		if pw := s.storedCreds(x)[ck].Password; pw != "" {
+			have[pw] = true
+		}
+	}
+	created, existing := []string{}, 0
 	for i, pw := range l.Passwords {
+		if have[pw] {
+			existing++
+			continue
+		}
+		have[pw] = true
 		name := fmt.Sprintf("旧客户端（%s）", saved.Name)
 		if len(l.Passwords) > 1 {
 			name = fmt.Sprintf("旧客户端 %d（%s）", i+1, saved.Name)
@@ -252,6 +271,7 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 		created = append(created, name)
 	}
 	out["created"] = created
+	out["existing"] = existing
 	out["inboundKey"] = key
 	writeJSON(w, http.StatusOK, out)
 }

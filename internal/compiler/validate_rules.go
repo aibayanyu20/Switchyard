@@ -159,6 +159,9 @@ func (v *validator) validateMatch(mc *matchCtx, m model.RuleMatch, depth int, he
 				v.add("%s: %s 不能为空", where, label)
 			} else if len(s) > maxDomainItemLen {
 				v.add("%s: %s 太长（最多 %d 个字符）", where, label, maxDomainItemLen)
+			} else if strings.ContainsAny(s, "\r\n\x00") {
+				// would break out of its line in Shadowrocket / Quantumult X configs
+				v.add("%s: %s 含有换行等控制字符", where, label)
 			}
 		}
 	}
@@ -344,6 +347,10 @@ func publicRuleSetHost(h string) bool {
 	a = a.Unmap()
 	return !(a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast() || a.IsInterfaceLocalMulticast())
 }
+
+// PublicRuleSetHost exports publicRuleSetHost for other rule-set download
+// paths (rule providers of external subscriptions).
+func PublicRuleSetHost(h string) bool { return publicRuleSetHost(h) }
 
 // ValidateMatch validates one rule match as a node / global layer rule
 // would be (rule sets must be in sets). Used for imported external rules

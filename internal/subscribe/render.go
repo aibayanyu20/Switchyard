@@ -264,7 +264,12 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 			w.rule(ru, "Shadowrocket 的组合规则里不能使用规则集，整条规则已跳过")
 			continue
 		}
-		for _, l := range surgeLines(ru, pol, atomFn, w, "Shadowrocket") {
+		lines := surgeLines(ru, pol, atomFn, w, "Shadowrocket")
+		if anyLineBreak(lines) {
+			w.rule(ru, "规则内容含有换行等控制字符，整条规则已跳过")
+			continue
+		}
+		for _, l := range lines {
 			b.WriteString(l + "\n")
 		}
 	}
@@ -274,6 +279,19 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	fmt.Fprintf(&b, "FINAL,%s\n", fin)
 	return []byte(b.String())
+}
+
+// hasLineBreak reports whether s would break out of its line in a
+// line-based config (Shadowrocket / Quantumult X / rule lists).
+func hasLineBreak(s string) bool { return strings.ContainsAny(s, "\r\n\x00") }
+
+func anyLineBreak(l []string) bool {
+	for _, s := range l {
+		if hasLineBreak(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasSetAtom(e expr) bool {
@@ -297,6 +315,10 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	kept := map[string]bool{}
 	for _, p := range r.allProxies() {
 		if l, ok := quanxProxy(p, w); ok {
+			if hasLineBreak(l) {
+				w.proxy(p.Name, "节点参数含有换行等控制字符，Quantumult X 配置里已跳过这个节点")
+				continue
+			}
 			srv = append(srv, l)
 			kept[p.Name] = true
 		}
@@ -362,6 +384,12 @@ func renderQuanX(r *resolved, w *warner) []byte {
 		}
 		if bad != "" {
 			w.rule(ru, "%s，整条规则已跳过", bad)
+			continue
+		}
+		// defense in depth: a line break inside a value would start new
+		// sections / directives in this line-based config
+		if anyLineBreak(lines) || anyLineBreak(sets) {
+			w.rule(ru, "规则内容含有换行等控制字符，整条规则已跳过")
 			continue
 		}
 		if len(sets) > 0 && !mixedWarned {
