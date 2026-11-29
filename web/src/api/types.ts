@@ -417,3 +417,105 @@ export interface GatewayClientsResponse {
   active: boolean
   clients: DiscoveredClient[]
 }
+
+// ---- routing topology (docs/API.md "Routing topology") ----
+
+export interface TopoStats {
+  connections: number
+  /** bytes of currently open connections */
+  upload: number
+  download: number
+  /** bytes/s, approximate (since the previous poll) */
+  upRate: number
+  downRate: number
+}
+
+export interface TopoLive {
+  available: boolean
+  polledAt: string | null
+  intervalSec: number
+  /** live connections whose outbound could not be mapped */
+  unmapped: number
+}
+
+export type TopoInboundId = 'proxy' | 'gateway'
+
+export interface TopoInbound {
+  id: TopoInboundId
+  label: string
+  listen: string
+  port?: number
+  enabled: boolean
+  active: boolean
+  error: string
+}
+
+export type TopoRouteLayer = Exclude<ExplainLayer, 'builtin'>
+
+export interface TopoRoute {
+  outbound: OutboundRef
+  layer: TopoRouteLayer
+  /** enabled rules of that layer pointing there; 0 for default */
+  rules: number
+  /** effective index of the first such rule; -1 for default */
+  first: number
+}
+
+export type TopoVia = 'proxy' | 'gateway'
+
+export interface TopoFlow extends TopoStats {
+  outbound: OutboundRef
+  via: TopoVia
+}
+
+export type TopoClientMode = 'proxy' | 'gateway' | 'both'
+
+export interface TopoClient {
+  /** "device:<id>" | "discovered:<ip>" | "unknown" */
+  id: string
+  kind: 'device' | 'discovered' | 'unknown'
+  deviceId?: number
+  name: string
+  username?: string
+  mode: TopoClientMode
+  enabled: boolean
+  online: boolean
+  sourceIp?: string
+  mac?: string
+  inbounds: TopoInboundId[]
+  routes: TopoRoute[]
+  live: TopoFlow[]
+  totals: TopoStats
+}
+
+export interface TopoOutbound {
+  ref: OutboundRef
+  kind: 'direct' | 'block' | 'node'
+  label: string
+  nodeId?: number
+  enabled: boolean
+  missing: boolean
+  protocol?: string
+  latencyMs: number | null
+  /** distinct clients with a static route to it */
+  clients: number
+  totals: TopoStats
+}
+
+export interface TopoSummary {
+  devices: number
+  online: number
+  discovered: number
+  discoveredHidden: number
+  nodes: number
+  unusedNodes: number
+  totals: TopoStats
+}
+
+export interface TopologyResponse {
+  live: TopoLive
+  inbounds: TopoInbound[]
+  clients: TopoClient[]
+  outbounds: TopoOutbound[]
+  summary: TopoSummary
+}

@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"switchyard/internal/compiler"
 	"switchyard/internal/model"
 )
 
@@ -55,6 +56,8 @@ type clashConnections struct {
 }
 
 type clashConnection struct {
+	ID       string        `json:"id"`
+	Chains   []string      `json:"chains"`
 	Upload   int64         `json:"upload"`
 	Download int64         `json:"download"`
 	Rule     string        `json:"rule"`
@@ -70,6 +73,31 @@ type clashMetadata struct {
 }
 
 func (c clashConnection) captured() bool { return strings.HasPrefix(c.Metadata.Type, "tun/") }
+
+var (
+	reConnOutTag  = regexp.MustCompile(`^(direct|block|node-[1-9][0-9]*)$`)
+	reRouteTarget = regexp.MustCompile(`=> route\(([^)]+)\)$`)
+	reRejectRule  = regexp.MustCompile(`=> reject$`)
+)
+
+// outboundTag returns the sing-box outbound tag a connection leaves
+// through: the first chain element that is one of ours (chain order does
+// not matter), else the route(...) target of the matched rule ("=> reject"
+// counts as "block"), else "".
+func (c clashConnection) outboundTag() string {
+	for _, ch := range c.Chains {
+		if reConnOutTag.MatchString(ch) {
+			return ch
+		}
+	}
+	if m := reRouteTarget.FindStringSubmatch(c.Rule); m != nil {
+		return m[1]
+	}
+	if reRejectRule.MatchString(c.Rule) {
+		return "block"
+	}
+	return ""
+}
 
 // userFromRule returns the device username a connection belongs to.
 func userFromRule(rule string) (string, bool) {
@@ -158,12 +186,36 @@ type activityTracker struct {
 	gwActive   bool                 // last poll saw the gateway as active
 
 	discovered map[netip.Addr]*model.DiscoveredClient
+
+	// Topology (GET /api/topology): per client→outbound flows of the last
+	// poll, with approximate rates from per-connection byte deltas.
+	flows    map[flowKey]*flowStat
+	prevConn map[string][2]int64 // conn id -> {upload, download} at last poll
+	prevAt   time.Time
+	polledAt time.Time
+	unmapped int // live conns whose outbound tag could not be mapped
+}
+
+// flowKey identifies one live flow. client: "u:<username>" | "ip:<addr>";
+// out: model.OutboundRef string; via: "proxy" | "gateway".
+type flowKey struct{ client, out, via string }
+
+// flowConn is one attributed live connection of a poll.
+type flowConn struct {
+	key flowKey
+	c   clashConnection
+}
+
+type flowStat struct {
+	conns                      int
+	up, down, upRate, downRate int64
 }
 
 func newActivityTracker() *activityTracker {
 	return &activityTracker{live: map[string]liveStats{}, lastSeen: map[string]time.Time{},
 		gwLive: map[string]liveStats{}, gwLastSeen: map[string]time.Time{}, gwSource: map[string]string{},
-		discovered: map[netip.Addr]*model.DiscoveredClient{}}
+		discovered: map[netip.Addr]*model.DiscoveredClient{},
+		flows:      map[flowKey]*flowStat{}, prevConn: map[string][2]int64{}}
 }
 
 // record stores one successful poll taken at now (proxy attribution only).
@@ -179,6 +231,18 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 	gwSource := map[string]string{}
 	disc := map[netip.Addr]*liveStats{}
 	unattributed := 0
+	// Flows are built in the same pass; the per-connection byte deltas
+	// against the previous poll need prevConn, read under the lock.
+	var fcs []flowConn
+	unmapped := 0
+	addFlow := func(client, via string, c clashConnection) {
+		ref, ok := compiler.RefFromTag(c.outboundTag())
+		if !ok {
+			unmapped++
+			return
+		}
+		fcs = append(fcs, flowConn{flowKey{client, string(ref), via}, c})
+	}
 	for _, c := range conns {
 		if c.captured() {
 			// Captured (tun) connections are never "unattributed proxy
@@ -196,6 +260,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 				l.add(c)
 				gwLive[u] = l
 				gwSource[u] = ip.String()
+				addFlow("u:"+u, string(model.PathGateway), c)
 				continue
 			}
 			if gw.inLAN(ip) {
@@ -205,6 +270,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 					disc[ip] = l
 				}
 				l.add(c)
+				addFlow("ip:"+ip.String(), string(model.PathGateway), c)
 			}
 			continue
 		}
@@ -220,6 +286,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 		l := live[u]
 		l.add(c)
 		live[u] = l
+		addFlow("u:"+u, string(model.PathProxy), c)
 	}
 	var leases map[netip.Addr]string
 	if gw != nil && len(disc) > 0 && gw.leases != nil {
@@ -232,6 +299,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 	a.live = live
 	a.gwLive = gwLive
 	a.gwActive = gw != nil
+	a.recordFlows(now, fcs, unmapped)
 	for u := range live {
 		a.lastSeen[u] = now
 	}
@@ -282,6 +350,45 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 	}
 }
 
+// recordFlows replaces the flow state with one poll's attributed
+// connections. Rates are byte deltas per connection id since the previous
+// poll divided by the elapsed time (0 on the first poll). Must be called
+// with a.mu held.
+func (a *activityTracker) recordFlows(now time.Time, fcs []flowConn, unmapped int) {
+	el := now.Sub(a.prevAt).Seconds()
+	rated := !a.prevAt.IsZero() && el > 0
+	flows := map[flowKey]*flowStat{}
+	prev := make(map[string][2]int64, len(fcs))
+	for _, f := range fcs {
+		st := flows[f.key]
+		if st == nil {
+			st = &flowStat{}
+			flows[f.key] = st
+		}
+		up, down := max(f.c.Upload, 0), max(f.c.Download, 0)
+		st.conns++
+		st.up += up
+		st.down += down
+		if f.c.ID == "" {
+			continue
+		}
+		dUp, dDown := up, down
+		if p, ok := a.prevConn[f.c.ID]; ok {
+			dUp, dDown = max(up-p[0], 0), max(down-p[1], 0)
+		}
+		if rated {
+			st.upRate += int64(float64(dUp) / el)
+			st.downRate += int64(float64(dDown) / el)
+		}
+		prev[f.c.ID] = [2]int64{up, down}
+	}
+	a.flows = flows
+	a.prevConn = prev
+	a.unmapped = unmapped
+	a.prevAt = now
+	a.polledAt = now
+}
+
 // fail records a poll that could not read the connection list.
 func (a *activityTracker) fail() {
 	a.mu.Lock()
@@ -290,6 +397,26 @@ func (a *activityTracker) fail() {
 	a.available = false
 	a.live = map[string]liveStats{}
 	a.gwLive = map[string]liveStats{}
+	a.flows = map[flowKey]*flowStat{}
+	a.prevConn = map[string][2]int64{}
+	a.prevAt = time.Time{}
+	a.unmapped = 0
+}
+
+// flowSnapshot returns a copy of the last poll's flows. available is false
+// (and flows empty) before the first poll or after a failed / unattributable
+// one.
+func (a *activityTracker) flowSnapshot() (available bool, polledAt time.Time, flows map[flowKey]flowStat, unmapped int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	flows = map[flowKey]flowStat{}
+	if !a.polled || !a.available {
+		return false, time.Time{}, flows, 0
+	}
+	for k, v := range a.flows {
+		flows[k] = *v
+	}
+	return true, a.polledAt, flows, a.unmapped
 }
 
 type deviceActivity struct {

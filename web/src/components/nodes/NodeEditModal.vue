@@ -2,12 +2,16 @@
 import type { Node, NodeInput, OutboundObject } from '@/api/types'
 import { computed, reactive, ref, watch } from 'vue'
 import { nodesApi } from '@/api'
+import MonacoEditor from '@/components/common/MonacoEditor.vue'
 import { useAction } from '@/composables/useAsync'
 import { useNodesStore } from '@/stores/nodes'
+import { buildOutboundSchema } from '@/utils/jsonSchemas'
 
 const props = defineProps<{ node: Node | null }>()
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ saved: [node: Node] }>()
+
+const OUTBOUND_SCHEMA = buildOutboundSchema()
 
 const nodesStore = useNodesStore()
 const model = reactive({ name: '', source: '', enabled: true })
@@ -93,7 +97,15 @@ const { pending, exec } = useAction(async () => {
         :validate-status="parsed.ok ? undefined : 'error'"
         :help="parsed.ok ? undefined : parsed.error"
       >
-        <a-textarea v-model:value="json" :auto-size="{ minRows: 10, maxRows: 24 }" class="mono" spellcheck="false" />
+        <MonacoEditor
+          v-model="json"
+          language="json"
+          :schema="OUTBOUND_SCHEMA"
+          :auto-height="{ minLines: 10, maxLines: 24 }"
+          :invalid="!parsed.ok"
+          aria-label="节点 outbound JSON"
+          @save="canSave && exec()"
+        />
       </a-form-item>
       <div class="flex items-center gap-3 -mt-2">
         <a-button size="small" :disabled="!parsed.ok" @click="format">

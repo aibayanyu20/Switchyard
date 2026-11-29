@@ -3,7 +3,12 @@
 // CONTRACT (used by internal/api and internal/runtime):
 package compiler
 
-import "switchyard/internal/model"
+import (
+	"strconv"
+	"strings"
+
+	"switchyard/internal/model"
+)
 
 // Input is a snapshot of everything the compiler needs.
 type Input struct {
@@ -90,4 +95,30 @@ type ExplainResult struct {
 	Note               string           `json:"note"`               // matched rule's note; "" for default/builtin
 	Source             model.RuleSource `json:"source"`             // node layer only
 	UncertainEffective []int            `json:"uncertainEffective"` // effective indices of every rule skipped as uncertain (never nil)
+}
+
+// RefFromTag is the inverse of OutboundTag: "direct" -> direct, "block" ->
+// block, "node-12" -> "node:12". Any other tag (inbound tags, "dns-out",
+// "node-0", "node-x"…) reports false.
+func RefFromTag(tag string) (model.OutboundRef, bool) {
+	switch tag {
+	case "direct":
+		return model.OutboundDirect, true
+	case "block":
+		return model.OutboundBlock, true
+	}
+	rest, ok := strings.CutPrefix(tag, "node-")
+	if !ok || rest == "" || rest[0] < '1' || rest[0] > '9' {
+		return "", false
+	}
+	for _, c := range rest {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	if err != nil {
+		return "", false
+	}
+	return model.NodeRef(id), true
 }

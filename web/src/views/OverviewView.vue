@@ -12,6 +12,7 @@ import QuickStart from '@/components/onboarding/QuickStart.vue'
 import DeviceSummaryTable from '@/components/overview/DeviceSummaryTable.vue'
 import KpiCards from '@/components/overview/KpiCards.vue'
 import SingboxCard from '@/components/overview/SingboxCard.vue'
+import TopologyCard from '@/components/topology/TopologyCard.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useStatusStore } from '@/stores/status'
@@ -72,6 +73,7 @@ function onCreated(d: Device) {
   <div v-else class="grid gap-4 grid-cols-[minmax(0,1fr)]">
     <QuickStart v-if="showQuickStart" :status="status" :devices="devices.data.value ?? []" @add-device="openWizard()" />
     <KpiCards :status="status" />
+    <TopologyCard v-if="!noDevices" />
     <DiscoveredClients :devices="devices.data.value ?? []" hide-when-empty :limit="5" @added="onCreated" @customize="openWizard" />
     <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px]">
       <a-card v-if="noDevices" title="设备" variant="borderless">

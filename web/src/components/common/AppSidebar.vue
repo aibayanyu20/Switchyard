@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { MenuItemType } from 'antdv-next'
-import { ApartmentOutlined, BranchesOutlined, DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, SettingOutlined } from '@antdv-next/icons'
+import { ApartmentOutlined, BranchesOutlined, DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, NodeIndexOutlined, SettingOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStatusStore } from '@/stores/status'
@@ -24,6 +24,7 @@ const gatewayLabel = computed(() => {
 
 const items = computed<MenuItemType[]>(() => [
   { key: 'overview', label: '总览', icon: DashboardOutlined },
+  { key: 'topology', label: '拓扑', icon: NodeIndexOutlined },
   { key: 'devices', label: counts.value ? `设备 · ${counts.value.devices}` : '设备', icon: DesktopOutlined },
   { key: 'nodes', label: counts.value ? `节点 · ${counts.value.nodes}` : '节点', icon: GlobalOutlined },
   { key: 'gateway', label: gatewayLabel.value, icon: ApartmentOutlined },

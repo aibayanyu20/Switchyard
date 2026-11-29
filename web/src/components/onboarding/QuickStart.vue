@@ -219,7 +219,7 @@ const isFresh = computed(() => props.status.counts.nodes === 0 && props.status.c
           <template v-if="newest">
             <a-space wrap>
               <router-link :to="{ name: 'device', params: { id: newest.id }, hash: '#connect' }">
-                <a-button :type="steps[3].done ? 'default' : 'primary'">
+                <a-button :type="steps[3].done ? 'default' : 'primary'" class="h-auto! max-w-full whitespace-normal! text-left">
                   打开「{{ newest.name }}」的{{ newest.access === 'gateway' ? '网关设置教程' : '接入教程' }}
                 </a-button>
               </router-link>

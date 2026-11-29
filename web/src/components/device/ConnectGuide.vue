@@ -141,10 +141,10 @@ const items = [
           </template>
 
           <template v-else-if="item.key === 'windows'">
-            <ConnectSnippet title="PowerShell（当前窗口）" :code="s.ps.code" :display="s.ps.display">
+            <ConnectSnippet title="PowerShell（当前窗口）" lang="powershell" :code="s.ps.code" :display="s.ps.display">
               在 PowerShell 中粘贴执行，只对当前窗口生效。curl.exe、git、pip、npm 等命令行工具会使用。
             </ConnectSnippet>
-            <ConnectSnippet title="PowerShell（以后都生效）" :code="s.psUser.code" :display="s.psUser.display">
+            <ConnectSnippet title="PowerShell（以后都生效）" lang="powershell" :code="s.psUser.code" :display="s.psUser.display">
               保存为当前用户的环境变量，之后新打开的窗口和程序都会使用。取消：系统设置里搜索“编辑账户的环境变量”，删除这几项。
             </ConnectSnippet>
             <div>
@@ -187,7 +187,7 @@ const items = [
               正常会输出十几行文字，其中 <code>ip=</code> 是出口 IP（应该是节点的 IP，而不是 VM 自己的），<code>loc=</code> 是出口所在国家/地区代码（如 US、JP、HK）。
               如果卡住或报错 <code>407</code>，说明用户名密码不对；报 <code>Connection refused</code> 说明服务器地址或端口不通。
             </ConnectSnippet>
-            <ConnectSnippet title="Windows（PowerShell）" :code="s.verifyWin.code" :display="s.verifyWin.display">
+            <ConnectSnippet title="Windows（PowerShell）" lang="powershell" :code="s.verifyWin.code" :display="s.verifyWin.display">
               Windows 10 及以上自带 <code>curl.exe</code>（注意要带 .exe，否则会调用 PowerShell 自己的命令）。
             </ConnectSnippet>
             <ConnectSnippet title="用 HTTP 代理测试" :code="s.verifyHttp.code" :display="s.verifyHttp.display" />

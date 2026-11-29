@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import type { Rule } from '@/api/types'
 import { computed, ref, watch } from 'vue'
+import MonacoEditor from '@/components/common/MonacoEditor.vue'
+import { useNodesStore } from '@/stores/nodes'
+import { buildRulesSchema } from '@/utils/jsonSchemas'
 import { parseRulesJson, rulesToJson } from '@/utils/layers'
 
 /**
@@ -18,6 +21,16 @@ watch(text, () => {
   const p = parsed.value
   emit('change', p.problems.length ? null : p.rules, p.problems)
 })
+
+// editor help only (squiggles / hover / completion of node:<id>); `parsed` stays the source of truth
+const nodesStore = useNodesStore()
+const schema = computed(() => buildRulesSchema(nodesStore.nodes.filter(n => props.nodeIds.has(n.id))))
+
+/** Ctrl/Cmd+S: tidy the JSON when it is valid. */
+function formatIfValid() {
+  if (!parsed.value.problems.length)
+    text.value = rulesToJson(parsed.value.rules)
+}
 
 const example = `[
   {
@@ -44,13 +57,14 @@ const example = `[
         <a>看示例</a>
       </a-popover>
     </div>
-    <a-textarea
-      v-model:value="text"
-      :auto-size="{ minRows: 10, maxRows: 28 }"
-      spellcheck="false"
-      class="sy-json"
+    <MonacoEditor
+      v-model="text"
+      language="json"
+      :schema="schema"
+      :auto-height="{ minLines: 10, maxLines: 28 }"
+      :invalid="parsed.problems.length > 0"
       aria-label="规则 JSON"
-      :status="parsed.problems.length ? 'error' : undefined"
+      @save="formatIfValid"
     />
     <div v-if="parsed.problems.length" class="grid gap-0.5" aria-live="polite">
       <div v-for="(p, i) in parsed.problems.slice(0, 20)" :key="i" class="text-[12px] color-ant-error">
@@ -66,11 +80,3 @@ const example = `[
     </div>
   </div>
 </template>
-
-<style scoped>
-.sy-json {
-  font-family: var(--sy-font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
-</style>

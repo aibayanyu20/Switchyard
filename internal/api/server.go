@@ -144,6 +144,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/devices/{id}/explain", s.handleExplain)
 	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
+	priv("GET /api/topology", s.handleTopology)
 
 	priv("GET /api/gateway/settings", s.handleGetGatewaySettings)
 	priv("PUT /api/gateway/settings", s.handlePutGatewaySettings)

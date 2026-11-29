@@ -14,6 +14,7 @@ import RuleEditor from '@/components/device/RuleEditor.vue'
 import RuleTester from '@/components/device/RuleTester.vue'
 import DeviceFormModal from '@/components/devices/DeviceFormModal.vue'
 import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
+import DeviceRouteMap from '@/components/topology/DeviceRouteMap.vue'
 import { useAction } from '@/composables/useAsync'
 import { useDevice } from '@/composables/useDevice'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
@@ -125,6 +126,7 @@ onBeforeRouteLeave(() => {
           @dirty-change="v => (rulesDirty = v)"
         />
         <RuleTester :device-id="device.id" :dirty="rulesDirty" @result="r => (explain = r)" />
+        <DeviceRouteMap :device-id="device.id" :version="effectiveVersion" />
         <EffectiveRules :device-id="device.id" :version="effectiveVersion" :highlight="effectiveHighlight" :dirty="rulesDirty" />
       </div>
       <div class="grid gap-4 content-start min-w-0">

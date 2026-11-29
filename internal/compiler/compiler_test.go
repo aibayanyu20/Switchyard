@@ -356,3 +356,17 @@ func TestOutboundTag(t *testing.T) {
 		}
 	}
 }
+
+func TestRefFromTag(t *testing.T) {
+	for _, ref := range []model.OutboundRef{model.OutboundDirect, model.OutboundBlock, model.NodeRef(1), model.NodeRef(12), model.NodeRef(9007199254740993)} {
+		got, ok := RefFromTag(OutboundTag(ref))
+		if !ok || got != ref {
+			t.Errorf("RefFromTag(OutboundTag(%q)) = %q, %v", ref, got, ok)
+		}
+	}
+	for _, tag := range []string{"", "node-0", "node-x", "node-", "node-01", "node-1a", "in-proxy", "dns-out", "Direct", "node-99999999999999999999"} {
+		if got, ok := RefFromTag(tag); ok {
+			t.Errorf("RefFromTag(%q) = %q, want reject", tag, got)
+		}
+	}
+}

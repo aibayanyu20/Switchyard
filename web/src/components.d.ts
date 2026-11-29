@@ -50,6 +50,7 @@ declare module 'vue' {
     ASelect: typeof import('antdv-next')['Select']
     ASkeleton: typeof import('antdv-next')['Skeleton']
     ASpace: typeof import('antdv-next')['Space']
+    ASpaceCompact: typeof import('antdv-next')['SpaceCompact']
     ASpin: typeof import('antdv-next')['Spin']
     AStatistic: typeof import('antdv-next')['Statistic']
     ASteps: typeof import('antdv-next')['Steps']

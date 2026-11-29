@@ -200,6 +200,56 @@ connection now or `lastSeen` within the last 5 minutes. `upload`/`download`
 are bytes of currently open connections. `lastSeen` is kept in memory only
 (resets on restart). Devices never seen are absent from the map.
 
+### Routing topology
+
+`GET /api/topology` (optional `?device=<id>`) → the data behind the 路由拓扑
+page: every client's static routing plus the live client→outbound flows of
+the activity poller's last poll (no extra Clash API call per request).
+```json
+{ "live": { "available": true, "polledAt": "2026-11-28T11:40:02Z", "intervalSec": 10, "unmapped": 0 },
+  "inbounds": [ { "id": "proxy", "label": "代理端口", "listen": "0.0.0.0", "port": 1080, "enabled": true, "active": true, "error": "" },
+                { "id": "gateway", "label": "旁路由", "listen": "192.168.1.5", "enabled": true, "active": false, "error": "…" } ],
+  "clients": [ { "id": "device:3", "kind": "device", "deviceId": 3, "name": "laptop", "username": "laptop",
+                 "mode": "proxy", "enabled": true, "online": true, "sourceIp": "", "inbounds": ["proxy"],
+                 "routes": [ { "outbound": "node:2", "layer": "device", "rules": 2, "first": 0 },
+                             { "outbound": "direct", "layer": "global", "rules": 5, "first": 2 },
+                             { "outbound": "node:2", "layer": "default", "rules": 0, "first": -1 } ],
+                 "live": [ { "outbound": "node:2", "via": "proxy", "connections": 3, "upload": 1024,
+                             "download": 20480, "upRate": 120, "downRate": 4096 } ],
+                 "totals": { "connections": 3, "upload": 1024, "download": 20480, "upRate": 120, "downRate": 4096 } } ],
+  "outbounds": [ { "ref": "direct", "kind": "direct", "label": "直连", "enabled": true, "missing": false,
+                   "latencyMs": null, "clients": 1, "totals": { … } } ],
+  "summary": { "devices": 1, "online": 1, "discovered": 0, "discoveredHidden": 0, "nodes": 4,
+               "unusedNodes": 3, "totals": { … } } }
+```
+- `inbounds`: `proxy` always (`active` = sing-box running); `gateway` only
+  when `Settings.gateway.enabled` (`listen` = resolved server IP, `error` =
+  why it is not active).
+- `clients`, in display order (the UI does not re-sort): devices grouped by
+  `mode` (`proxy`, `both`, `gateway`), then by name (case-insensitive), then
+  id; then up to 20 discovered LAN clients (`id` `discovered:<ip>`, newest
+  first; the rest counted in `summary.discoveredHidden`); then `unknown`
+  (未登记设备, the unknown-client policy). Discovered/unknown appear only when
+  gateway mode is enabled. `routes` groups the enabled effective rules
+  (`model.EffectiveRules`) by (`layer`, `outbound`) in first-appearance
+  order — `rules` = count, `first` = effective index of the first one — and
+  ends with the `default` route; `[]` for a disabled device and for
+  discovered clients. `live` is sorted by outbound, then `via`
+  (`proxy`|`gateway`); `unknown.live` aggregates all discovered clients.
+- `outbounds`: `direct` (always), then every referenced node (by `clients`
+  desc, name, id; a deleted node has `missing:true` and label
+  `节点 #N（已删除）`), then `block` if referenced. Unreferenced nodes are not
+  listed (`summary.unusedNodes` counts the enabled ones).
+- Live data: the outbound of a connection comes from its Clash `chains`
+  (`direct`/`block`/`node-N`), else the rule's `=> route(tag)`. Connections
+  whose outbound cannot be mapped are counted in `live.unmapped`. Rates are
+  approximate: byte deltas per connection since the previous poll (0 on the
+  first poll; connections closed between polls lose their last delta).
+  `live.available:false` (no data, `polledAt:null`) before the first poll or
+  when the Clash API is unreachable; static routing is still returned.
+- `?device=<id>`: `clients` holds only that device and `outbounds` only the
+  refs it touches; `summary` stays global. 400 `无效的 id`, 404 unknown device.
+
 ### Batch operations
 
 `POST /api/nodes/batch` `{"ids":[1,2], "action":"enable"|"disable"|"delete"}` →
