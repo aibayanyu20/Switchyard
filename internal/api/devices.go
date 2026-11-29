@@ -92,10 +92,14 @@ type deviceBody struct {
 	// v0.4: nil = true on create, keep current on update.
 	InheritNodeRules   *bool `json:"inheritNodeRules"`
 	InheritGlobalRules *bool `json:"inheritGlobalRules"`
+	// v0.5 旁路由 identifiers: absent/null = [] on create, keep current on
+	// update; present (even []) replaces.
+	SourceIPs  *[]string `json:"sourceIps"`
+	SourceMACs *[]string `json:"sourceMacs"`
 }
 
 // basicDeviceProblems checks the fields the compiler does not.
-func basicDeviceProblems(d model.Device) []string {
+func basicDeviceProblems(d *model.Device) []string {
 	var p []string
 	if n := utf8.RuneCountInString(d.Name); n < 1 || n > maxDeviceName {
 		p = append(p, fmt.Sprintf("设备名称长度须为 1-%d 个字符", maxDeviceName))
@@ -104,10 +108,11 @@ func basicDeviceProblems(d model.Device) []string {
 		p = append(p, fmt.Sprintf("备注最多 %d 个字符", maxDeviceNote))
 	}
 	switch d.Access {
-	case model.AccessSOCKS5, model.AccessHTTP:
+	case model.AccessSOCKS5, model.AccessHTTP, model.AccessGateway:
 	default:
-		p = append(p, fmt.Sprintf("接入方式 %q 无效（socks5 或 http）", string(d.Access)))
+		p = append(p, fmt.Sprintf("接入方式 %q 无效（socks5、http 或 gateway）", string(d.Access)))
 	}
+	p = append(p, normalizeSources(d)...)
 	if len(d.Rules) > maxRules {
 		p = append(p, fmt.Sprintf("规则最多 %d 条", maxRules))
 	}
@@ -118,7 +123,7 @@ func basicDeviceProblems(d model.Device) []string {
 // (forced enabled, with every rule forced enabled) so that disabled devices
 // and rules are validated too.
 func (s *Server) validateDevice(ctx context.Context, d model.Device) ([]string, error) {
-	if p := basicDeviceProblems(d); p != nil {
+	if p := basicDeviceProblems(&d); p != nil {
 		return p, nil
 	}
 	in, err := s.snapshot(ctx)
@@ -237,6 +242,32 @@ func (b deviceBody) apply(d *model.Device) {
 	if b.InheritGlobalRules != nil {
 		d.InheritGlobalRules = *b.InheritGlobalRules
 	}
+	if b.SourceIPs != nil {
+		d.SourceIPs = *b.SourceIPs
+	}
+	if b.SourceMACs != nil {
+		d.SourceMACs = *b.SourceMACs
+	}
+	if d.SourceIPs == nil {
+		d.SourceIPs = []string{}
+	}
+	if d.SourceMACs == nil {
+		d.SourceMACs = []string{}
+	}
+}
+
+// sourceConflictMsg normalises d's identifiers (validateDevice does it too) and
+// returns the 409 message on a collision with another device, else "".
+func (s *Server) sourceConflictMsg(ctx context.Context, d *model.Device) (string, error) {
+	normalizeSources(d)
+	if !d.GatewayIdentified() {
+		return "", nil
+	}
+	all, err := s.st.ListDevices(ctx)
+	if err != nil {
+		return "", err
+	}
+	return sourceConflict(*d, all), nil
 }
 
 func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
@@ -271,6 +302,14 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if problems != nil {
 		writeProblems(w, "设备校验失败", problems)
+		return
+	}
+	if msg, err := s.sourceConflictMsg(ctx, &d); err != nil || msg != "" {
+		if err != nil {
+			s.writeStoreErr(w, err)
+		} else {
+			writeError(w, http.StatusConflict, msg)
+		}
 		return
 	}
 	saved, err := s.st.CreateDevice(ctx, d)
@@ -314,6 +353,14 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if problems != nil {
 		writeProblems(w, "设备校验失败", problems)
+		return
+	}
+	if msg, err := s.sourceConflictMsg(ctx, &d); err != nil || msg != "" {
+		if err != nil {
+			s.writeStoreErr(w, err)
+		} else {
+			writeError(w, http.StatusConflict, msg)
+		}
 		return
 	}
 	saved, err := s.st.UpdateDevice(ctx, d)

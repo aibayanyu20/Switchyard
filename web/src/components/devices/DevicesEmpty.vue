@@ -17,7 +17,7 @@ const emit = defineEmits<{ add: [] }>()
         还没有设备
       </div>
       <div class="text-[13px] color-ant-text-tertiary max-w-[420px] mx-auto leading-relaxed">
-        每台要上网的虚拟机（VM）、电脑或容器都算一个设备。添加后会得到专属的用户名密码和一键复制的配置命令。
+        每台要上网的手机、电脑、电视或虚拟机（VM）都算一个设备。用旁路由接入只需把它的网关改成本服务器；用代理账号接入会得到专属的用户名密码和一键复制的命令。
       </div>
     </template>
     <a-button type="primary" @click="emit('add')">

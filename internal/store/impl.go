@@ -110,6 +110,16 @@ var migrations = []string{
 		outbound TEXT    NOT NULL,
 		note     TEXT    NOT NULL DEFAULT ''
 	);`,
+	// v0.5: gateway (旁路由) identifiers — source IPs/CIDRs and MACs.
+	`CREATE TABLE device_sources (
+		id        INTEGER PRIMARY KEY AUTOINCREMENT,
+		device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+		kind      TEXT    NOT NULL CHECK (kind IN ('ip','mac')),
+		value     TEXT    NOT NULL,
+		position  INTEGER NOT NULL,
+		UNIQUE (kind, value)
+	);
+	CREATE INDEX device_sources_device ON device_sources(device_id, position);`,
 }
 
 const kvAdminHash = "admin_password_hash"
@@ -521,7 +531,8 @@ func (s *Store) deleteNode(ctx context.Context, id int64) error {
 			return err
 		}
 		inSettings := refersTo(string(st.RuleSetDetour), id)
-		if len(names) > 0 || len(nodeNames) > 0 || inGlobal || inSettings {
+		inGateway := refersTo(string(st.Gateway.UnknownOutbound), id)
+		if len(names) > 0 || len(nodeNames) > 0 || inGlobal || inSettings || inGateway {
 			var parts []string
 			if len(names) > 0 {
 				parts = append(parts, fmt.Sprintf("设备 / devices: %s", strings.Join(names, ", ")))
@@ -534,6 +545,9 @@ func (s *Store) deleteNode(ctx context.Context, id int64) error {
 			}
 			if inSettings {
 				parts = append(parts, "设置 / settings: ruleSetDetour")
+			}
+			if inGateway {
+				parts = append(parts, "设置 / settings: gateway.unknownOutbound")
 			}
 			return fmt.Errorf("%w: 节点 %d 仍被引用 / node %d is still referenced by %s",
 				ErrConflict, id, id, strings.Join(parts, "; "))
@@ -593,6 +607,8 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	d.CreatedAt = parseTime(createdAt)
 	d.UpdatedAt = parseTime(updated)
 	d.Rules = []model.Rule{}
+	d.SourceIPs = []string{}
+	d.SourceMACs = []string{}
 	return d, nil
 }
 
@@ -681,7 +697,83 @@ func (s *Store) listDevices(ctx context.Context) ([]model.Device, error) {
 			out[i].Rules = append(out[i].Rules, r)
 		}
 	}
-	return out, rrows.Err()
+	if err := rrows.Err(); err != nil {
+		return nil, err
+	}
+	srows, err := tx.QueryContext(ctx, `SELECT device_id, kind, value FROM device_sources ORDER BY device_id, position, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer srows.Close()
+	for srows.Next() {
+		var devID int64
+		var kind, val string
+		if err := srows.Scan(&devID, &kind, &val); err != nil {
+			return nil, err
+		}
+		if i, ok := idx[devID]; ok {
+			addSource(&out[i], kind, val)
+		}
+	}
+	return out, srows.Err()
+}
+
+func addSource(d *model.Device, kind, val string) {
+	switch kind {
+	case "ip":
+		d.SourceIPs = append(d.SourceIPs, val)
+	case "mac":
+		d.SourceMACs = append(d.SourceMACs, val)
+	}
+}
+
+func loadSources(ctx context.Context, q queryer, d *model.Device) error {
+	rows, err := q.QueryContext(ctx, `SELECT kind, value FROM device_sources WHERE device_id=? ORDER BY position, id`, d.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, val string
+		if err := rows.Scan(&kind, &val); err != nil {
+			return err
+		}
+		addSource(d, kind, val)
+	}
+	return rows.Err()
+}
+
+// writeSources replaces the device's identifiers. An exact duplicate of
+// another device's entry is reported as ErrConflict naming the owner.
+func writeSources(ctx context.Context, tx *sql.Tx, deviceID int64, ips, macs []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM device_sources WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	ins := func(kind, label string, vals []string) error {
+		for i, v := range vals {
+			var owner string
+			err := tx.QueryRowContext(ctx, `SELECT d.name FROM device_sources s JOIN devices d ON d.id = s.device_id
+				WHERE s.kind=? AND s.value=?`, kind, v).Scan(&owner)
+			switch {
+			case err == nil:
+				return fmt.Errorf("%w: %s %s 已被设备「%s」使用", ErrConflict, label, v, owner)
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO device_sources(device_id, kind, value, position) VALUES (?,?,?,?)`,
+				deviceID, kind, v, i); err != nil {
+				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+					return fmt.Errorf("%w: %s %s 重复", ErrConflict, label, v)
+				}
+				return err
+			}
+		}
+		return nil
+	}
+	if err := ins("ip", "IP", ips); err != nil {
+		return err
+	}
+	return ins("mac", "MAC", macs)
 }
 
 func (s *Store) getDevice(ctx context.Context, id int64) (model.Device, error) {
@@ -701,8 +793,10 @@ func getDeviceQ(ctx context.Context, q queryer, id int64) (model.Device, error) 
 	if err != nil {
 		return d, err
 	}
-	d.Rules, err = loadRules(ctx, q, id)
-	return d, err
+	if d.Rules, err = loadRules(ctx, q, id); err != nil {
+		return d, err
+	}
+	return d, loadSources(ctx, q, &d)
 }
 
 func insertRules(ctx context.Context, tx *sql.Tx, deviceID int64, rules []model.Rule) error {
@@ -750,6 +844,9 @@ func (s *Store) createDevice(ctx context.Context, d model.Device) (model.Device,
 		if err := insertRules(ctx, tx, id, d.Rules); err != nil {
 			return err
 		}
+		if err := writeSources(ctx, tx, id, d.SourceIPs, d.SourceMACs); err != nil {
+			return err
+		}
 		result, err = getDeviceQ(ctx, tx, id)
 		return err
 	})
@@ -768,6 +865,9 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 		}
 		if c, _ := res.RowsAffected(); c == 0 {
 			return fmt.Errorf("%w: device %d", ErrNotFound, d.ID)
+		}
+		if err := writeSources(ctx, tx, d.ID, d.SourceIPs, d.SourceMACs); err != nil {
+			return err
 		}
 		result, err = getDeviceQ(ctx, tx, d.ID)
 		return err
@@ -864,6 +964,7 @@ func getSettingsQ(ctx context.Context, q queryer) (model.Settings, error) {
 		return st, fmt.Errorf("settings: bad JSON: %w", err)
 	}
 	fillDefaults(&st)
+	model.FillGatewayDefaults(&st.Gateway)
 	return st, nil
 }
 
@@ -873,6 +974,7 @@ func (s *Store) getSettings(ctx context.Context) (model.Settings, error) {
 
 func (s *Store) saveSettings(ctx context.Context, st model.Settings) error {
 	st.RuleSetDetour = canonRef(st.RuleSetDetour)
+	st.Gateway.UnknownOutbound = canonRef(st.Gateway.UnknownOutbound)
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err

@@ -370,3 +370,417 @@ are checked against the state at the time each item runs.
   `position`, `enabled`, `match`, `outbound`, `note`) + index `(node_id, position)`.
 - new table `global_rules` (`id`, `position`, `enabled`, `match`, `outbound`, `note`).
 - Rule ids are unique per table only (informational; reassigned on replace).
+
+## 旁路由 / gateway mode (v0.5)
+
+Goal: a LAN client only points its **default gateway and DNS** at the
+switchyard host (by hand, or via the main router's DHCP) and is routed by
+the same layered rules as proxy devices — nothing is installed on the
+client. sing-box captures forwarded traffic with a `tun` inbound
+(`auto_route` + `auto_redirect`, Linux only), answers DNS (`hijack-dns`) and
+sniffs HTTP Host / TLS SNI so domain rules work. Proxy access (mixed inbound,
+`auth_user`) keeps working unchanged in the same sing-box process.
+
+Fixed names (Go constants in `internal/model`): inbound tag `in-tun`
+(Clash API `metadata.type` = `"tun/in-tun"`), interface `sy-tun0` (install.sh
+FORWARD rules match it), IPv6 tun address `fdfe:dcba:9876::1/126`, MTU 9000.
+
+### Settings: `Settings.gateway` (`model.GatewaySettings`)
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | user switch. tun is compiled only if enabled **and** preflight `ok` |
+| `lanInterface` | string | `""` = auto | interface of the IPv4 default route; for preflight + CIDR auto-detect only |
+| `lanCidrs` | [string] | `[]` = auto | client networks for the unknown-client layer + discovery; auto = masked IPv4 prefixes of `lanInterface` |
+| `unknownPolicy` | `"allow"` \| `"block"` | `"allow"` | LAN clients matching no device: `allow` = global rules then `unknownOutbound`; `block` = reject (DNS still answered) |
+| `unknownOutbound` | OutboundRef | `"direct"` | fallback for unknown clients under `allow`; a node ref blocks deleting that node |
+| `remoteDns` | string | `"tcp://1.1.1.1"` | resolver used **through a node** for queries whose domain is routed to that node (anti-pollution). `1.1.1.1` (= tcp), `tcp://`, `tls://`, `https://…`; `udp://` rejected |
+| `tunAddress` | string | `"198.18.0.1/30"` | IPv4 prefix of `sy-tun0`, bits 24–30; not 172.19/30 because Docker uses 172.17–31 |
+
+DNS hijack and sniffing are always on for captured traffic (not settings —
+turning them off would silently break every domain rule).
+
+The store fills zero fields per field (`model.FillGatewayDefaults`), so old
+databases need no migration for settings. `GET /api/settings` returns
+`gateway`; **`PUT /api/settings` ignores the `gateway` key** and keeps the
+stored value (the existing settings form spreads the loaded object, which
+must not clobber a concurrent gateway change).
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/gateway/settings` | – | `{"settings": GatewaySettings}` |
+| `PUT /api/gateway/settings` | `GatewaySettings` (whole object; missing/empty fields → defaults) | `{"settings", "preflight": GatewayPreflight, "apply"}` |
+
+Validation (400 `problems`, prefix `旁路由: `): `lanInterface` "" or
+`^[A-Za-z0-9_.:@-]{1,15}$`; `lanCidrs` ≤ 32 entries, each a valid prefix
+(canonicalised to masked form, deduped; IPv4 bits ≥ 8, IPv6 bits ≥ 32);
+`unknownPolicy` in {allow, block}; `unknownOutbound` valid and existing;
+`remoteDns` parseable as above; `tunAddress` IPv4 prefix 24–30 bits, not
+overlapping `lanCidrs` (configured or detected) or any device `sourceIps`.
+Saving `enabled:true` while preflight fails is **allowed** (200): the setting
+is stored, the config is applied without tun and `apply.gateway` explains.
+Apply reason: `开启旁路由` / `关闭旁路由` / `修改旁路由设置`.
+
+Compiler-side validation (on every compile, active or not): when gateway is
+**active**, any emitted node outbound containing `routing_mark` is a problem
+(`节点 <name>: 旁路由模式下不能使用 routing_mark`) — it conflicts with
+`auto_redirect` and `sing-box check` does not catch it. Never emit
+`route.default_mark`.
+
+### Devices
+
+New fields (`model.Device`):
+
+- `access`: adds `"gateway"` = 旁路由-only. Such a device is **not** a user of
+  the mixed inbound; its `username` stays the unique identity / activity key
+  and a password is still generated and stored (unused; the UI hides it).
+  Switching it later to `socks5`/`http` makes the credentials live.
+- `sourceIps: [string]` — IP or CIDR, IPv4/IPv6, ≤ 32. Canonical form via
+  `model.NormalizeSourceIP` (plain address, or masked prefix; full-length
+  prefix → plain address). Rejects unspecified, loopback, multicast, zones,
+  IPv4 < /8, IPv6 < /32.
+- `sourceMacs: [string]` — ≤ 16, `model.NormalizeMAC` → lowercase
+  `aa:bb:cc:dd:ee:ff` (accepts `-`, `.` spellings; rejects zero, broadcast,
+  multicast).
+
+Always present in responses (`[]` when none). `POST /api/devices`: absent →
+`[]`. `PUT /api/devices/{id}`: absent/`null` → **keep current**; present
+(even `[]`) → replace. Batch actions don't touch them.
+
+Validation (400 `problems`): `access` in {socks5, http, gateway} (message
+`接入方式 %q 无效（socks5、http 或 gateway）`); `access == "gateway"` needs
+≥ 1 identifier (`旁路由设备至少需要填写一个 IP 或 MAC 地址`); each entry valid;
+duplicates within one device are silently deduped.
+
+Uniqueness across **all** devices (enabled or not) → **409**:
+- same MAC on another device: `MAC aa:bb:… 已被设备「<name>」使用`;
+- any overlap of IP/CIDR entries (equal, or one contains the other):
+  `IP 192.168.1.0/28 与设备「<name>」的 192.168.1.5 重叠`.
+The store enforces exact duplicates (UNIQUE(kind,value)); the API checks
+overlap before writing.
+
+A device may have proxy access **and** identifiers (both paths routed).
+Identifiers don't change explain/effective-rules: the effective list is the
+same in both paths.
+
+### Compile semantics
+
+`compiler.Input` gains:
+```go
+Gateway GatewayInput
+type GatewayInput struct {
+    Active   bool     // api: Settings.Gateway.Enabled && preflight.OK (and not stripped after a failed start)
+    LANCIDRs []string // resolved (preflight.LANCIDRs); non-empty when Active
+}
+```
+Policy / unknown outbound / remoteDns / tunAddress come from
+`Input.Settings.Gateway`. With `Active == false` the output is byte-for-byte
+what v0.4 produced, except that devices with `access:"gateway"` are not
+mixed users.
+
+Proxy part (unchanged invariants): mixed inbound `in-proxy` only when at least
+one **enabled device with proxy access** exists; users = those devices; the
+loopback self-reject and IP-only sniff rules first; then per proxy device
+(ascending id) each enabled effective rule with exactly one `auth_user`, its
+fallback, then `{inbound:[in-proxy], action:reject}`.
+
+Gateway part (only when `Active`), appended after the proxy part:
+
+1. tun inbound:
+   ```json
+   {"type":"tun","tag":"in-tun","interface_name":"sy-tun0",
+    "address":["<tunAddress>","fdfe:dcba:9876::1/126"],"mtu":9000,
+    "auto_route":true,"auto_redirect":true,"strict_route":true,
+    "exclude_uid_range":["0:4294967294"]}
+   ```
+   `exclude_uid_range` is mandatory: without it the host's own traffic
+   (switchyard subscription fetches, apt, …) is captured via the nft output
+   chain. Never set `route_exclude_address` to the LAN (breaks DNS to the
+   gateway IP — sing-box already excludes connected subnets).
+2. `route.auto_detect_interface: true`; `route.find_neighbor: true` only when
+   any gateway device rule uses `source_mac_address`.
+3. `{inbound:[in-tun], action:"sniff"}` (no ip_cidr limit).
+4. `{inbound:[in-tun], protocol:["dns"], action:"hijack-dns"}`.
+5. Device blocks, **pass 1: IP** — for each device (ascending id) with
+   `sourceIps`: if enabled, each enabled effective rule as
+   `buildRule` with `inbound:[in-tun]` + `source_ip_cidr:[all its prefixes,
+   plain IPs as /32 or /128]` (no auth_user), then the fallback
+   `{inbound, source_ip_cidr} → defaultOutbound`; if **disabled**, one rule
+   `{inbound, source_ip_cidr, action:reject}`.
+   **pass 2: MAC** — the same for devices with `sourceMacs`, matching
+   `source_mac_address`. (Different item types are AND-ed inside a sing-box
+   rule, so IP and MAC need separate copies; IP is primary.)
+6. Unknown layer, restricted to `source_ip_cidr: LANCIDRs`:
+   `allow` → every enabled global rule (+ inbound, source_ip_cidr), then
+   `{inbound, source_ip_cidr: LANCIDRs} → unknownOutbound`;
+   `block` → `{inbound, source_ip_cidr: LANCIDRs, action:reject}`.
+7. `{inbound:[in-tun], action:route, outbound:"direct"}` — captured traffic
+   from outside the LAN CIDRs (e.g. Docker containers on this host) goes
+   direct, never blocked.
+
+`block` outbound refs → `action:reject` as in proxy mode. Rule-sets
+(geosite/geoip) include names used by emitted gateway/unknown rules. Nodes
+referenced only by gateway rules / `unknownOutbound` are emitted even if
+disabled (same as proxy references).
+
+**DNS rules (anti-pollution, research C3).** In gateway mode the client
+resolves through us and then connects to an IP; the node receives an IP, so
+a polluted answer can't be fixed by routing alone. For every node `X`
+referenced below, emit a DNS server
+`{"type":"tcp"|"tls"|"https","tag":"dns-via-node-X","server":<remoteDns host>,
+"server_port"/"path" as needed,"detour":"node-X"}` (hostname servers get
+`domain_resolver:"dns-direct"`). Then `dns.rules`, in the same order as the
+route blocks above (pass 1 IP, pass 2 MAC, unknown layer under `allow`):
+- for each emitted rule that has a domain matcher (`domain`,
+  `domainSuffix`, `domainKeyword`, `domainRegex`, `geosite` rule-sets):
+  `{inbound:[in-tun], source_*, <domain matchers only>, action:"route",
+  server: node X → "dns-via-node-X", direct/block → "dns-direct"}`
+  (port / network / ipCidr / geoip are dropped — a wider DNS match is
+  harmless; IP-only rules produce no DNS rule);
+- then, if that device's (or the unknown layer's) fallback is `node:X`:
+  `{inbound:[in-tun], source_*, action:"route", server:"dns-via-node-X"}`;
+- disabled gateway devices: `{inbound, source_*, action:route,
+  server:"dns-direct"}`.
+`dns.final` stays `dns-direct`; proxy-mode DNS is untouched (socks5h
+resolves remotely anyway).
+
+Reference config (verified end to end in the research prototype; tags
+follow switchyard naming — `node-3` = a node, device 7 by IP, device 8 by
+MAC, one global rule `example.org → node-3`, policy allow → direct):
+```json
+{
+  "dns": {
+    "servers": [
+      {"type":"udp","tag":"dns-direct","server":"223.5.5.5"},
+      {"type":"tcp","tag":"dns-via-node-3","server":"1.1.1.1","detour":"node-3"}
+    ],
+    "rules": [
+      {"inbound":["in-tun"],"source_ip_cidr":["192.168.1.10/32"],"domain_suffix":["example.com"],"action":"route","server":"dns-via-node-3"},
+      {"inbound":["in-tun"],"source_mac_address":["02:42:ac:1f:32:0b"],"domain_suffix":["example.com","example.org"],"action":"route","server":"dns-via-node-3"},
+      {"inbound":["in-tun"],"source_ip_cidr":["192.168.1.0/24"],"domain_suffix":["example.org"],"action":"route","server":"dns-via-node-3"}
+    ],
+    "final": "dns-direct"
+  },
+  "inbounds": [
+    {"type":"mixed","tag":"in-proxy","listen":"0.0.0.0","listen_port":1080,"users":[{"username":"dev1","password":"…"}]},
+    {"type":"tun","tag":"in-tun","interface_name":"sy-tun0","address":["198.18.0.1/30","fdfe:dcba:9876::1/126"],"mtu":9000,
+     "auto_route":true,"auto_redirect":true,"strict_route":true,"exclude_uid_range":["0:4294967294"]}
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "find_neighbor": true,
+    "default_domain_resolver": "dns-direct",
+    "rules": [
+      {"inbound":["in-proxy"],"domain":["localhost"],"domain_suffix":[".localhost"],"ip_cidr":["127.0.0.0/8","::1/128"],"action":"reject"},
+      {"inbound":["in-proxy"],"ip_cidr":["0.0.0.0/0","::/0"],"action":"sniff"},
+      {"auth_user":["dev1"],"domain_suffix":["example.com"],"action":"route","outbound":"node-3"},
+      {"auth_user":["dev1"],"action":"route","outbound":"direct"},
+      {"inbound":["in-proxy"],"action":"reject"},
+      {"inbound":["in-tun"],"action":"sniff"},
+      {"inbound":["in-tun"],"protocol":["dns"],"action":"hijack-dns"},
+      {"inbound":["in-tun"],"source_ip_cidr":["192.168.1.10/32"],"domain_suffix":["example.com"],"action":"route","outbound":"node-3"},
+      {"inbound":["in-tun"],"source_ip_cidr":["192.168.1.10/32"],"action":"route","outbound":"direct"},
+      {"inbound":["in-tun"],"source_mac_address":["02:42:ac:1f:32:0b"],"domain_suffix":["example.com","example.org"],"action":"route","outbound":"node-3"},
+      {"inbound":["in-tun"],"source_mac_address":["02:42:ac:1f:32:0b"],"action":"route","outbound":"direct"},
+      {"inbound":["in-tun"],"source_ip_cidr":["192.168.1.0/24"],"domain_suffix":["example.org"],"action":"route","outbound":"node-3"},
+      {"inbound":["in-tun"],"source_ip_cidr":["192.168.1.0/24"],"action":"route","outbound":"direct"},
+      {"inbound":["in-tun"],"action":"route","outbound":"direct"}
+    ]
+  }
+}
+```
+(The research prototype's exact file: `/private/tmp/sy-v5-proto/final.json`.)
+
+### Apply: preflight gating and fallback
+
+`applyLocked` when `gateway.enabled`:
+1. run preflight (`GatewayPreflight`); `Active = preflight.ok`,
+   `LANCIDRs = preflight.lanCidrs`;
+2. compile + `rt.Apply`. If `Active` and the result is `invalid`,
+   `check_failed` or `start_failed`:
+   - if the previous config already had an active tun and sing-box is still
+     running it (the runtime rolled back to it, or nothing was applied), it
+     is **kept**: no fallback, the response is the failed attempt
+     (`ok:false`) with `gateway.active:true` and
+     `gateway.error: 新配置未能生效，旁路由继续运行上一版配置：<hint>` — one
+     bad re-apply (e.g. after a device edit) must not take gateway routing
+     and DNS away from the whole LAN;
+   - otherwise (a tun start failure is fatal for the whole sing-box, so proxy
+     mode would be down) record that version as is, then apply the
+     **fallback** and report it.
+   The fallback (also used directly when preflight fails) is the config with
+   `Active=false` plus a **DNS fallback listener**: a `direct` inbound
+   `in-dns-fallback` on `<serverIp>:53` with `{inbound:[in-dns-fallback],
+   action:"hijack-dns"}` (→ dns.final), so LAN clients that use this host as
+   DNS keep resolving (their raw traffic is forwarded by the kernel,
+   unfiltered). If that config cannot start (port 53 taken, no
+   CAP_NET_BIND_SERVICE) it is applied without the listener, and the
+   listener is not retried for that server IP until the tun runs again or
+   the gateway settings are saved.
+3. `apply` gains
+   `"gateway": {"requested": true, "active": false, "error": "旁路由未启用：…"}`
+   (present whenever `enabled` or the previous config was active). `ok` /
+   `status` describe the config actually applied (so a working proxy
+   fallback is `ok:true, status:"applied"`); the UI shows a **warning
+   banner** whenever `gateway.requested && !gateway.active`.
+   Error text: preflight → `旁路由未启用：主机检查未通过（<failed titles>）`;
+   start failure → `旁路由启动失败，已自动关闭旁路由并恢复代理模式：<hint>`;
+   with the DNS fallback running, `。本机 <serverIp>:53 仍在提供 DNS，…但流量不再按规则分流（直接转发）`
+   is appended
+   with hints: `open /dev/net/tun: no such file` → `缺少 /dev/net/tun（容器需
+   --device /dev/net/tun）`; `TUNSETIFF: operation not permitted` / `operation
+   not permitted` → `缺少 CAP_NET_ADMIN 权限（用 root 运行或 install.sh
+   --gateway）`; otherwise the first error line.
+4. The server remembers the resulting `GatewayState` (in memory) for
+   `/api/status` and activity.
+
+Runtime (`internal/runtime`): after an **unexpected** sing-box exit while the
+running config has a tun inbound, best-effort run `nft delete table inet
+sing-box` if `nft` is in PATH (a kill -9 leaves the table and LAN clients are
+blackholed; the automatic restart also cleans it). Never fail because of it.
+
+### Status
+
+`GET /api/status` gains `"gateway": GatewayState`:
+```json
+"gateway": { "enabled": true, "active": true, "error": "", "lanInterface": "eth0",
+             "lanCidrs": ["192.168.1.0/24"], "serverIp": "192.168.1.5" }
+```
+`lanInterface` / `lanCidrs` / `serverIp` are resolved even when disabled
+(cheap detection) so the UI can show "把网关设为 192.168.1.5".
+
+### Preflight
+
+`GET /api/gateway/preflight` → `GatewayPreflight` (always 200, also on macOS):
+```json
+{ "ok": false,
+  "checks": [
+    {"id":"os","title":"操作系统为 Linux","status":"ok","detail":"linux/amd64","fix":""},
+    {"id":"ip_forward","title":"IP 转发 (net.ipv4.ip_forward)","status":"fail","detail":"当前值 0",
+     "fix":"执行：echo 'net.ipv4.ip_forward=1' | sudo tee /etc/sysctl.d/99-switchyard.conf && sudo sysctl --system\n或重新运行 install.sh --gateway"}
+  ],
+  "lanInterface": "eth0", "lanCidrs": ["192.168.1.0/24"], "serverIp": "192.168.1.5",
+  "checkedAt": "…" }
+```
+Checks, in this order (`fail` makes `ok:false`; on non-Linux only `os` is
+evaluated as `fail` and the rest are omitted):
+
+| id | fail / warn when | Fix hint gist |
+|---|---|---|
+| `os` | fail: not Linux | 旁路由只支持 Linux 主机（Docker Desktop/macOS 不行） |
+| `cap_net_admin` | fail: euid≠0 and CAP_NET_ADMIN (bit 12) not in both CapEff and CapAmb of /proc/self/status (sing-box is a child and needs ambient caps) | root 运行，或 install.sh --gateway（systemd AmbientCapabilities）；Docker `cap_add: [NET_ADMIN]` |
+| `tun_device` | fail: /dev/net/tun missing or not a char device | `modprobe tun`；Docker `devices: ["/dev/net/tun:/dev/net/tun"]`；systemd `DeviceAllow=/dev/net/tun rw` |
+| `ip_forward` | fail: /proc/sys/net/ipv4/ip_forward ≠ 1 | sysctl.d 99-switchyard.conf；host-network Docker must set it on the host |
+| `ipv6_forward` | ok when off (not needed: v0.5 captures IPv4 only). warn only when it is on, the LAN interface has a global IPv6 and its `accept_ra` ≠ 2 (forwarding makes the kernel ignore RAs → the host's SLAAC IPv6 expires) | `sysctl -w net.ipv6.conf.all.forwarding=0`, or `net.ipv6.conf.<if>.accept_ra=2` |
+| `nftables` | warn: nf_tables or nfnetlink_queue not in /sys/module (or /proc/modules) | `modprobe nf_tables nfnetlink_queue`；no `nft` binary needed |
+| `forward_policy` | warn: a forward-hook base chain drops by default (policy drop/reject, or a final catch-all drop/reject rule as in firewalld) with no accept for `sy-tun0`. `iptables -S` and `nft list ruleset` are **both** read and combined (iptables-nft next to a native `inet filter` table: any dropping base chain drops); in the nft output, ip6 tables, `inet sing-box` and — when iptables works — the xtables built-in chains are skipped. warn "无法检测" when neither tool works | `iptables -I FORWARD -i sy-tun0 -j ACCEPT; iptables -I FORWARD -o sy-tun0 -j ACCEPT` (Docker hosts: DOCKER-USER chain; ufw: `ufw route allow in on sy-tun0` + out; nft: `iifname "sy-tun0" accept` / `oifname "sy-tun0" accept` in the forward chain) |
+| `input_policy` | warn: an input-hook base chain drops by default (ufw "deny incoming", firewalld, nft policy drop) with no accept for DNAT'ed connections (`--ctstate DNAT` / `ct status dnat`). auto_redirect redirects captured TCP to a random local port (nat prerouting `redirect`), so it goes through INPUT, not FORWARD: TCP times out while DNS still works. Same sources as forward_policy | `iptables -I INPUT -m conntrack --ctstate DNAT -j ACCEPT`；nft `ct status dnat accept`；ufw persistence via /etc/ufw/before.rules |
+| `singbox` | fail: binary unavailable or version < 1.14.0 | 安装/升级 sing-box 1.14.6 |
+| `lan` | fail: no LAN interface or no IPv4 prefix and `lanCidrs` empty | 在旁路由设置里手动填写局域网网段 |
+| `ipv6_leak` | warn: LAN interface has a global IPv6 address | 主路由开着 IPv6 时客户端可能绕过旁路由；关闭客户端/主路由 IPv6，或接受泄漏 |
+
+Preflight shells out only to `iptables`/`nft` (read-only, 3 s timeout, if
+present). It runs on every apply while enabled and on each GET (no cache
+required; cheap).
+
+### Discovered clients
+
+`GET /api/gateway/clients` →
+```json
+{ "active": true,
+  "clients": [ { "ip": "192.168.1.37", "mac": "3c:22:fb:aa:bb:cc", "hostname": "", "vendor": "",
+                 "firstSeen": "…", "lastSeen": "…", "connections": 4, "upload": 1200, "download": 88000 } ] }
+```
+Built by the activity poller from Clash API connections whose
+`metadata.type` starts with `"tun/"`: a source belongs to a device if
+`metadata.sourceIP` matches any device `sourceIps` (exact or CIDR), else if
+its neighbour-table MAC matches any `sourceMacs`; otherwise, if the IP is
+inside the resolved LAN CIDRs, it is a discovered client. MAC from
+`/proc/net/arp` (or `ip -j neigh`), hostname only from a local DHCP lease
+file if one exists (`/var/lib/misc/dnsmasq.leases`, `/tmp/dhcp.leases`;
+format `expiry mac ip hostname clientid`), else `""` — sing-box exposes
+neither MAC nor hostname in the Clash API. Kept in memory for 24 h after
+`lastSeen`, at most 256 entries (oldest evicted), sorted by `lastSeen` desc.
+`connections`/`upload`/`download` = currently open connections. Clients that
+become a device disappear on the next poll. `active:false` and `[]` when
+gateway is not active.
+
+`DELETE /api/gateway/clients/{ip}` → `200 {}` — forget one entry (it
+reappears if seen again). 404 if unknown.
+
+"一键添加为设备" is a plain `POST /api/devices` with
+`{"name", "access":"gateway", "sourceIps":[ip], "sourceMacs":[mac]?, "defaultOutbound"}`
+(MAC optional; IP is the primary identifier — the UI recommends a DHCP
+reservation on the main router).
+
+### Activity
+
+`GET /api/devices/activity` is still keyed by username and now also counts
+captured connections, attributed as in discovery (IP first, then MAC; first
+device in ascending id order — the same order the compiler emits). Do **not**
+parse `source_*` out of the rule string. New fields per device:
+`proxyConnections`, `gatewayConnections` (sum = `connections`),
+`sourceIp` (last captured source IP, `""` if none), `gatewayLastSeen`
+(null = never). Top level gains `"gatewayActive": bool`. The `available`
+heuristic must ignore `tun/` connections (unknown LAN clients are not
+"unattributed proxy traffic"). Proxy attribution (`auth_user=<name>`) is
+unchanged.
+
+### Device check for gateway devices
+
+`POST /api/devices/{id}/check` for a device with `access:"gateway"` does no
+probe (the server cannot originate traffic as the client). Response adds
+`mode` (`"proxy"` | `"gateway"`); for gateway devices:
+```json
+{ "ok": true, "mode": "gateway", "exitIp": "", "location": "", "colo": "", "latencyMs": 0,
+  "target": "www.cloudflare.com", "outbound": "node:3", "reason": "无规则命中，使用默认出口",
+  "layer": "default", "layerIndex": -1, "note": "", "source": {},
+  "lastSeen": "…", "sourceIp": "192.168.1.37", "connections": 3, "error": "", "checkedAt": "…" }
+```
+`ok` = gateway active, device enabled and captured traffic seen within the
+last 5 minutes. Otherwise `ok:false` and `error` is one of
+`旁路由模式未开启`, `旁路由未生效：<GatewayState.error>`,
+`最近 5 分钟没有收到这台设备的流量：请确认它的网关和 DNS 都设为 <serverIp>`.
+404/409 (disabled)/503 (sing-box not running) as before. Persisted to
+`lastCheck` with `mode:"gateway"`. Devices with `socks5`/`http` access keep
+the real probe (`mode:"proxy"`), even if they also have identifiers.
+Batch `check` uses the same per-device behaviour.
+
+### Migration (user_version 4)
+
+```sql
+CREATE TABLE device_sources (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  kind      TEXT    NOT NULL CHECK (kind IN ('ip','mac')),
+  value     TEXT    NOT NULL,
+  position  INTEGER NOT NULL,
+  UNIQUE (kind, value)
+);
+CREATE INDEX device_sources_device ON device_sources(device_id, position);
+```
+Existing devices get no identifiers; `access` values are untouched.
+Settings need no migration (JSON blob, per-field defaults on read).
+
+### Ops
+
+- `install.sh --gateway`: writes `/etc/sysctl.d/99-switchyard.conf`
+  (`net.ipv4.ip_forward=1` only — IPv6 forwarding is not needed and would
+  disable RA/SLAAC on the host) + `sysctl
+  --system`; systemd unit gets
+  `AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE`,
+  `CapabilityBoundingSet=` the same, `DeviceAllow=/dev/net/tun rw`, no
+  `PrivateDevices=yes`; adds FORWARD ACCEPT rules for `sy-tun0` (DOCKER-USER
+  on Docker hosts) and an INPUT `-m conntrack --ctstate DNAT -j ACCEPT`
+  (auto_redirect's redirected TCP), plus `comment "switchyard"` accept
+  rules in every native nft forward / input base chain with policy drop
+  (not only when iptables is missing); re-added by the unit's ExecStartPre; `modprobe tun`; prints next steps (open UI → 旁路由 → 开启;
+  set client/router DHCP gateway + DNS to the server IP).
+- `docker-compose.yml`: documented gateway variant —
+  `network_mode: host`, `cap_add: [NET_ADMIN]`,
+  `devices: ["/dev/net/tun:/dev/net/tun"]`; ip_forward must be set on the
+  host. Docker Desktop (macOS/Windows) cannot do this.
+- README 旁路由 section: single device vs whole LAN (main-router DHCP
+  gateway + DNS), common routers, DHCP reservation advice, IPv6 caveat, and
+  rollback (set the client / DHCP gateway back to the main router; turning
+  the switch off removes the tun).

@@ -14,6 +14,11 @@ REPO_PATH="yanyu/proxy-router"
 SERVICE_NAME="switchyard"
 SERVICE_USER="switchyard"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+# 旁路由 (gateway mode, --gateway): kernel forwarding + FORWARD accept rules
+# for the sing-box tun interface (fixed name, see internal/model).
+SYSCTL_FILE="/etc/sysctl.d/99-switchyard.conf"
+TUN_IFACE="sy-tun0"
+FORWARD_HELPER_NAME="gateway-forward.sh"
 # Non-secret settings of the last install, used by --upgrade / re-runs
 # (also when installed with --no-service, where there is no unit to read).
 CONF_FILE="/etc/switchyard/install.conf"
@@ -42,6 +47,7 @@ FORCE_DATA="${SWITCHYARD_FORCE_DATA:-0}"
 ACTION="install" # install | upgrade | uninstall
 PURGE=0
 ASSUME_YES="${SWITCHYARD_YES:-0}"
+GATEWAY="${SWITCHYARD_GATEWAY:-}" # empty = reuse install.conf, else 0
 
 # ---- logging -----------------------------------------------------------------
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
@@ -88,6 +94,11 @@ Switchyard 一键安装脚本
   --no-service         不安装 systemd 服务（容器 / 无 systemd 环境）(SWITCHYARD_NO_SERVICE=1)
                        会记住；之后要改回装服务用 --service
   --service            安装 systemd 服务（覆盖上次的 --no-service）(SWITCHYARD_NO_SERVICE=0)
+  --gateway            准备旁路由模式（局域网设备只改网关/DNS 即可分流）(SWITCHYARD_GATEWAY=1)
+                       开启 IP 转发（${SYSCTL_FILE}）、加载 tun 模块、放行 ${TUN_IFACE} 的
+                       FORWARD 转发，并让服务可以使用 /dev/net/tun。会记住；撤销用 --no-gateway
+                       装好后在面板「旁路由」里打开开关
+  --no-gateway         撤销 --gateway 的系统改动                (SWITCHYARD_GATEWAY=0)
   --force-data         数据目录非空且没有 switchyard.db 时仍然使用它 (SWITCHYARD_FORCE_DATA=1)
   --upgrade            升级：保留数据和密码，沿用现有端口 / 目录
   --uninstall          卸载程序和服务，默认保留数据
@@ -131,6 +142,8 @@ while [ "$#" -gt 0 ]; do
 	--no-service) NO_SERVICE=1; shift ;;
 	--service) NO_SERVICE=0; shift ;;
 	--force-data) FORCE_DATA=1; shift ;;
+	--gateway) GATEWAY=1; shift ;;
+	--no-gateway) GATEWAY=0; shift ;;
 	--upgrade) ACTION="upgrade"; shift ;;
 	--uninstall) ACTION="uninstall"; shift ;;
 	--purge) PURGE=1; shift ;;
@@ -148,6 +161,7 @@ fi
 case "$NO_SERVICE" in '') ;; 1 | true | yes) NO_SERVICE=1 ;; *) NO_SERVICE=0 ;; esac
 case "$ASSUME_YES" in 1 | true | yes) ASSUME_YES=1 ;; *) ASSUME_YES=0 ;; esac
 case "$FORCE_DATA" in 1 | true | yes) FORCE_DATA=1 ;; *) FORCE_DATA=0 ;; esac
+case "$GATEWAY" in '') ;; 1 | true | yes) GATEWAY=1 ;; *) GATEWAY=0 ;; esac
 if [ -n "$PASSWORD" ] && [ -n "$PASSWORD_FILE" ]; then
 	die "--password 和 --password-file 只能用一个"
 fi
@@ -227,6 +241,7 @@ DATA_DIR=${DATA_DIR}
 LISTEN=${LISTEN}
 PORT=${PORT}
 NO_SERVICE=${NO_SERVICE}
+GATEWAY=${GATEWAY}
 VERSION=${VERSION}
 EOF
 	mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
@@ -375,6 +390,9 @@ preflight() {
 	if [ -z "$NO_SERVICE" ]; then
 		case "$(conf_get NO_SERVICE)" in 1) NO_SERVICE=1 ;; *) NO_SERVICE=0 ;; esac
 	fi
+	if [ -z "$GATEWAY" ]; then
+		case "$(conf_get GATEWAY)" in 1) GATEWAY=1 ;; *) GATEWAY=0 ;; esac
+	fi
 	if [ "$NO_SERVICE" = 0 ] && ! has_systemd; then
 		die "未检测到 systemd；在容器或无 systemd 的系统上请加 --no-service"
 	fi
@@ -522,7 +540,22 @@ install_bin() {
 }
 
 write_unit() {
-	local tmp="${UNIT_FILE}.tmp"
+	local tmp="${UNIT_FILE}.tmp" devices tunables gw_hooks=""
+	# 旁路由 needs /dev/net/tun (PrivateDevices hides it) and sing-box's
+	# auto_route may tune per-interface sysctls (ProtectKernelTunables makes
+	# /proc/sys read-only). The FORWARD accept rules are (re)added before
+	# every start with full privileges ("+"); after a stop a leftover
+	# "table inet sing-box" (only left by a crash) is removed.
+	if [ "$GATEWAY" = 1 ]; then
+		devices="DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw"
+		tunables="# ProtectKernelTunables is off for 旁路由 (--gateway)"
+		gw_hooks="ExecStartPre=+${INSTALL_DIR}/${FORWARD_HELPER_NAME} add
+ExecStopPost=+${INSTALL_DIR}/${FORWARD_HELPER_NAME} cleanup"
+	else
+		devices="PrivateDevices=true"
+		tunables="ProtectKernelTunables=true"
+	fi
 	cat >"$tmp" <<EOF
 # Managed by Switchyard install.sh — re-run the installer to change it.
 [Unit]
@@ -536,11 +569,12 @@ Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
 ExecStart=${INSTALL_DIR}/switchyard -listen ${LISTEN_ADDR} -data ${DATA_DIR} -sing-box ${INSTALL_DIR}/sing-box
+${gw_hooks}
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=1048576
-# Bind privileged ports and (for future tproxy/TUN modes) manage networking;
-# inherited by the sing-box child process.
+# Bind privileged ports and manage networking (旁路由 tun + nftables);
+# ambient, so the sing-box child process inherits them.
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
 NoNewPrivileges=true
@@ -548,8 +582,8 @@ ProtectSystem=strict
 ReadWritePaths=${DATA_DIR}
 ProtectHome=true
 PrivateTmp=true
-PrivateDevices=true
-ProtectKernelTunables=true
+${devices}
+${tunables}
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
@@ -565,6 +599,178 @@ EOF
 		ok "已写入 ${UNIT_FILE}"
 	fi
 	systemctl daemon-reload
+}
+
+# ---- 旁路由 (gateway mode) ----------------------------------------------------
+# write_forward_helper — the script the unit runs before start ("add") and
+# after stop ("cleanup"); also run directly at install time. It accepts
+# forwarded traffic of the tun interface in FORWARD (and DOCKER-USER on Docker
+# hosts, whose FORWARD policy is DROP). Idempotent.
+write_forward_helper() {
+	local helper="${INSTALL_DIR}/${FORWARD_HELPER_NAME}"
+	cat >"${helper}.new" <<'EOF'
+#!/bin/sh
+# Managed by Switchyard install.sh (--gateway). Usage: gateway-forward.sh add|remove|cleanup
+IFACE=sy-tun0
+TAG=switchyard
+ipt_rule() { # ipt_rule add|remove CHAIN RULE...
+	op=$1 chain=$2
+	shift 2
+	if [ "$op" = add ]; then
+		iptables -C "$chain" "$@" 2>/dev/null || iptables -I "$chain" "$@"
+	else
+		while iptables -C "$chain" "$@" 2>/dev/null; do
+			iptables -D "$chain" "$@" || break
+		done
+	fi
+}
+# nft_chains prints "family table chain hook policy" for every filter base
+# chain on the input / forward hooks.
+nft_chains() {
+	nft list chains 2>/dev/null | awk '
+		$1 == "table" { fam = $2; tbl = $3 }
+		$1 == "chain" { ch = $2 }
+		/type filter hook (input|forward) / {
+			hook = ""; pol = "accept"
+			for (i = 1; i <= NF; i++) {
+				if ($i == "hook") hook = $(i + 1)
+				if ($i == "policy") { pol = $(i + 1); sub(/;.*/, "", pol) }
+			}
+			print fam, tbl, ch, hook, pol
+		}'
+}
+nft_add() { # nft_add FAMILY TABLE CHAIN "LISTED FORM" RULE...
+	f=$1 t=$2 c=$3 shown=$4
+	shift 4
+	nft list chain "$f" "$t" "$c" 2>/dev/null | grep -qF "$shown comment \"$TAG\"" ||
+		nft insert rule "$f" "$t" "$c" "$@" comment "\"$TAG\""
+}
+nft_remove() { # nft_remove FAMILY TABLE CHAIN (also removes pre-comment rules of older helpers)
+	nft -a list chain "$1" "$2" "$3" 2>/dev/null |
+		sed -n -e "s/.* comment \"$TAG\" # handle \([0-9]*\)\$/\1/p" \
+			-e "s/.*[io]ifname \"$IFACE\" accept # handle \([0-9]*\)\$/\1/p" |
+		while read -r h; do nft delete rule "$1" "$2" "$3" handle "$h"; done
+}
+forward() {
+	ipt=0
+	if command -v iptables >/dev/null 2>&1 && iptables -S FORWARD >/dev/null 2>&1; then
+		ipt=1
+		for chain in FORWARD DOCKER-USER; do
+			iptables -S "$chain" >/dev/null 2>&1 || continue
+			ipt_rule "$1" "$chain" -i "$IFACE" -j ACCEPT
+			ipt_rule "$1" "$chain" -o "$IFACE" -j ACCEPT
+		done
+		# auto_redirect DNATs captured TCP to a local port: those packets
+		# take INPUT, not FORWARD (ufw / INPUT policy DROP would drop them).
+		ipt_rule "$1" INPUT -m conntrack --ctstate DNAT -j ACCEPT
+	fi
+	# Native nftables base chains are checked as well (not instead): a
+	# packet is dropped if any base chain on its hook drops it.
+	command -v nft >/dev/null 2>&1 || return 0
+	nft_chains | while read -r fam tbl ch hook pol; do
+		case "$fam" in ip6 | arp | bridge | netdev) continue ;; esac
+		[ "$tbl" = sing-box ] && continue
+		if [ "$ipt" = 1 ] && [ "$fam" = ip ]; then
+			# xtables-managed chain (iptables-nft): handled above.
+			case "$ch" in *[a-z]*) ;; *) continue ;; esac
+		fi
+		if [ "$1" != add ]; then
+			nft_remove "$fam" "$tbl" "$ch"
+			continue
+		fi
+		[ "$pol" = drop ] || continue
+		if [ "$hook" = forward ]; then
+			nft_add "$fam" "$tbl" "$ch" "iifname \"$IFACE\" accept" iifname "\"$IFACE\"" accept
+			nft_add "$fam" "$tbl" "$ch" "oifname \"$IFACE\" accept" oifname "\"$IFACE\"" accept
+		else
+			nft_add "$fam" "$tbl" "$ch" "ct status dnat accept" ct status dnat accept
+		fi
+	done
+	return 0
+}
+case "${1:-add}" in
+add) forward add ;;
+remove) forward remove ;;
+cleanup)
+	# Only a crashed sing-box leaves its nftables table behind (LAN clients
+	# are then blackholed); after a clean stop this is a no-op.
+	if command -v nft >/dev/null 2>&1; then nft delete table inet sing-box 2>/dev/null; fi
+	;;
+*)
+	echo "usage: $0 add|remove|cleanup" >&2
+	exit 2
+	;;
+esac
+exit 0
+EOF
+	chmod 0755 "${helper}.new"
+	mv -f "${helper}.new" "$helper"
+}
+
+ufw_active() { have ufw && ufw status 2>/dev/null | grep -q "Status: active"; }
+
+setup_gateway() {
+	info "准备旁路由模式（--gateway）"
+	cat >"${SYSCTL_FILE}.tmp" <<EOF
+# Written by Switchyard install.sh --gateway (旁路由): forward LAN traffic.
+# IPv4 only: 旁路由 captures IPv4, and IPv6 forwarding would make the kernel
+# ignore router advertisements (this host's SLAAC IPv6 would expire).
+net.ipv4.ip_forward=1
+EOF
+	mv -f "${SYSCTL_FILE}.tmp" "$SYSCTL_FILE"
+	if have sysctl; then
+		sysctl -q -p "$SYSCTL_FILE" >/dev/null 2>&1 || sysctl --system >/dev/null 2>&1 ||
+			warn "sysctl 执行失败；请手动执行 sysctl --system"
+	fi
+	if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || echo 0)" = 1 ]; then
+		ok "已开启 IP 转发（${SYSCTL_FILE}）"
+	else
+		warn "IP 转发仍未开启（容器里需要在宿主机上设置 net.ipv4.ip_forward=1）"
+	fi
+	if have modprobe; then
+		modprobe tun 2>/dev/null || true
+		modprobe nf_tables 2>/dev/null || true
+		modprobe nfnetlink_queue 2>/dev/null || true
+	fi
+	if [ -c /dev/net/tun ]; then
+		ok "/dev/net/tun 可用"
+	else
+		warn "/dev/net/tun 不存在（内核没有 tun 模块？容器需 --device /dev/net/tun）"
+	fi
+	write_forward_helper
+	if "${INSTALL_DIR}/${FORWARD_HELPER_NAME}" add; then
+		ok "已放行 ${TUN_IFACE} 的转发（FORWARD）和被重定向的入站连接（INPUT，ctstate DNAT）"
+	else
+		warn "添加 FORWARD 放行规则失败；见 README「旁路由」"
+	fi
+	if ufw_active; then
+		ufw route allow in on "$TUN_IFACE" >/dev/null 2>&1 || true
+		ufw route allow out on "$TUN_IFACE" >/dev/null 2>&1 || true
+		ok "ufw: 已放行 ${TUN_IFACE} 的转发"
+	fi
+}
+
+# undo_gateway — revert --gateway (on --no-gateway and on uninstall).
+undo_gateway() {
+	local changed=0
+	if [ -x "${INSTALL_DIR}/${FORWARD_HELPER_NAME}" ]; then
+		"${INSTALL_DIR}/${FORWARD_HELPER_NAME}" remove || true
+		rm -f -- "${INSTALL_DIR}/${FORWARD_HELPER_NAME}"
+		changed=1
+	fi
+	if [ -f "$SYSCTL_FILE" ]; then
+		rm -f -- "$SYSCTL_FILE"
+		changed=1
+		info "已删除 ${SYSCTL_FILE}；IP 转发保持当前值直到重启（立即关闭: sysctl -w net.ipv4.ip_forward=0）"
+	fi
+	if [ "$changed" = 1 ] && ufw_active; then
+		ufw route delete allow in on "$TUN_IFACE" >/dev/null 2>&1 || true
+		ufw route delete allow out on "$TUN_IFACE" >/dev/null 2>&1 || true
+	fi
+	if [ "$changed" = 1 ]; then
+		ok "已撤销旁路由（--gateway）的系统改动"
+	fi
+	return 0
 }
 
 wait_ready() {
@@ -646,8 +852,22 @@ print_summary() {
 	else
 		printf '  状态 / 日志:  systemctl status %s   journalctl -u %s -f\n' "$SERVICE_NAME" "$SERVICE_NAME"
 	fi
+	if [ "$GATEWAY" = 1 ]; then
+		printf -- '%s\n' "$(printf '%*s' "$width" '' | tr ' ' '-')"
+		printf '  旁路由: 主机已准备好，下一步:\n'
+		printf '    1. 打开管理面板 →「旁路由」→ 打开开关，确认主机检查都通过\n'
+		printf '    2. 在要分流的设备上把「网关」和「DNS」都改成本机局域网 IP，\n'
+		printf '       或在主路由的 DHCP 设置里把网关 + DNS 下发成本机 IP（整个局域网生效）\n'
+		printf '    3. 建议在主路由上给这些设备做 DHCP 固定 IP（静态分配）\n'
+		printf '    回滚: 把设备 / 主路由 DHCP 的网关和 DNS 改回主路由即可\n'
+		if [ "$NO_SERVICE" = 1 ]; then
+			printf '    注意: 没有 systemd 服务时需以 root（或带 CAP_NET_ADMIN）运行，\n'
+			printf '          重启后重新执行 %s add\n' "${INSTALL_DIR}/${FORWARD_HELPER_NAME}"
+		fi
+	fi
 	local extra=""
 	[ "$NO_SERVICE" = 1 ] && extra=" --no-service"
+	[ "$GATEWAY" = 1 ] && extra="${extra} --gateway"
 	printf '  升级:  curl -fsSL %s/%s/raw/branch/main/install.sh | sudo bash -s -- --upgrade%s\n' "$REPO_HOST" "$REPO_PATH" "$extra"
 	printf '  卸载:  sudo bash %s/install.sh --uninstall   （加 --purge 同时删除数据）\n' "$INSTALL_DIR"
 	printf '  重置密码:  sudo runuser -u %s -- %s/switchyard admin-password -data %s\n' \
@@ -710,6 +930,11 @@ do_install() {
 		PASSWORD_SHOWN=1
 	fi
 
+	if [ "$GATEWAY" = 1 ]; then
+		setup_gateway
+	else
+		undo_gateway
+	fi
 	write_conf
 	if [ "$NO_SERVICE" = 0 ]; then
 		write_unit
@@ -766,6 +991,7 @@ do_uninstall() {
 		fi
 		ok "已移除 systemd 服务"
 	fi
+	undo_gateway
 	rm -f "${INSTALL_DIR}/switchyard" "${INSTALL_DIR}/sing-box" "${INSTALL_DIR}/install.sh" \
 		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new"
 	rmdir "$INSTALL_DIR" 2>/dev/null || true

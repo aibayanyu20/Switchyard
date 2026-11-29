@@ -58,6 +58,11 @@ type Server struct {
 	// activityEvery is the poll interval (activityInterval; tests shorten it).
 	activityEvery time.Duration
 
+	// host abstracts the host for gateway (旁路由) preflight / detection;
+	// gw is the in-memory gateway runtime state (v0.5).
+	host *hostEnv
+	gw   gatewayRuntime
+
 	// mu serialises every mutation together with the apply that follows it.
 	mu sync.Mutex
 
@@ -85,6 +90,7 @@ func New(opts Options) *Server {
 		ver:           ver,
 		act:           newActivityTracker(),
 		activityEvery: activityInterval,
+		host:          realHost(),
 		st:            opts.Store,
 		rt:            opts.Runtime,
 		clash:         opts.ClashAPI,
@@ -138,6 +144,12 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/devices/{id}/explain", s.handleExplain)
 	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
+
+	priv("GET /api/gateway/settings", s.handleGetGatewaySettings)
+	priv("PUT /api/gateway/settings", s.handlePutGatewaySettings)
+	priv("GET /api/gateway/preflight", s.handleGatewayPreflight)
+	priv("GET /api/gateway/clients", s.handleGatewayClients)
+	priv("DELETE /api/gateway/clients/{ip}", s.handleDismissGatewayClient)
 
 	priv("GET /api/settings", s.handleGetSettings)
 	priv("PUT /api/settings", s.handlePutSettings)

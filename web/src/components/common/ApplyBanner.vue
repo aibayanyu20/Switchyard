@@ -23,9 +23,16 @@ const { banner, reapplying } = storeToRefs(applyStore)
       <pre class="apply-detail">{{ banner.detail }}</pre>
     </template>
     <template #action>
-      <a-button size="small" :loading="reapplying" @click="applyStore.reapply()">
-        重新应用
-      </a-button>
+      <a-space :size="6" wrap>
+        <RouterLink v-if="banner.gateway" :to="{ name: 'gateway' }" @click="applyStore.dismiss()">
+          <a-button size="small" type="primary" ghost>
+            查看旁路由检查
+          </a-button>
+        </RouterLink>
+        <a-button size="small" :loading="reapplying" @click="applyStore.reapply()">
+          重新应用
+        </a-button>
+      </a-space>
     </template>
   </a-alert>
 </template>

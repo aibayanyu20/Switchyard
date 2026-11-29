@@ -148,6 +148,9 @@ func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []
 	if refers(st.RuleSetDetour) {
 		parts = append(parts, "设置「规则集下载出口」")
 	}
+	if refers(st.Gateway.UnknownOutbound) {
+		parts = append(parts, "旁路由设置「未知设备默认出口」")
+	}
 	if parts == nil {
 		return ""
 	}
@@ -341,7 +344,7 @@ launch:
 		go func(i int, d model.Device) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			res, ce := s.runCheck(ctx, d, st)
+			res, ce := s.checkDevice(ctx, d, st)
 			if ce != nil {
 				items[i].fail = ce.msg
 				return

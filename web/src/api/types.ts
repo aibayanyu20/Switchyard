@@ -4,7 +4,11 @@
 /** "direct" | "block" | "node:<id>" */
 export type OutboundRef = 'direct' | 'block' | `node:${number}`
 
-export type AccessMethod = 'socks5' | 'http'
+/** v0.5: 'gateway' = 旁路由-only device (identified by sourceIps/sourceMacs, not a proxy user) */
+export type AccessMethod = 'socks5' | 'http' | 'gateway'
+
+/** v0.5: how a connection reached sing-box */
+export type AccessPath = 'proxy' | 'gateway'
 
 /** sing-box outbound object (without "tag"). */
 export type OutboundObject = Record<string, unknown> & { type?: string }
@@ -65,6 +69,10 @@ export interface Device {
   inheritNodeRules?: boolean
   /** v0.4: append the global rules after device + node rules (server default true) */
   inheritGlobalRules?: boolean
+  /** v0.5 旁路由 identifiers: "192.168.1.23", "192.168.1.0/28", "fd00::23" (server always sends []) */
+  sourceIps?: string[]
+  /** v0.5 旁路由 identifiers, lowercase colon form (server always sends []) */
+  sourceMacs?: string[]
   /** last 检测连接 result; null = never checked */
   lastCheck: DeviceCheck | null
   createdAt: string
@@ -83,6 +91,8 @@ export interface Settings {
   exitCheckUrl: string
   subscriptionUa: string
   logLevel: string
+  /** v0.5; read-only here: PUT /api/settings ignores it, use gatewayApi.saveSettings */
+  gateway?: GatewaySettings
 }
 
 export type ConfigStatus = 'applied' | 'check_failed' | 'start_failed' | 'skipped'
@@ -102,6 +112,8 @@ export interface ApplyResult {
   versionId: number
   status: ApplyStatus
   error: string
+  /** v0.5: present when gateway mode is enabled (or was active). Warn when requested && !active. */
+  gateway?: GatewayApplyInfo
 }
 
 export interface LineError {
@@ -175,6 +187,8 @@ export interface SingboxStatus {
 }
 
 export interface StatusResponse {
+  /** v0.5 旁路由 runtime state */
+  gateway?: GatewayState
   /** build version, "dev" for local builds */
   version: string
   singbox: SingboxStatus
@@ -211,6 +225,10 @@ export interface DeviceInput {
   inheritNodeRules?: boolean
   /** v0.4; absent → true on create, keep current on update */
   inheritGlobalRules?: boolean
+  /** v0.5; absent → [] on create, keep current on update */
+  sourceIps?: string[]
+  /** v0.5; absent → [] on create, keep current on update */
+  sourceMacs?: string[]
 }
 
 export interface ApiErrorBody {
@@ -248,6 +266,14 @@ export interface DeviceCheckResult {
   layerIndex?: number
   note?: string
   source?: RuleSource
+  /** v0.5: 'gateway' = recent-traffic check (no probe; exitIp/location/colo empty, latencyMs 0) */
+  mode?: AccessPath
+  /** v0.5 gateway mode: when traffic from this device was last seen (null = never) */
+  lastSeen?: string | null
+  /** v0.5 gateway mode: source IP of the last captured connection ("" if none) */
+  sourceIp?: string
+  /** v0.5 gateway mode: currently open captured connections */
+  connections?: number
 }
 
 export interface SubscriptionInfo {
@@ -272,6 +298,8 @@ export interface DeviceCheck {
   error: string
   /** v0.4; absent for checks stored before v0.4 */
   layer?: ExplainLayer
+  /** v0.5; absent = proxy */
+  mode?: AccessPath
   checkedAt: string
 }
 
@@ -281,9 +309,18 @@ export interface DeviceActivity {
   upload: number
   download: number
   lastSeen: string
+  /** v0.5: split of `connections` by access path */
+  proxyConnections?: number
+  gatewayConnections?: number
+  /** v0.5: source IP of the most recent captured (旁路由) connection; "" if none */
+  sourceIp?: string
+  /** v0.5: last time captured (旁路由) traffic was seen; null = never */
+  gatewayLastSeen?: string | null
 }
 
 export interface ActivityResponse {
+  /** v0.5: the running config captures LAN traffic */
+  gatewayActive?: boolean
   available: boolean
   /** keyed by device username */
   devices: Record<string, DeviceActivity>
@@ -297,4 +334,86 @@ export interface BatchResponse {
   failed: Array<{ id: number, error: string }>
   apply?: ApplyResult
   results?: Array<{ id: number, check: DeviceCheckResult }>
+}
+
+// ---- 旁路由 / gateway mode (docs/API.md v0.5) ----
+
+export type GatewayUnknownPolicy = 'allow' | 'block'
+
+export interface GatewaySettings {
+  enabled: boolean
+  /** "" = auto (interface of the default route) */
+  lanInterface: string
+  /** [] = auto-detect from lanInterface */
+  lanCidrs: string[]
+  unknownPolicy: GatewayUnknownPolicy
+  unknownOutbound: OutboundRef
+  /** resolver used through a node for domains routed to it; "1.1.1.1" | tcp:// | tls:// | https:// */
+  remoteDns: string
+  /** IPv4 prefix of the tun interface, default "198.18.0.1/30" */
+  tunAddress: string
+}
+
+export type PreflightStatus = 'ok' | 'warn' | 'fail'
+
+export type PreflightCheckId =
+  | 'os' | 'cap_net_admin' | 'tun_device' | 'ip_forward' | 'ipv6_forward'
+  | 'nftables' | 'forward_policy' | 'input_policy' | 'singbox' | 'lan' | 'ipv6_leak'
+
+export interface PreflightCheck {
+  id: PreflightCheckId | string
+  title: string
+  status: PreflightStatus
+  detail: string
+  /** Chinese fix hint (may contain shell commands, newline separated); "" when ok */
+  fix: string
+}
+
+export interface GatewayPreflight {
+  /** no check failed */
+  ok: boolean
+  checks: PreflightCheck[]
+  lanInterface: string
+  lanCidrs: string[]
+  /** what clients set as gateway + DNS; "" if unknown */
+  serverIp: string
+  checkedAt: string
+}
+
+export interface GatewayState {
+  enabled: boolean
+  active: boolean
+  /** why enabled && !active; "" otherwise */
+  error: string
+  lanInterface: string
+  lanCidrs: string[]
+  serverIp: string
+}
+
+export interface GatewayApplyInfo {
+  /** settings.gateway.enabled */
+  requested: boolean
+  /** the applied config contains the tun inbound */
+  active: boolean
+  /** Chinese reason when requested && !active ("" otherwise) */
+  error: string
+}
+
+export interface DiscoveredClient {
+  ip: string
+  /** "" if unknown */
+  mac: string
+  /** usually "" on a side router */
+  hostname: string
+  vendor: string
+  firstSeen: string
+  lastSeen: string
+  connections: number
+  upload: number
+  download: number
+}
+
+export interface GatewayClientsResponse {
+  active: boolean
+  clients: DiscoveredClient[]
 }

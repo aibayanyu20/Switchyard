@@ -15,8 +15,13 @@
 # ("switchyard"). Ports 8880 (panel) and 1080 (proxy) need no extra
 # capabilities. To bind ports < 1024 with network_mode: host either set
 # SWITCHYARD_RUN_AS_ROOT=1 or run with --sysctl net.ipv4.ip_unprivileged_port_start=0
-# (bridge networking only). Future tproxy / TUN modes will need
-# cap_add: [NET_ADMIN, NET_RAW] and SWITCHYARD_RUN_AS_ROOT=1.
+# (bridge networking only).
+#
+# 旁路由 (gateway mode, v0.5) needs network_mode: host, cap_add: [NET_ADMIN],
+# devices: ["/dev/net/tun:/dev/net/tun"], net.ipv4.ip_forward=1 on the HOST,
+# and SWITCHYARD_GATEWAY=1 (keeps root so the sing-box child gets
+# CAP_NET_ADMIN). See docker-compose.gateway.yml. iptables / nftables are only
+# used read-only by the preflight checks and for crash cleanup.
 
 ARG NODE_IMAGE=node:22-alpine
 ARG GO_IMAGE=golang:1.26-alpine
@@ -60,7 +65,7 @@ ARG VERSION=dev
 LABEL org.opencontainers.image.title="switchyard" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="https://git.lingyu.org.cn/yanyu/proxy-router"
-RUN apk add --no-cache ca-certificates tzdata su-exec \
+RUN apk add --no-cache ca-certificates tzdata su-exec iptables nftables \
  && addgroup -S -g 10001 switchyard \
  && adduser -S -D -H -u 10001 -G switchyard -h /data -s /sbin/nologin switchyard \
  && mkdir -p /data && chown switchyard:switchyard /data && chmod 0700 /data

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { FormInstance } from 'antdv-next'
 import type { AccessMethod, Device, DeviceInput, OutboundRef } from '@/api/types'
-import { computed, reactive, shallowRef, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
+import IdentifierInput from '@/components/gateway/IdentifierInput.vue'
 import { useAction } from '@/composables/useAsync'
+import { identifierProblem } from '@/utils/gateway'
 
 const props = defineProps<{
   /** device to edit; omit to create */
@@ -24,17 +26,19 @@ interface FormModel {
   password: string
   defaultOutbound: OutboundRef | undefined
   enabled: boolean
+  sourceIps: string[]
+  sourceMacs: string[]
 }
 
-const model = reactive<FormModel>({ name: '', note: '', access: 'socks5', username: '', password: '', defaultOutbound: 'direct', enabled: true })
+const model = reactive<FormModel>({ name: '', note: '', access: 'socks5', username: '', password: '', defaultOutbound: 'direct', enabled: true, sourceIps: [], sourceMacs: [] })
 
 watch(open, (v) => {
   if (!v)
     return
   const d = props.device
   Object.assign(model, d
-    ? { name: d.name, note: d.note, access: d.access, username: d.username, password: d.password, defaultOutbound: d.defaultOutbound, enabled: d.enabled }
-    : { name: '', note: '', access: 'socks5', username: '', password: '', defaultOutbound: 'direct', enabled: true })
+    ? { name: d.name, note: d.note, access: d.access, username: d.username, password: d.password, defaultOutbound: d.defaultOutbound, enabled: d.enabled, sourceIps: [...(d.sourceIps ?? [])], sourceMacs: [...(d.sourceMacs ?? [])] }
+    : { name: '', note: '', access: 'socks5', username: '', password: '', defaultOutbound: 'direct', enabled: true, sourceIps: [], sourceMacs: [] })
   formRef.value?.clearValidate?.()
 }, { immediate: true })
 
@@ -45,6 +49,16 @@ const rules = {
   defaultOutbound: [{ required: true, message: '请选择默认出口' }],
 }
 
+const isGateway = computed(() => model.access === 'gateway')
+const idProblem = computed(() => identifierProblem(model.access, model.sourceIps, model.sourceMacs))
+/** identifiers section open: always for 旁路由, on demand for proxy devices */
+const showIds = computed(() => isGateway.value || model.sourceIps.length + model.sourceMacs.length > 0 || idsOpen.value)
+const idsOpen = ref(false)
+watch(open, (v) => {
+  if (v)
+    idsOpen.value = false
+})
+
 const { pending, exec } = useAction(async () => {
   const input: DeviceInput = {
     name: model.name.trim(),
@@ -54,6 +68,8 @@ const { pending, exec } = useAction(async () => {
     password: model.password,
     defaultOutbound: model.defaultOutbound ?? 'direct',
     enabled: model.enabled,
+    sourceIps: [...model.sourceIps],
+    sourceMacs: [...model.sourceMacs],
   }
   const res = props.device
     ? await devicesApi.update(props.device.id, {
@@ -67,6 +83,8 @@ const { pending, exec } = useAction(async () => {
 })
 
 async function submit() {
+  if (idProblem.value)
+    return
   try {
     await formRef.value?.validate()
   }
@@ -83,6 +101,7 @@ async function submit() {
     :title="isEdit ? '编辑设备' : '添加设备'"
     :confirm-loading="pending"
     :ok-text="isEdit ? '保存' : '添加'"
+    :ok-button-props="{ disabled: !!idProblem }"
     destroy-on-hidden
     @ok="submit"
   >
@@ -93,8 +112,11 @@ async function submit() {
       <a-form-item name="note" label="备注">
         <a-input v-model:value="model.note" placeholder="可选" />
       </a-form-item>
-      <a-form-item name="access" label="接入方式" extra="SOCKS5 与 HTTP 共用同一个端口，这里只决定默认展示哪种连接串。">
+      <a-form-item name="access" label="接入方式" :extra="isGateway ? '旁路由：设备把网关和 DNS 指向本服务器即可，不需要账号密码。' : 'SOCKS5 与 HTTP 共用同一个端口，这里只决定默认展示哪种连接串。'">
         <a-radio-group v-model:value="model.access" option-type="button">
+          <a-radio-button value="gateway">
+            旁路由
+          </a-radio-button>
           <a-radio-button value="socks5">
             SOCKS5
           </a-radio-button>
@@ -103,11 +125,20 @@ async function submit() {
           </a-radio-button>
         </a-radio-group>
       </a-form-item>
+      <div v-if="showIds" class="mb-4">
+        <div v-if="!isGateway" class="text-[12.5px] color-ant-text-tertiary mb-2">
+          旁路由识别（可选）：这些地址经旁路由过来的流量也按这台设备的规则走。
+        </div>
+        <IdentifierInput :ips="model.sourceIps" :macs="model.sourceMacs" :required="isGateway" @change="v => { model.sourceIps = v.ips; model.sourceMacs = v.macs }" />
+      </div>
+      <a-button v-else type="link" size="small" class="px-0! mb-3" @click="idsOpen = true">
+        + 同时按 IP / MAC 识别这台设备的旁路由流量
+      </a-button>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
-        <a-form-item name="username" label="用户名" :extra="isEdit ? undefined : '留空则根据名称自动生成'">
+        <a-form-item name="username" :label="isGateway ? '标识名' : '用户名'" :extra="isGateway ? '内部标识，旁路由设备用不到' : isEdit ? undefined : '留空则根据名称自动生成'">
           <a-input v-model:value="model.username" class="mono" placeholder="自动生成" autocomplete="off" />
         </a-form-item>
-        <a-form-item name="password" label="密码" :extra="isEdit ? undefined : '留空则自动生成 16 位'">
+        <a-form-item v-if="!isGateway" name="password" label="密码" :extra="isEdit ? undefined : '留空则自动生成 16 位'">
           <a-input v-model:value="model.password" class="mono" placeholder="自动生成" autocomplete="off" />
         </a-form-item>
       </div>

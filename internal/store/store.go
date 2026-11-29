@@ -54,7 +54,9 @@ func (s *Store) UpdateNode(ctx context.Context, n model.Node) (model.Node, error
 }
 
 // DeleteNode deletes a node (and, by cascade, its own Rules). If any device
-// DefaultOutbound, device rule Outbound, Settings.RuleSetDetour, another
+// DefaultOutbound, device rule Outbound, Settings.RuleSetDetour,
+// Settings.Gateway.UnknownOutbound (v0.5, named "设置 / settings:
+// gateway.unknownOutbound"), another
 // node's rule Outbound, or a global rule Outbound references it, it returns
 // an error wrapping ErrConflict that names every referrer (devices by name,
 // 「节点 <name> 的规则」, 「全局规则」, settings), and deletes nothing.
@@ -82,6 +84,16 @@ func (s *Store) GetDevice(ctx context.Context, id int64) (model.Device, error) {
 }
 
 // CreateDevice inserts the device and its rules (d.Rules may be empty).
+//
+// v0.5: CreateDevice and UpdateDevice also write d.SourceIPs / d.SourceMACs
+// (table device_sources, migration 4), replacing the device's whole lists.
+// The store stores the values as given (the API normalises them with
+// model.NormalizeSourceIP / NormalizeMAC, dedupes, and checks CIDR overlap)
+// and returns ErrConflict wrapped with a Chinese message naming the owner on
+// an exact duplicate of another device's entry, e.g.
+// fmt.Errorf("%w: IP 192.168.1.23 已被设备「客厅电视」使用", ErrConflict).
+// GetDevice / ListDevices always return non-nil SourceIPs / SourceMACs, in
+// insertion order.
 func (s *Store) CreateDevice(ctx context.Context, d model.Device) (model.Device, error) {
 	return s.createDevice(ctx, d)
 }
@@ -119,6 +131,10 @@ func (s *Store) SetGlobalRules(ctx context.Context, rules []model.Rule) ([]model
 }
 
 // --- settings ---
+// GetSettings fills zero fields from model.DefaultSettings and, per field,
+// Settings.Gateway via model.FillGatewayDefaults (v0.5). SaveSettings stores
+// the whole struct including Gateway; callers that must not change Gateway
+// (PUT /api/settings) copy the stored value in first.
 func (s *Store) GetSettings(ctx context.Context) (model.Settings, error) {
 	return s.getSettings(ctx)
 }

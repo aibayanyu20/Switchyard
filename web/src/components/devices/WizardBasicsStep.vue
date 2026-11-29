@@ -30,12 +30,15 @@ defineExpose({ validate })
 <template>
   <a-form ref="formRef" layout="vertical" :model="model" :rules="rules" @submit.prevent>
     <a-form-item name="name" label="名称" extra="随便起，只是给你自己看的。">
-      <a-input v-model:value="model.name" placeholder="例如：开发机 / 爬虫 VM / 测试服务器" :maxlength="64" autofocus @press-enter="emit('next')" />
+      <a-input v-model:value="model.name" :placeholder="model.access === 'gateway' ? '例如：客厅电视 / 我的 iPhone / 书房电脑' : '例如：开发机 / 爬虫 VM / 测试服务器'" :maxlength="64" autofocus @press-enter="emit('next')" />
     </a-form-item>
     <a-form-item name="note" label="备注（可选）">
-      <a-input v-model:value="model.note" placeholder="例如：放在 ESXi 上的 Ubuntu 22.04" />
+      <a-input v-model:value="model.note" :placeholder="model.access === 'gateway' ? '例如：小米电视 4A' : '例如：放在 ESXi 上的 Ubuntu 22.04'" />
     </a-form-item>
-    <a-collapse ghost size="small" :items="[{ key: 'adv', label: '高级：自定义用户名 / 密码（一般不用改）' }]">
+    <div v-if="model.access === 'gateway'" class="text-[12.5px] color-ant-text-tertiary">
+      旁路由设备按 IP{{ model.sourceMacs.length ? ' / MAC' : '' }} 识别：<span class="mono">{{ [...model.sourceIps, ...model.sourceMacs].join('、') }}</span>，不需要用户名密码。
+    </div>
+    <a-collapse v-else ghost size="small" :items="[{ key: 'adv', label: '高级：自定义用户名 / 密码（一般不用改）' }]">
       <template #contentRender>
         <div class="text-[12.5px] color-ant-text-tertiary mb-3">
           不填会自动生成：用户名根据名称生成，密码随机 16 位。之后在设备详情里随时能看到和复制。

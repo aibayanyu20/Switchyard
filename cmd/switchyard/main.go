@@ -112,6 +112,13 @@ func run() error {
 	// Apply the current DB state once so the running config carries this
 	// process's Clash secret.
 	res := srv.Apply(ctx, "启动")
+	if g := res.Gateway; g != nil {
+		if g.Active {
+			log.Info("gateway (旁路由) mode active")
+		} else if g.Requested {
+			log.Warn("gateway (旁路由) mode enabled but not active; proxy mode keeps working", "reason", g.Error)
+		}
+	}
 	switch res.Status {
 	case "applied", "skipped":
 	default:

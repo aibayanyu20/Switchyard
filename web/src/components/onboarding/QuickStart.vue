@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { Device, StatusResponse } from '@/api/types'
-import type { StepKey } from './onboarding'
-import { ApiOutlined, CloudServerOutlined, DesktopOutlined, ImportOutlined, PlusOutlined, SafetyCertificateOutlined } from '@antdv-next/icons'
+import type { OnboardingMode, StepKey } from './onboarding'
+import { ApartmentOutlined, ApiOutlined, CloudServerOutlined, DesktopOutlined, ImportOutlined, PlusOutlined, SafetyCertificateOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useGatewayStore } from '@/stores/gateway'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { checklistSteps, currentStep } from './onboarding'
 import PublicHostPicker from './PublicHostPicker.vue'
@@ -13,9 +14,30 @@ const props = defineProps<{ status: StatusResponse, devices: Device[] }>()
 const emit = defineEmits<{ addDevice: [] }>()
 
 const store = useOnboardingStore()
-const { checked, skipNodes } = storeToRefs(store)
+const { checked, skipNodes, mode } = storeToRefs(store)
+const gateway = useGatewayStore()
+onMounted(() => void gateway.ensure())
+
+const gw = computed(() => props.status.gateway)
+const modeOptions = computed(() => [
+  { label: gateway.unsupportedOs ? '旁路由（本机不支持）' : '旁路由（推荐）', value: 'gateway', disabled: !gw.value },
+  { label: '代理账号', value: 'proxy' },
+])
+const enabling = ref(false)
+async function enableGateway() {
+  enabling.value = true
+  try {
+    await gateway.setEnabled(true)
+  }
+  catch {}
+  finally {
+    enabling.value = false
+  }
+}
 
 const steps = computed(() => checklistSteps({
+  mode: mode.value,
+  gatewayActive: !!gw.value?.active,
   publicHost: props.status.proxy.publicHost,
   nodes: props.status.counts.nodes,
   devices: props.status.counts.devices,
@@ -33,16 +55,17 @@ watch(firstOpen, (v) => {
 })
 const selectedKey = computed<StepKey>(() => steps.value[selected.value]?.key ?? 'host')
 
-const TITLES: Record<StepKey, string> = {
+const TITLES = computed<Record<StepKey, string>>(() => ({
   host: '设置服务器地址',
+  gateway: '开启旁路由',
   node: '添加节点',
   device: '添加设备',
-  check: '在 VM 上配置并检测',
-}
-const ICONS = { host: CloudServerOutlined, node: ApiOutlined, device: DesktopOutlined, check: SafetyCertificateOutlined }
+  check: mode.value === 'gateway' ? '改设备网关并检测' : '在 VM 上配置并检测',
+}))
+const ICONS = { host: CloudServerOutlined, gateway: ApartmentOutlined, node: ApiOutlined, device: DesktopOutlined, check: SafetyCertificateOutlined }
 
 const items = computed(() => steps.value.map((s, i) => ({
-  title: TITLES[s.key],
+  title: TITLES.value[s.key],
   status: s.done ? 'finish' as const : i === firstOpen.value ? 'process' as const : 'wait' as const,
   subTitle: s.skipped ? '已跳过' : undefined,
 })))
@@ -68,8 +91,15 @@ const isFresh = computed(() => props.status.counts.nodes === 0 && props.status.c
       </a-button>
     </template>
 
+    <div class="flex flex-wrap items-center gap-2 mb-3">
+      <span class="text-[13px] color-ant-text-secondary">设备怎么接入：</span>
+      <a-segmented size="small" :value="mode" :options="modeOptions" @change="(v: unknown) => store.setMode(v as OnboardingMode)" />
+    </div>
     <p class="mt-0 mb-4 color-ant-text-secondary text-[13.5px]">
-      <template v-if="isFresh">
+      <template v-if="isFresh && mode === 'gateway'">
+        欢迎使用 Switchyard！旁路由模式下设备上不用装任何东西：开启旁路由、添加设备，再把设备的网关和 DNS 改成本服务器，就能按规则分流。
+      </template>
+      <template v-else-if="isFresh">
         欢迎使用 Switchyard！跟着下面 4 步走，几分钟就能让你的虚拟机（VM）通过代理上网，不需要懂 sing-box 或规则语法。
       </template>
       <template v-else>
@@ -102,6 +132,33 @@ const isFresh = computed(() => props.status.counts.nodes === 0 && props.status.c
           <PublicHostPicker v-else :initial="status.proxy.publicHost" :cancellable="steps[0].done" @saved="editingHost = false" @cancel="editingHost = false" />
         </template>
 
+        <!-- 1'. gateway mode -->
+        <template v-else-if="selectedKey === 'gateway'">
+          <p class="sy-qs-desc">
+            旁路由让本服务器充当局域网里的“第二个路由器”：设备把网关和 DNS 指向它，流量就会自动按规则分流。需要服务器是 Linux 并有管理员权限。
+          </p>
+          <div v-if="gw?.active" class="flex flex-wrap items-center gap-2">
+            <span class="color-ant-success">旁路由已在运行</span>
+            <span v-if="gw.serverIp">设备的网关和 DNS 填 <code class="mono">{{ gw.serverIp }}</code></span>
+          </div>
+          <template v-else>
+            <div v-if="gw?.enabled" class="text-[13px] color-ant-warning mb-2 break-all">
+              已开启但没生效：{{ gw.error || '主机检查未通过' }}
+            </div>
+            <div v-else-if="gateway.unsupportedOs" class="text-[13px] color-ant-error mb-2">
+              这台服务器不是 Linux，不能当旁路由。可以在上面切换到「代理账号」方式。
+            </div>
+            <a-space wrap>
+              <a-button v-if="!gw?.enabled" type="primary" :loading="enabling" :disabled="gateway.unsupportedOs" @click="enableGateway">
+                开启旁路由
+              </a-button>
+              <router-link :to="{ name: 'gateway' }">
+                <a-button>{{ gw?.enabled ? '查看主机检查和修复方法' : '先看看主机检查' }}</a-button>
+              </router-link>
+            </a-space>
+          </template>
+        </template>
+
         <!-- 2. nodes -->
         <template v-else-if="selectedKey === 'node'">
           <p class="sy-qs-desc">
@@ -131,7 +188,12 @@ const isFresh = computed(() => props.status.counts.nodes === 0 && props.status.c
         <!-- 3. device -->
         <template v-else-if="selectedKey === 'device'">
           <p class="sy-qs-desc">
-            每台 VM 算一个“设备”，有自己的用户名和密码。向导会帮你选好“哪些网站走代理”，全程点选即可。
+            <template v-if="mode === 'gateway'">
+              每台手机、电脑、电视算一个“设备”，按它的局域网 IP 识别。网关已经指向本服务器的设备会出现在「发现的设备」里，点一下就能添加。
+            </template>
+            <template v-else>
+              每台 VM 算一个“设备”，有自己的用户名和密码。向导会帮你选好“哪些网站走代理”，全程点选即可。
+            </template>
           </p>
           <div v-if="status.counts.devices > 0" class="mb-2">
             已有 <b>{{ status.counts.devices }}</b> 台设备。
@@ -147,13 +209,18 @@ const isFresh = computed(() => props.status.counts.nodes === 0 && props.status.c
         <!-- 4. configure VM + check -->
         <template v-else>
           <p class="sy-qs-desc">
-            打开设备的“接入教程”，按你的系统（Linux / macOS / Windows）复制命令到 VM 上执行，然后点“检测连接”，看到出口 IP 就说明成功了。
+            <template v-if="mode === 'gateway'">
+              在设备上把网关和 DNS 改成 <code class="mono">{{ gw?.serverIp || gateway.serverIp || '服务器 IP' }}</code>（教程里有各系统和主路由的步骤），打开任意网页后点“检测”，看到“最近收到了流量”就成功了。
+            </template>
+            <template v-else>
+              打开设备的“接入教程”，按你的系统（Linux / macOS / Windows）复制命令到 VM 上执行，然后点“检测连接”，看到出口 IP 就说明成功了。
+            </template>
           </p>
           <template v-if="newest">
             <a-space wrap>
               <router-link :to="{ name: 'device', params: { id: newest.id }, hash: '#connect' }">
                 <a-button :type="steps[3].done ? 'default' : 'primary'">
-                  打开「{{ newest.name }}」的接入教程
+                  打开「{{ newest.name }}」的{{ newest.access === 'gateway' ? '网关设置教程' : '接入教程' }}
                 </a-button>
               </router-link>
               <span v-if="steps[3].done" class="color-ant-success text-[13px]">已检测成功</span>

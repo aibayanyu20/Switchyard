@@ -149,6 +149,48 @@ export NO_PROXY=localhost,127.0.0.1
 
 密码不能包含 `:` 和 `@`（否则无法放进 URL）。设备被禁用后其用户会从入站移除，连接将认证失败。
 
+## 旁路由模式（v0.5，设备上不用装任何东西）
+
+把 Switchyard 当作局域网里的**旁路由**：设备只要把**网关**和 **DNS** 改成 Switchyard 主机的局域网 IP，它的流量就会被自动接管，按同一套分层规则分流（设备规则 → 节点规则 → 全局规则 → 默认出口）。手机、电视、游戏机这类没法填代理的设备也能用。代理账号（SOCKS5 / HTTP）照常可用，两种方式可以同时存在。
+
+工作方式：sing-box 用 `tun` 入站（`auto_route` + `auto_redirect`，基于 nftables）接管转发过来的流量，DNS 由它直接应答（客户端写死别的 DNS 也会被接管），并嗅探 HTTP Host / TLS SNI 让域名规则生效；走节点的域名会**经该节点**解析（默认 `tcp://1.1.1.1`，防 DNS 污染）。设备按**来源 IP**（推荐）或 MAC 识别；不认识的设备按“未知设备策略”处理：`allow` = 走全局规则后用“未知设备默认出口”（默认直连），`block` = 全部拒绝（DNS 仍应答）。本机自己的流量（订阅更新、apt 等）不会被接管。
+
+### 准备主机（只支持 Linux）
+
+旁路由只能跑在局域网里的一台 **Linux** 机器上（树莓派、NAS、软路由、虚拟机均可；Docker Desktop / macOS / Windows 不行）。需要 root 或 `CAP_NET_ADMIN`、`/dev/net/tun`、开启 IP 转发；面板「旁路由」页的**主机检查**会逐项列出问题和修复命令。
+
+```bash
+# 一键安装时加 --gateway（或已安装时重新运行一次）：
+curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --gateway
+```
+
+`--gateway` 会：写 `/etc/sysctl.d/99-switchyard.conf`（只开 `net.ipv4.ip_forward=1`；旁路由不需要 IPv6 转发，开了反而会让本机不再接受路由器通告、靠 SLAAC 拿到的 IPv6 过期后断开）、`modprobe tun`、在 FORWARD（Docker 主机上还有 DOCKER-USER）链放行 `sy-tun0`、在 INPUT 链放行被重定向的连接（`-m conntrack --ctstate DNAT -j ACCEPT`：旁路由把设备的 TCP 重定向到本机端口，走的是 INPUT，ufw 默认“拒绝入站”会让它们全部超时、只剩 DNS 正常）、主机上另有 nftables 防火墙（如 `/etc/nftables.conf` 里 policy drop 的 forward / input 链）时也往这些链里加放行规则、ufw 启用时加 `ufw route allow`，并让 systemd 服务可以使用 `/dev/net/tun`（`DeviceAllow`，同时保留 `AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE`）。撤销：`--no-gateway`。
+
+Docker（必须 host 网络，ip_forward 要在**宿主机**上开）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
+```
+
+这些防火墙规则在每次服务启动时都会重新添加；ufw 想长期保存 INPUT 规则，可以把 `-A ufw-before-input -m conntrack --ctstate DNAT -j ACCEPT` 加到 `/etc/ufw/before.rules`。firewalld 默认已放行 DNAT 入站，但转发需要自己放行 `sy-tun0`。
+
+装好后打开面板 →「旁路由」→ 打开开关。主机检查不通过时开关会保存但不生效，代理模式不受影响；tun 启动失败时会自动回退到纯代理配置并在页面上提示原因——这时本机仍会在 `<旁路由 IP>:53` 上提供 DNS，网关指过来的设备还能上网，只是流量不再按规则分流。已经在正常运行的旁路由，如果某次改动后的新配置启动失败，会继续运行上一版配置，不会整网断开。
+
+### 让设备走旁路由
+
+- **单台设备**：在设备的网络设置里改成“手动 / 静态”，网关和 DNS 都填 Switchyard 的 IP（例如 `192.168.1.5`），IP 和子网掩码照旧。
+  - iPhone / iPad：设置 → 无线局域网 → ⓘ → 配置 IP 手动（路由器 = 旁路由 IP）、配置 DNS 手动；
+  - Android：WLAN → 修改网络 → 高级 → IP 设置“静态”，网关、DNS 1 填旁路由 IP；
+  - Windows：设置 → 网络 → 编辑 IP 分配 / DNS 服务器分配；macOS：系统设置 → 网络 → 详细信息 → TCP/IP（路由器）与 DNS。
+- **整个局域网**：在主路由的 DHCP 设置里把“默认网关”和“DNS 服务器”都下发成旁路由 IP，所有设备重新连 Wi-Fi 后生效。常见位置：OpenWrt「网络 → 接口 → LAN → DHCP 服务器 → 高级设置 → DHCP 选项」填 `3,192.168.1.5` 和 `6,192.168.1.5`；华硕「内部网络 → DHCP 服务器」；小米 / 华为 / TP-Link 多数机型不能改网关，只能逐台设备手动设置。
+- **固定 IP**：设备按 IP 识别，请在主路由上给这些设备做 **DHCP 静态分配（IP 与 MAC 绑定）**，否则 IP 变了就会被当成未知设备。也可以给设备填 MAC 作为补充（只在 ARP 表里有记录时可靠）。
+- **发现的设备**：已经把网关指过来、但还没登记的设备会出现在「发现的设备」里，可以一键添加。
+- **IPv6**：如果主路由开着 IPv6，客户端的 IPv6 流量（包括 DNS）会直接走主路由、绕过旁路由。需要完整分流时请在客户端或主路由上关闭 IPv6。
+
+### 回滚
+
+把设备（或主路由 DHCP）的网关和 DNS 改回主路由即可，立即恢复。在面板关掉「旁路由」开关会移除 tun 和 nftables 规则；如果 sing-box 被强杀导致设备断网，重启服务（`systemctl restart switchyard`）或执行 `nft delete table inet sing-box` 即可恢复。
+
 ## 检测连接与订阅导入
 
 - **检测连接**：设备详情里的“检测连接”会让服务器用**这台设备自己的用户名和密码**，经本机代理端口访问“设置 → 出口检测地址”（默认 `https://www.cloudflare.com/cdn-cgi/trace`），返回出口 IP、地区和走的出口；失败时会给出原因（密码不对、sing-box 未运行、被规则拦截、节点连不上、超时）。对应 `POST /api/devices/{id}/check`。
@@ -187,7 +229,7 @@ export NO_PROXY=localhost,127.0.0.1
 
 - **M1（当前）**：节点导入与管理、设备 + 有序规则、单份 sing-box 配置编译 / 校验 / 回滚、配置版本、测速、规则测试器。
 - **M2**：订阅（定时更新、过滤、去重）；节点组（手动选择 / 自动测速 / 故障转移，成员支持正则）；总览页显示每设备实时速率、今日流量、活动连接。
-- **M3**：更多接入方式——透明网关（tproxy，按 IP / MAC 识别设备）、WireGuard 接入（面板生成 peer 配置和二维码）；规则模板与继承。
+- **M3**：更多接入方式——透明网关（v0.5 已实现：旁路由，tun + auto_redirect，按 IP / MAC 识别设备）、WireGuard 接入（面板生成 peer 配置和二维码）；规则模板与继承。
 - **M4**：流量历史（按设备、按节点）、配置导入导出与备份；可选 dae 编译后端。
 
 ## 发布

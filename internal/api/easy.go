@@ -140,6 +140,12 @@ type checkResult struct {
 	LayerIndex int              `json:"layerIndex"`
 	Note       string           `json:"note"`
 	Source     model.RuleSource `json:"source"`
+	// v0.5: "proxy" = real probe; "gateway" = recent-traffic check of an
+	// access:"gateway" device (no probe). The last three are gateway only.
+	Mode        model.AccessPath `json:"mode"`
+	LastSeen    *time.Time       `json:"lastSeen,omitempty"`
+	SourceIP    string           `json:"sourceIp,omitempty"`
+	Connections int              `json:"connections,omitempty"`
 }
 
 const (
@@ -377,6 +383,7 @@ func (s *Server) runCheck(ctx context.Context, d model.Device, st model.Settings
 		return checkResult{}, errCheckCanceled
 	}
 	res := classifyProbe(p, ex.Outbound)
+	res.Mode = model.PathProxy
 	res.Target, res.Outbound, res.Reason = u.Hostname(), ex.Outbound, ex.Reason
 	res.Layer, res.LayerIndex, res.Note, res.Source = ex.Layer, ex.LayerIndex, ex.Note, ex.Source
 	res.CheckedAt = s.now().UTC()
@@ -390,7 +397,7 @@ func (s *Server) saveCheck(ctx context.Context, id int64, res checkResult) {
 	err := s.st.SetDeviceCheck(ctx, id, &model.DeviceCheck{
 		OK: res.OK, ExitIP: res.ExitIP, Location: res.Location, Colo: res.Colo,
 		LatencyMs: res.LatencyMs, Outbound: res.Outbound, Error: res.Error, CheckedAt: res.CheckedAt,
-		Layer: res.Layer,
+		Layer: res.Layer, Mode: res.Mode,
 	})
 	if err != nil {
 		s.log.Warn("save device check", "device", id, "err", err)
@@ -417,7 +424,7 @@ func (s *Server) handleCheckDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	res, ce := s.runCheck(ctx, d, st)
+	res, ce := s.checkDevice(ctx, d, st)
 	if ce != nil {
 		writeError(w, ce.status, ce.msg)
 		return

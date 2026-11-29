@@ -9,6 +9,7 @@ import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { checkText, deviceCardState, relativeTime, ruleCountText, ruleSummaries } from '@/utils/cards'
 import { formatTime, latencyText } from '@/utils/format'
+import { deviceSubtitle } from '@/utils/gateway'
 import { inheritedCounts, inheritedTitle } from '@/utils/layers'
 import { refNodeId } from '@/utils/outbound'
 
@@ -82,7 +83,7 @@ async function open(hash: string) {
     :title="device.name"
     :status="state.status"
     :pill="state.pill"
-    :subtitle="`${device.username} · ${device.access === 'http' ? 'HTTP' : 'SOCKS5'}`"
+    :subtitle="deviceSubtitle(device)"
     :meta-right="lastSeen"
     :meta-title="activity?.lastSeen ? `最后活跃 ${formatTime(activity.lastSeen)}` : undefined"
     :muted="!device.enabled"
@@ -109,7 +110,7 @@ async function open(hash: string) {
       <div class="flex items-center gap-2 min-w-0">
         <a-spin v-if="checking" size="small" />
         <template v-else-if="check">
-          <span class="sy-chip mono" :class="check.ok ? 'sy-chip-ok' : 'sy-chip-bad'" :title="checkText(check)">{{ checkText(check) }}</span>
+          <span class="sy-chip mono truncate" :class="check.ok ? 'sy-chip-ok' : 'sy-chip-bad'" :title="checkText(check)">{{ checkText(check) }}</span>
           <span class="text-[12px] color-ant-text-tertiary flex-none" :title="formatTime(check.checkedAt)">{{ checkedAt }}</span>
         </template>
         <span v-else class="sy-chip sy-chip-plain">未检测</span>
@@ -124,7 +125,7 @@ async function open(hash: string) {
     </template>
     <template #footer>
       <a-button type="link" size="small" class="px-0!" @click="open('#connect')">
-        接入指南
+        {{ device.access === 'gateway' ? '设置网关' : '接入指南' }}
       </a-button>
       <a-button type="link" size="small" class="px-0!" @click="open('#rules')">
         规则
@@ -135,7 +136,7 @@ async function open(hash: string) {
       <a-button type="link" size="small" class="px-0!" :loading="busy" @click="emit('toggle', !device.enabled)">
         {{ device.enabled ? '停用' : '启用' }}
       </a-button>
-      <a-popconfirm :title="`删除设备「${device.name}」？`" description="该设备将无法再连接代理。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="emit('remove')">
+      <a-popconfirm :title="`删除设备「${device.name}」？`" description="该设备将无法再连接代理，旁路由流量会按陌生设备处理。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="emit('remove')">
         <a-button type="link" danger size="small" class="px-0!">
           删除
         </a-button>

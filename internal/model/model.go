@@ -6,6 +6,8 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -147,15 +149,32 @@ func (n *Node) SummarizeOutbound() error {
 // Devices and rules
 // ---------------------------------------------------------------------------
 
-// AccessMethod is how a device connects. M1 supports only the proxy methods;
-// all of them are served by ONE sing-box "mixed" inbound (SOCKS5 + HTTP on the
-// same port) and the device is identified by its username (auth_user).
+// AccessMethod is how a device connects.
+//
+//   - "socks5" / "http": proxy access. Both are served by ONE sing-box
+//     "mixed" inbound (SOCKS5 + HTTP on the same port); the device is
+//     identified by its username (auth_user). Such a device MAY also carry
+//     gateway identifiers (SourceIPs / SourceMACs) and is then routed in
+//     both paths.
+//   - "gateway" (v0.5 旁路由): gateway-only. The device is NOT a user of the
+//     mixed inbound (its username/password exist but are unused); it is
+//     identified only by SourceIPs / SourceMACs on captured (tun) traffic and
+//     needs at least one identifier.
 type AccessMethod string
 
 const (
-	AccessSOCKS5 AccessMethod = "socks5"
-	AccessHTTP   AccessMethod = "http"
-	// M3: AccessGateway = "gateway", AccessWireGuard = "wireguard"
+	AccessSOCKS5  AccessMethod = "socks5"
+	AccessHTTP    AccessMethod = "http"
+	AccessGateway AccessMethod = "gateway"
+	// later: AccessWireGuard = "wireguard"
+)
+
+// AccessPath is the way one connection reached sing-box (activity, check).
+type AccessPath string
+
+const (
+	PathProxy   AccessPath = "proxy"   // mixed inbound "in-proxy", attributed by auth_user
+	PathGateway AccessPath = "gateway" // tun inbound "in-tun", attributed by source IP / MAC
 )
 
 // Device is one client (VM, laptop, container…).
@@ -176,11 +195,141 @@ type Device struct {
 	// existing devices via migration 3). See EffectiveRules.
 	InheritNodeRules   bool `json:"inheritNodeRules"`
 	InheritGlobalRules bool `json:"inheritGlobalRules"`
+	// SourceIPs / SourceMACs (v0.5 旁路由) identify the device on traffic
+	// captured by the gateway (tun) inbound. Stored canonical (see
+	// NormalizeSourceIP / NormalizeMAC); never nil from the store ([] when
+	// none). Unique across ALL devices (enabled or not): a MAC may belong to
+	// one device only, and no two devices' IP/CIDR entries may overlap
+	// (store: exact duplicates → ErrConflict; API: overlaps → 409).
+	// Written by CreateDevice / UpdateDevice (replace the whole lists).
+	SourceIPs  []string `json:"sourceIps"`  // "192.168.1.23", "192.168.1.0/28", "fd00::23"; max 32
+	SourceMACs []string `json:"sourceMacs"` // "aa:bb:cc:dd:ee:ff"; max 16
 	// LastCheck is the most recent "检测连接" result (nil = never checked).
 	// Written only by store.SetDeviceCheck; UpdateDevice/CreateDevice ignore it.
 	LastCheck *DeviceCheck `json:"lastCheck"`
 	CreatedAt time.Time    `json:"createdAt"`
 	UpdatedAt time.Time    `json:"updatedAt"`
+}
+
+// ProxyAccess reports whether the device is a user of the mixed proxy
+// inbound (Access is socks5/http, or empty for legacy rows).
+func (d Device) ProxyAccess() bool { return d.Access != AccessGateway }
+
+// GatewayIdentified reports whether the device has gateway identifiers.
+func (d Device) GatewayIdentified() bool { return len(d.SourceIPs)+len(d.SourceMACs) > 0 }
+
+// MatchesSourceIP reports whether ip is one of d.SourceIPs (exact or inside
+// a CIDR entry). Invalid entries are ignored.
+func (d Device) MatchesSourceIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	for _, s := range d.SourceIPs {
+		if p, err := SourcePrefix(s); err == nil && p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchesSourceMAC reports whether mac (any accepted spelling) is one of
+// d.SourceMACs.
+func (d Device) MatchesSourceMAC(mac string) bool {
+	m, err := NormalizeMAC(mac)
+	if err != nil {
+		return false
+	}
+	for _, x := range d.SourceMACs {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeSourceIP validates one SourceIPs entry and returns its canonical
+// form: a plain address ("192.168.1.23", "fd00::23"; IPv4-mapped IPv6 is
+// unmapped, zones rejected) or a masked prefix ("192.168.1.0/24"; a prefix of
+// full length is returned as the plain address). Rejected: unparsable,
+// unspecified (0.0.0.0, ::), loopback, multicast, IPv4 prefixes shorter
+// than /8 and IPv6 prefixes shorter than /32.
+func NormalizeSourceIP(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	var p netip.Prefix
+	if strings.Contains(s, "/") {
+		var err error
+		if p, err = netip.ParsePrefix(s); err != nil {
+			return "", fmt.Errorf("IP/网段 %q 无效", s)
+		}
+		a := p.Addr()
+		if a.Is4In6() {
+			bits := p.Bits() - 96
+			if bits < 0 {
+				return "", fmt.Errorf("IP/网段 %q 无效", s)
+			}
+			p = netip.PrefixFrom(a.Unmap(), bits)
+		}
+		p = p.Masked()
+	} else {
+		a, err := netip.ParseAddr(s)
+		if err != nil {
+			return "", fmt.Errorf("IP %q 无效", s)
+		}
+		if a.Zone() != "" {
+			return "", fmt.Errorf("IP %q 不能带接口后缀", s)
+		}
+		a = a.Unmap()
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	a := p.Addr()
+	switch {
+	case a.IsUnspecified(), a.IsLoopback(), a.IsMulticast():
+		return "", fmt.Errorf("IP/网段 %q 不能用于识别设备", s)
+	case a.Is4() && p.Bits() < 8, a.Is6() && p.Bits() < 32:
+		return "", fmt.Errorf("网段 %q 范围太大", s)
+	}
+	if p.IsSingleIP() {
+		return a.String(), nil
+	}
+	return p.String(), nil
+}
+
+// SourcePrefix parses a (canonical or not) SourceIPs entry into a prefix;
+// a plain address becomes /32 or /128. Used by the compiler to emit
+// source_ip_cidr and by attribution.
+func SourcePrefix(s string) (netip.Prefix, error) {
+	c, err := NormalizeSourceIP(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	if strings.Contains(c, "/") {
+		return netip.ParsePrefix(c)
+	}
+	a := netip.MustParseAddr(c)
+	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// NormalizeMAC validates a MAC address ("AA:BB:CC:DD:EE:FF",
+// "aa-bb-cc-dd-ee-ff" or "aabb.ccdd.eeff") and returns lowercase colon form.
+// Only 6-byte (EUI-48) unicast addresses are accepted: all-zero, broadcast
+// and multicast (low bit of the first octet set) are rejected.
+func NormalizeMAC(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	hw, err := net.ParseMAC(s)
+	if err != nil || len(hw) != 6 {
+		return "", fmt.Errorf("MAC 地址 %q 无效", s)
+	}
+	if hw[0]&1 == 1 {
+		return "", fmt.Errorf("MAC 地址 %q 是组播/广播地址", s)
+	}
+	zero := true
+	for _, b := range hw {
+		if b != 0 {
+			zero = false
+		}
+	}
+	if zero {
+		return "", fmt.Errorf("MAC 地址 %q 无效", s)
+	}
+	return strings.ToLower(hw.String()), nil
 }
 
 // DeviceCheck is the persisted result of POST /api/devices/{id}/check.
@@ -194,8 +343,13 @@ type DeviceCheck struct {
 	Error     string      `json:"error"`
 	// Layer that decided Outbound (RuleLayer values); "" for checks stored
 	// before v0.4.
-	Layer     RuleLayer `json:"layer,omitempty"`
-	CheckedAt time.Time `json:"checkedAt"`
+	Layer RuleLayer `json:"layer,omitempty"`
+	// Mode (v0.5): "proxy" = real probe through the device's credentials;
+	// "gateway" = recent-traffic check of a gateway-only device (no probe,
+	// ExitIP/Location/Colo/LatencyMs empty). "" for checks stored before v0.5
+	// (= proxy).
+	Mode      AccessPath `json:"mode,omitempty"`
+	CheckedAt time.Time  `json:"checkedAt"`
 }
 
 // Rule is one line in a rule list: a device's Rules, a node's Rules or the
@@ -345,6 +499,175 @@ type Settings struct {
 	SubscriptionUA string `json:"subscriptionUa"` // default "clash.meta"
 
 	LogLevel string `json:"logLevel"` // sing-box log level, default "warn"
+
+	// Gateway is the v0.5 旁路由 (side-router) configuration. It is returned
+	// by GET /api/settings but PUT /api/settings IGNORES it (keeps the stored
+	// value); it is changed only by PUT /api/gateway/settings.
+	Gateway GatewaySettings `json:"gateway"`
+}
+
+// ---------------------------------------------------------------------------
+// Gateway (旁路由) mode — v0.5
+// ---------------------------------------------------------------------------
+
+// Fixed names of the gateway data plane. install.sh / docs refer to the
+// interface name (FORWARD accept rules), the activity poller to the tag.
+const (
+	GatewayInboundTag      = "in-tun"                // sing-box tun inbound tag; Clash API metadata.type "tun/in-tun"
+	GatewayTunInterface    = "sy-tun0"               // tun interface_name
+	GatewayTunInet6        = "fdfe:dcba:9876::1/126" // always added to the tun address list
+	GatewayDefaultTunAddr  = "198.18.0.1/30"         // NOT 172.19.0.1/30: Docker uses 172.17-31
+	GatewayDefaultRemoteNS = "tcp://1.1.1.1"
+	GatewayTunMTU          = 9000
+)
+
+// GatewayUnknownPolicy decides what happens to captured traffic from LAN
+// clients that match no device.
+type GatewayUnknownPolicy string
+
+const (
+	// UnknownAllow: global rules (all of them, enabled ones), then
+	// GatewaySettings.UnknownOutbound.
+	UnknownAllow GatewayUnknownPolicy = "allow"
+	// UnknownBlock: reject everything (DNS is still answered); only devices
+	// registered with an IP/MAC can use the side router.
+	UnknownBlock GatewayUnknownPolicy = "block"
+)
+
+// GatewaySettings — every zero value means "default" (the store fills zero
+// fields from DefaultGatewaySettings on read, per field).
+type GatewaySettings struct {
+	// Enabled is the user's switch. The tun inbound is compiled only when
+	// Enabled AND the host preflight passes (GatewayPreflight.OK); otherwise
+	// proxy mode keeps working and the reason is reported.
+	Enabled bool `json:"enabled"`
+	// LANInterface: "" = auto (the interface of the IPv4 default route).
+	// Used for preflight and LAN CIDR auto-detection only (not passed to
+	// sing-box).
+	LANInterface string `json:"lanInterface"`
+	// LANCIDRs: client networks the unknown-client layer and discovery apply
+	// to. Empty = auto (the IPv4 prefixes of LANInterface, masked, e.g.
+	// "192.168.1.0/24"). Canonical masked prefixes, max 32. Captured traffic
+	// from sources outside these (e.g. Docker containers on this host) is
+	// routed "direct" and never listed in discovery. NEVER fed into
+	// route_exclude_address (breaks DNS to the gateway IP).
+	LANCIDRs []string `json:"lanCidrs"`
+	// UnknownPolicy: "" = "allow".
+	UnknownPolicy GatewayUnknownPolicy `json:"unknownPolicy"`
+	// UnknownOutbound: where unknown LAN clients go when no global rule
+	// matches (policy allow). "" = "direct". node refs must exist and count
+	// as a reference for node delete (like RuleSetDetour).
+	UnknownOutbound OutboundRef `json:"unknownOutbound"`
+	// RemoteDNS: resolver used THROUGH a node for captured clients' queries
+	// whose domain is routed to that node (avoids DNS pollution). Syntax like
+	// Settings.DNSDirect but TCP-based only: "1.1.1.1" (= tcp), "tcp://…",
+	// "tls://…", "https://…/dns-query". udp:// is rejected. "" = default.
+	RemoteDNS string `json:"remoteDns"`
+	// TunAddress: IPv4 /30 (or /29…/24) of the tun interface. "" = default.
+	// Must not overlap LANCIDRs or any device SourceIPs.
+	TunAddress string `json:"tunAddress"`
+}
+
+// DefaultGatewaySettings returns the per-field defaults.
+func DefaultGatewaySettings() GatewaySettings {
+	return GatewaySettings{
+		Enabled:         false,
+		LANInterface:    "",
+		LANCIDRs:        []string{},
+		UnknownPolicy:   UnknownAllow,
+		UnknownOutbound: OutboundDirect,
+		RemoteDNS:       GatewayDefaultRemoteNS,
+		TunAddress:      GatewayDefaultTunAddr,
+	}
+}
+
+// FillGatewayDefaults sets every zero field of g from DefaultGatewaySettings
+// (LANCIDRs nil → []).
+func FillGatewayDefaults(g *GatewaySettings) {
+	def := DefaultGatewaySettings()
+	if g.LANCIDRs == nil {
+		g.LANCIDRs = []string{}
+	}
+	if g.UnknownPolicy == "" {
+		g.UnknownPolicy = def.UnknownPolicy
+	}
+	if g.UnknownOutbound == "" {
+		g.UnknownOutbound = def.UnknownOutbound
+	}
+	if g.RemoteDNS == "" {
+		g.RemoteDNS = def.RemoteDNS
+	}
+	if g.TunAddress == "" {
+		g.TunAddress = def.TunAddress
+	}
+}
+
+// PreflightStatus of one host check.
+type PreflightStatus string
+
+const (
+	PreflightOK   PreflightStatus = "ok"
+	PreflightWarn PreflightStatus = "warn" // works, but something may leak / break; shown in yellow
+	PreflightFail PreflightStatus = "fail" // gateway mode cannot be activated
+)
+
+// Preflight check IDs (stable; the UI may key icons/links on them).
+const (
+	CheckOS            = "os"             // fail unless runtime.GOOS == "linux"
+	CheckCapNetAdmin   = "cap_net_admin"  // fail: euid != 0 and CAP_NET_ADMIN not in CapEff AND CapAmb (child sing-box needs it)
+	CheckTunDevice     = "tun_device"     // fail: /dev/net/tun missing / not a char device / not openable
+	CheckIPForward     = "ip_forward"     // fail: /proc/sys/net/ipv4/ip_forward != 1
+	CheckIPv6Forward   = "ipv6_forward"   // ok (informational): IPv6 forwarding is not needed (v0.5 captures IPv4 only) and turning it on disables kernel RA/SLAAC
+	CheckNftables      = "nftables"       // warn: nf_tables / nfnetlink_queue not visible in /sys/module or /proc/modules
+	CheckForwardPolicy = "forward_policy" // warn: FORWARD policy DROP (iptables/nft/ufw/docker) without an ACCEPT for sy-tun0; warn "无法检测" if no tool
+	CheckInputPolicy   = "input_policy"   // warn: INPUT policy DROP (ufw/firewalld/nft) without accepting DNAT'ed (auto_redirect) connections; captured TCP would time out
+	CheckSingbox       = "singbox"        // fail: sing-box missing or version < 1.14.0
+	CheckLAN           = "lan"            // fail: no LAN interface / no IPv4 prefix detected and LANCIDRs empty
+	CheckIPv6Leak      = "ipv6_leak"      // warn (informational): LAN interface has a global IPv6 → clients may bypass via IPv6 RA
+)
+
+// PreflightCheck is one line of GET /api/gateway/preflight.
+type PreflightCheck struct {
+	ID     string          `json:"id"`     // Check* constant
+	Title  string          `json:"title"`  // Chinese, e.g. "IP 转发 (net.ipv4.ip_forward)"
+	Status PreflightStatus `json:"status"` // ok | warn | fail
+	Detail string          `json:"detail"` // what was found, e.g. "当前值 0"
+	Fix    string          `json:"fix"`    // Chinese fix hint incl. commands; "" when ok
+}
+
+// GatewayPreflight is the result of the host checks.
+type GatewayPreflight struct {
+	OK           bool             `json:"ok"` // no check has status "fail"
+	Checks       []PreflightCheck `json:"checks"`
+	LANInterface string           `json:"lanInterface"` // resolved ("" if none)
+	LANCIDRs     []string         `json:"lanCidrs"`     // resolved: configured or auto-detected; [] if none
+	ServerIP     string           `json:"serverIp"`     // first IPv4 of LANInterface: what clients set as gateway + DNS; "" if none
+	CheckedAt    time.Time        `json:"checkedAt"`
+}
+
+// GatewayState is the runtime state of gateway mode (status endpoint,
+// apply results).
+type GatewayState struct {
+	Enabled      bool     `json:"enabled"`      // Settings.Gateway.Enabled
+	Active       bool     `json:"active"`       // the running sing-box config contains the tun inbound
+	Error        string   `json:"error"`        // why Enabled && !Active (preflight summary or tun start error, Chinese); "" otherwise
+	LANInterface string   `json:"lanInterface"` // resolved
+	LANCIDRs     []string `json:"lanCidrs"`     // resolved
+	ServerIP     string   `json:"serverIp"`     // resolved
+}
+
+// DiscoveredClient is a LAN source seen on captured traffic that belongs to
+// no device (GET /api/gateway/clients). In memory only.
+type DiscoveredClient struct {
+	IP          string    `json:"ip"`       // canonical address
+	MAC         string    `json:"mac"`      // from the host neighbour table; "" if unknown
+	Hostname    string    `json:"hostname"` // from a local DHCP lease file; usually ""
+	Vendor      string    `json:"vendor"`   // reserved, always "" in v0.5
+	FirstSeen   time.Time `json:"firstSeen"`
+	LastSeen    time.Time `json:"lastSeen"`
+	Connections int       `json:"connections"` // currently open
+	Upload      int64     `json:"upload"`      // bytes of currently open connections
+	Download    int64     `json:"download"`
 }
 
 // DefaultSettings returns the values used on first start.
@@ -361,6 +684,7 @@ func DefaultSettings() Settings {
 		ExitCheckURL:   "https://www.cloudflare.com/cdn-cgi/trace",
 		SubscriptionUA: "clash.meta",
 		LogLevel:       "warn",
+		Gateway:        DefaultGatewaySettings(),
 	}
 }
 

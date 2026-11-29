@@ -575,7 +575,8 @@ func TestActivityJSONShape(t *testing.T) {
 	a.record(now, []clashConnection{{Rule: "auth_user=dev-01 => route(direct)", Upload: 1024, Download: 20480}})
 	avail, m := a.snapshot(now, nil)
 	b, _ := json.Marshal(map[string]any{"available": avail, "devices": m})
-	want := `{"available":true,"devices":{"dev-01":{"online":true,"connections":1,"upload":1024,"download":20480,"lastSeen":"2026-11-28T11:40:02Z"}}}`
+	want := `{"available":true,"devices":{"dev-01":{"online":true,"connections":1,"upload":1024,"download":20480,"lastSeen":"2026-11-28T11:40:02Z",` +
+		`"proxyConnections":1,"gatewayConnections":0,"sourceIp":"","gatewayLastSeen":null}}}` // v0.5 fields
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
 	}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { MenuItemType } from 'antdv-next'
-import { BranchesOutlined, DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, SettingOutlined } from '@antdv-next/icons'
+import { ApartmentOutlined, BranchesOutlined, DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, SettingOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useStatusStore } from '@/stores/status'
@@ -15,11 +15,18 @@ const router = useRouter()
 const statusStore = useStatusStore()
 
 const counts = computed(() => statusStore.status?.counts)
+const gatewayLabel = computed(() => {
+  const g = statusStore.status?.gateway
+  if (!g?.enabled)
+    return '旁路由'
+  return g.active ? '旁路由 · 开' : '旁路由 · 未生效'
+})
 
 const items = computed<MenuItemType[]>(() => [
   { key: 'overview', label: '总览', icon: DashboardOutlined },
   { key: 'devices', label: counts.value ? `设备 · ${counts.value.devices}` : '设备', icon: DesktopOutlined },
   { key: 'nodes', label: counts.value ? `节点 · ${counts.value.nodes}` : '节点', icon: GlobalOutlined },
+  { key: 'gateway', label: gatewayLabel.value, icon: ApartmentOutlined },
   { key: 'rules', label: '全局规则', icon: BranchesOutlined },
   { key: 'system', label: '系统', icon: SettingOutlined },
 ])

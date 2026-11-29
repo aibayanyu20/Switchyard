@@ -45,7 +45,7 @@ func TestMigrateFromV2(t *testing.T) {
 	defer s.Close()
 	var ver int
 	s.db.QueryRow("PRAGMA user_version").Scan(&ver)
-	if ver != 3 || len(migrations) != 3 {
+	if ver != len(migrations) || len(migrations) < 3 {
 		t.Fatalf("user_version = %d (migrations %d)", ver, len(migrations))
 	}
 	ds, err := s.ListDevices(ctx)

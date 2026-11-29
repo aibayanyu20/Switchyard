@@ -7,6 +7,7 @@ import OutboundTag from '@/components/common/OutboundTag.vue'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { checkText, deviceCardState } from '@/utils/cards'
+import { accessLabel, identifiersText } from '@/utils/gateway'
 import { inheritedCounts, inheritedTitle, ruleCountWithInherited } from '@/utils/layers'
 
 const props = withDefaults(defineProps<{
@@ -31,8 +32,8 @@ const inheritedOf = (d: Device) => inheritedCounts(d, nodesStore.nodes, globalSt
 const columns: TableProps<Device>['columns'] = [
   { title: '设备', key: 'name' },
   { title: '状态', key: 'state', width: 100 },
-  { title: '接入方式', key: 'access', width: 100 },
-  { title: '用户名', key: 'username' },
+  { title: '接入方式', key: 'access', width: 110 },
+  { title: '用户名 / 识别地址', key: 'username' },
   { title: '默认出口', key: 'defaultOutbound' },
   { title: '规则', key: 'rules', width: 130 },
   { title: '上次检测', key: 'check' },
@@ -67,12 +68,15 @@ const rowSelection = computed<TableProps<Device>['rowSelection']>(() => ({
         <a-badge :status="BADGE[state(record).status]" :text="state(record).pill" />
       </template>
       <template v-else-if="column.key === 'access'">
-        <a-tag :bordered="false">
-          {{ record.access === 'http' ? 'HTTP' : 'SOCKS5' }}
+        <a-tag :bordered="false" :color="record.access === 'gateway' ? 'blue' : undefined">
+          {{ accessLabel(record.access) }}
         </a-tag>
       </template>
       <template v-else-if="column.key === 'username'">
-        <span class="mono">{{ record.username }}</span>
+        <span v-if="record.access !== 'gateway'" class="mono">{{ record.username }}</span>
+        <div v-if="identifiersText(record)" class="mono text-[12px] color-ant-text-tertiary truncate max-w-[240px]" :title="[...(record.sourceIps ?? []), ...(record.sourceMacs ?? [])].join('、')">
+          {{ identifiersText(record) }}
+        </div>
       </template>
       <template v-else-if="column.key === 'defaultOutbound'">
         <OutboundTag :value="record.defaultOutbound" />

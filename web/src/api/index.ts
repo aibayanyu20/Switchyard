@@ -1,5 +1,6 @@
 export * from './auth'
 export * from './devices'
+export * from './gateway'
 export { ApiError, configureHttp } from './http'
 export * from './nodes'
 export * from './rules'

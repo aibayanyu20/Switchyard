@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { statusApi } from '@/api'
 import { feedback } from '@/utils/feedback'
+import { gatewayApplyWarning } from '@/utils/gateway'
 
 const STATUS_TEXT: Record<ApplyResult['status'], string> = {
   applied: '已应用',
@@ -22,7 +23,7 @@ export const useApplyStore = defineStore('apply', () => {
   const reapplying = ref(false)
   const dismissed = ref(false)
 
-  const banner = computed<null | { type: 'warning' | 'error', title: string, detail: string }>(() => {
+  const banner = computed<null | { type: 'warning' | 'error', title: string, detail: string, gateway?: boolean }>(() => {
     const a = last.value
     if (!a || dismissed.value)
       return null
@@ -30,13 +31,17 @@ export const useApplyStore = defineStore('apply', () => {
       return { type: 'warning', title: '未找到 sing-box，配置已保存但未运行', detail: a.error }
     if (!a.ok)
       return { type: 'error', title: `应用失败：${applyStatusText(a.status)}`, detail: a.error }
+    // v0.5: config applied, but 旁路由 was requested and could not be enabled
+    const gw = gatewayApplyWarning(a)
+    if (gw)
+      return { type: 'warning', title: gw.title, detail: gw.detail, gateway: true }
     return null
   })
 
   function report(a: ApplyResult) {
     last.value = a
     dismissed.value = false
-    if (a.ok && a.status !== 'skipped')
+    if (a.ok && a.status !== 'skipped' && !gatewayApplyWarning(a))
       feedback.message.success('已应用', 1.5)
   }
 

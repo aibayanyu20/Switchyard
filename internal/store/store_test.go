@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -389,7 +390,7 @@ func TestSettingsDefaultsBackfill(t *testing.T) {
 	s, _ := newStore(t)
 	def := model.DefaultSettings()
 	got, err := s.GetSettings(ctx)
-	if err != nil || got != def {
+	if err != nil || !reflect.DeepEqual(got, def) {
 		t.Fatalf("seed = %+v %v", got, err)
 	}
 	custom := def
@@ -397,7 +398,7 @@ func TestSettingsDefaultsBackfill(t *testing.T) {
 	if err := s.SaveSettings(ctx, custom); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetSettings(ctx); got != custom {
+	if got, _ := s.GetSettings(ctx); !reflect.DeepEqual(got, custom) {
 		t.Errorf("round trip = %+v", got)
 	}
 	cases := []struct {
@@ -421,7 +422,7 @@ func TestSettingsDefaultsBackfill(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if w := c.want(def); got != w {
+			if w := c.want(def); !reflect.DeepEqual(got, w) {
 				t.Errorf("got %+v\nwant %+v", got, w)
 			}
 		})

@@ -58,6 +58,14 @@ type impl struct {
 	lastError string
 
 	readyTimeout time.Duration // overridable in tests
+
+	// tunSettle (v0.5 旁路由): extra time a config with a tun inbound must
+	// stay up after the Clash API answers (tun setup is fatal and may come
+	// just after the API is up). Overridable in tests.
+	tunSettle time.Duration
+	// nftCleanup runs after an unexpected exit of a process whose config had
+	// a tun inbound (best effort; overridable in tests).
+	nftCleanup func()
 }
 
 type proc struct {
@@ -75,7 +83,59 @@ func newManager(opts Options) *Manager {
 	m.opts = opts
 	m.log = newRingLog(400, opts.LogWriter)
 	m.readyTimeout = readyTimeout
+	m.tunSettle = tunSettleDelay
+	m.nftCleanup = deleteSingBoxNftTable
 	return m
+}
+
+const tunSettleDelay = 800 * time.Millisecond
+
+// hasTunInbound reports whether a compiled config declares a tun inbound.
+func hasTunInbound(config []byte) bool {
+	var doc struct {
+		Inbounds []struct {
+			Type string `json:"type"`
+		} `json:"inbounds"`
+	}
+	if json.Unmarshal(config, &doc) != nil {
+		return false
+	}
+	for _, ib := range doc.Inbounds {
+		if ib.Type == "tun" {
+			return true
+		}
+	}
+	return false
+}
+
+// deleteSingBoxNftTable removes the nftables table sing-box's auto_redirect
+// installs. A sing-box killed with SIGKILL leaves it behind, which
+// blackholes LAN clients until the next start; the automatic restart also
+// recreates/cleans it, so this is best effort and never fails.
+func deleteSingBoxNftTable() {
+	nft, err := exec.LookPath("nft")
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, nft, "delete", "table", "inet", "sing-box").Run()
+}
+
+// settleTun waits tunSettle when config has a tun inbound and reports an
+// error if the process exited meanwhile.
+func (m *Manager) settleTun(ctx context.Context, p *proc, config []byte) error {
+	if m.tunSettle <= 0 || !hasTunInbound(config) {
+		return nil
+	}
+	select {
+	case <-p.done:
+		return fmt.Errorf("sing-box exited: %v", p.waitErr)
+	case <-time.After(m.tunSettle):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (m *Manager) configPath() string { return filepath.Join(m.opts.WorkDir, configName) }
@@ -170,6 +230,9 @@ func (m *Manager) apply(ctx context.Context, config []byte) error {
 	p, err := m.startProcess(bin)
 	if err == nil {
 		err = m.waitReady(ctx, p)
+	}
+	if err == nil {
+		err = m.settleTun(ctx, p, config)
 	}
 	if err == nil {
 		m.stMu.Lock()
@@ -486,7 +549,14 @@ func (m *Manager) watch(bin string, p *proc) {
 	}
 	m.lastError = fmt.Sprintf("sing-box exited unexpectedly (%v); restarting in %s", p.waitErr, backoff)
 	gen := p.gen
+	cleanup := m.nftCleanup
 	m.stMu.Unlock()
+
+	if cleanup != nil {
+		if cfg, err := os.ReadFile(m.configPath()); err == nil && hasTunInbound(cfg) {
+			cleanup()
+		}
+	}
 
 	for {
 		time.Sleep(backoff)

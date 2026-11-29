@@ -15,6 +15,10 @@ import (
 	"switchyard/internal/model"
 )
 
+// GatewayDNSFallbackTag is the plain DNS inbound emitted when gateway mode
+// is requested but the tun cannot run (GatewayInput.DNSFallback).
+const GatewayDNSFallbackTag = "in-dns-fallback"
+
 const (
 	inboundTag    = "in-proxy"
 	dnsDirectTag  = "dns-direct"
@@ -57,7 +61,21 @@ type sbLog struct {
 
 type sbDNS struct {
 	Servers []sbDNSServer `json:"servers"`
+	Rules   []sbDNSRule   `json:"rules,omitempty"`
 	Final   string        `json:"final"`
+}
+
+type sbDNSRule struct {
+	Inbound          []string `json:"inbound,omitempty"`
+	SourceIPCIDR     []string `json:"source_ip_cidr,omitempty"`
+	SourceMACAddress []string `json:"source_mac_address,omitempty"`
+	Domain           []string `json:"domain,omitempty"`
+	DomainSuffix     []string `json:"domain_suffix,omitempty"`
+	DomainKeyword    []string `json:"domain_keyword,omitempty"`
+	DomainRegex      []string `json:"domain_regex,omitempty"`
+	RuleSet          []string `json:"rule_set,omitempty"`
+	Action           string   `json:"action"`
+	Server           string   `json:"server"`
 }
 
 type sbDNSServer struct {
@@ -67,14 +85,26 @@ type sbDNSServer struct {
 	ServerPort     int    `json:"server_port,omitempty"`
 	Path           string `json:"path,omitempty"`
 	DomainResolver string `json:"domain_resolver,omitempty"`
+	Detour         string `json:"detour,omitempty"`
 }
 
+// sbInbound covers the mixed proxy inbound and the gateway tun inbound. For
+// mixed, listen / listen_port / users are always non-empty (validated), so
+// omitempty does not change the v0.4 output.
 type sbInbound struct {
 	Type       string   `json:"type"`
 	Tag        string   `json:"tag"`
-	Listen     string   `json:"listen"`
-	ListenPort int      `json:"listen_port"`
-	Users      []sbUser `json:"users"`
+	Listen     string   `json:"listen,omitempty"`
+	ListenPort int      `json:"listen_port,omitempty"`
+	Users      []sbUser `json:"users,omitempty"`
+	// tun
+	InterfaceName   string   `json:"interface_name,omitempty"`
+	Address         []string `json:"address,omitempty"`
+	MTU             int      `json:"mtu,omitempty"`
+	AutoRoute       bool     `json:"auto_route,omitempty"`
+	AutoRedirect    bool     `json:"auto_redirect,omitempty"`
+	StrictRoute     bool     `json:"strict_route,omitempty"`
+	ExcludeUIDRange []string `json:"exclude_uid_range,omitempty"`
 }
 
 type sbUser struct {
@@ -87,22 +117,27 @@ type sbRoute struct {
 	RuleSet               []sbRuleSet `json:"rule_set,omitempty"`
 	Final                 string      `json:"final,omitempty"`
 	DefaultDomainResolver string      `json:"default_domain_resolver"`
+	AutoDetectInterface   bool        `json:"auto_detect_interface,omitempty"`
+	FindNeighbor          bool        `json:"find_neighbor,omitempty"`
 }
 
 type sbRule struct {
-	Inbound       []string `json:"inbound,omitempty"`
-	AuthUser      []string `json:"auth_user,omitempty"`
-	Domain        []string `json:"domain,omitempty"`
-	DomainSuffix  []string `json:"domain_suffix,omitempty"`
-	DomainKeyword []string `json:"domain_keyword,omitempty"`
-	DomainRegex   []string `json:"domain_regex,omitempty"`
-	IPCIDR        []string `json:"ip_cidr,omitempty"`
-	RuleSet       []string `json:"rule_set,omitempty"`
-	Port          []int    `json:"port,omitempty"`
-	PortRange     []string `json:"port_range,omitempty"`
-	Network       string   `json:"network,omitempty"`
-	Action        string   `json:"action"`
-	Outbound      string   `json:"outbound,omitempty"`
+	Inbound          []string `json:"inbound,omitempty"`
+	AuthUser         []string `json:"auth_user,omitempty"`
+	SourceIPCIDR     []string `json:"source_ip_cidr,omitempty"`
+	SourceMACAddress []string `json:"source_mac_address,omitempty"`
+	Protocol         []string `json:"protocol,omitempty"`
+	Domain           []string `json:"domain,omitempty"`
+	DomainSuffix     []string `json:"domain_suffix,omitempty"`
+	DomainKeyword    []string `json:"domain_keyword,omitempty"`
+	DomainRegex      []string `json:"domain_regex,omitempty"`
+	IPCIDR           []string `json:"ip_cidr,omitempty"`
+	RuleSet          []string `json:"rule_set,omitempty"`
+	Port             []int    `json:"port,omitempty"`
+	PortRange        []string `json:"port_range,omitempty"`
+	Network          string   `json:"network,omitempty"`
+	Action           string   `json:"action"`
+	Outbound         string   `json:"outbound,omitempty"`
 }
 
 type sbRuleSet struct {
@@ -135,7 +170,8 @@ type sbCacheFile struct {
 
 func compile(in Input) ([]byte, error) {
 	v := &validator{}
-	devices := enabledDevicesSorted(in.Devices)
+	enabled := enabledDevicesSorted(in.Devices)
+	gwActive := in.Gateway.Active
 	nodesByID := make(map[int64]model.Node, len(in.Nodes))
 	for _, n := range in.Nodes {
 		nodesByID[n.ID] = n
@@ -143,18 +179,35 @@ func compile(in Input) ([]byte, error) {
 
 	s := in.Settings
 	v.validateSettings(s, nodesByID)
-	v.validateDevices(in.Devices, devices, nodesByID)
+	v.validateDevices(in.Devices, enabled, nodesByID)
 	v.validateLayerRules(in.Nodes, in.GlobalRules, nodesByID)
 
 	// Each enabled device's enabled effective rules (device → node → global),
 	// in evaluation order; this is exactly what gets emitted below.
-	emitted := make([][]model.Rule, len(devices))
-	for i, d := range devices {
+	emittedByID := make(map[int64][]model.Rule, len(enabled))
+	for _, d := range enabled {
 		for _, er := range model.EffectiveRules(d, in.Nodes, in.GlobalRules) {
 			if er.Rule.Enabled {
-				emitted[i] = append(emitted[i], er.Rule)
+				emittedByID[d.ID] = append(emittedByID[d.ID], er.Rule)
 			}
 		}
+	}
+	// Proxy users: enabled devices with proxy access (v0.5: access:"gateway"
+	// devices are not users of the mixed inbound).
+	var devices []model.Device
+	for _, d := range enabled {
+		if d.ProxyAccess() {
+			devices = append(devices, d)
+		}
+	}
+	emitted := make([][]model.Rule, len(devices))
+	for i, d := range devices {
+		emitted[i] = emittedByID[d.ID]
+	}
+
+	var gw *gatewayPlan
+	if gwActive {
+		gw = planGateway(v, in, emittedByID, nodesByID)
 	}
 
 	dnsServers, err := buildDNS(s.DNSDirect)
@@ -177,6 +230,11 @@ func compile(in Input) ([]byte, error) {
 			markRef(r.Outbound)
 		}
 	}
+	if gw != nil {
+		for _, r := range gw.refs {
+			markRef(r)
+		}
+	}
 	nodes := slices.Clone(in.Nodes)
 	slices.SortFunc(nodes, func(a, b model.Node) int { return cmpInt64(a.ID, b.ID) })
 	outbounds := []json.RawMessage{json.RawMessage(`{"type":"direct","tag":"direct"}`)}
@@ -189,6 +247,9 @@ func compile(in Input) ([]byte, error) {
 			v.add("节点 #%d %s: %v", n.ID, n.Name, err)
 			continue
 		}
+		if gwActive && hasRoutingMark(n.Outbound) {
+			v.add("节点 %s: 旁路由模式下不能使用 routing_mark", nodeLabel(n))
+		}
 		outbounds = append(outbounds, raw)
 	}
 
@@ -199,6 +260,10 @@ func compile(in Input) ([]byte, error) {
 			geosites = append(geosites, r.Match.Geosite...)
 			geoips = append(geoips, r.Match.GeoIP...)
 		}
+	}
+	if gw != nil {
+		geosites = append(geosites, gw.geosites...)
+		geoips = append(geoips, gw.geoips...)
 	}
 	geosites, geoips = uniqSorted(geosites), uniqSorted(geoips)
 	if len(geosites) > 0 && !strings.Contains(s.GeositeURL, "{name}") {
@@ -274,6 +339,18 @@ func compile(in Input) ([]byte, error) {
 		cfg.Route.Rules = rules
 	}
 
+	if gw != nil {
+		gw.apply(&cfg)
+	} else if in.Gateway.DNSFallback != "" {
+		if a, err := netip.ParseAddr(in.Gateway.DNSFallback); err != nil || !a.IsValid() || a.IsUnspecified() || a.IsLoopback() {
+			return nil, &ValidationError{Problems: []string{fmt.Sprintf("旁路由 DNS 兜底地址 %q 无效", in.Gateway.DNSFallback)}}
+		} else {
+			cfg.Inbounds = append(cfg.Inbounds, sbInbound{Type: "direct", Tag: GatewayDNSFallbackTag,
+				Listen: a.Unmap().String(), ListenPort: 53})
+			cfg.Route.Rules = append([]sbRule{{Inbound: []string{GatewayDNSFallbackTag}, Action: "hijack-dns"}}, cfg.Route.Rules...)
+		}
+	}
+
 	if in.ClashAPIListen != "" || in.ClashAPISecret != "" {
 		cfg.Experimental = &sbExperimental{
 			ClashAPI:  &sbClashAPI{ExternalController: in.ClashAPIListen, Secret: in.ClashAPISecret},
@@ -294,9 +371,15 @@ func compile(in Input) ([]byte, error) {
 }
 
 func buildRule(username string, r model.Rule) sbRule {
+	out := matchRule(r)
+	out.AuthUser = []string{username}
+	return out
+}
+
+// matchRule converts a rule's matchers + outbound (no auth_user / inbound).
+func matchRule(r model.Rule) sbRule {
 	m := r.Match
 	out := sbRule{
-		AuthUser:      []string{username},
 		Domain:        lowerAll(m.Domain),
 		DomainSuffix:  lowerAll(m.DomainSuffix),
 		DomainKeyword: lowerAll(m.DomainKeyword),

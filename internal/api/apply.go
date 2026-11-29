@@ -20,6 +20,11 @@ type ApplyResult struct {
 	VersionID int64  `json:"versionId"`
 	Status    string `json:"status"` // applied | check_failed | start_failed | skipped | invalid
 	Error     string `json:"error"`
+	// Gateway (v0.5) is present when gateway mode is enabled or the
+	// previous config was active. ok/status describe the config actually
+	// applied (a working proxy-only fallback is ok:true); the UI warns when
+	// requested && !active.
+	Gateway *GatewayApplyInfo `json:"gateway,omitempty"`
 }
 
 // snapshot loads everything the compiler needs from the DB.
@@ -37,6 +42,11 @@ func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
 	}
 	if in.GlobalRules, err = s.st.GetGlobalRules(ctx); err != nil {
 		return in, err
+	}
+	// Candidate checks compile with the gateway state of the running config
+	// (applyLocked re-evaluates it with a fresh preflight).
+	if active, _, lan := s.gw.get(); active && in.Settings.Gateway.Enabled {
+		in.Gateway = compiler.GatewayInput{Active: true, LANCIDRs: lan}
 	}
 	return in, nil
 }
@@ -56,6 +66,123 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 		s.log.Error("apply: load state", "err", err)
 		return ApplyResult{Status: "invalid", Error: "读取数据库失败：" + err.Error()}
 	}
+	g := in.Settings.Gateway
+	wasActive, _, _ := s.gw.get()
+	in.Gateway = compiler.GatewayInput{}
+	gwErr, serverIP := "", ""
+	if g.Enabled {
+		pf := s.runPreflight(ctx, g)
+		serverIP = pf.ServerIP
+		if pf.OK {
+			in.Gateway = compiler.GatewayInput{Active: true, LANCIDRs: pf.LANCIDRs}
+		} else {
+			gwErr = preflightSummary(pf)
+			// Not a Linux host: it cannot be anyone's gateway, so a DNS
+			// fallback listener would only fail to bind :53 and cost an
+			// extra failed version + sing-box restart on every apply.
+			for _, c := range pf.Checks {
+				if c.ID == model.CheckOS && c.Status == model.PreflightFail {
+					serverIP = ""
+				}
+			}
+		}
+	}
+	// fallback applies a config without the tun. While gateway mode is
+	// requested it first tries one with a plain DNS listener on the server
+	// IP, so LAN clients that use this host as DNS keep resolving; if that
+	// cannot start (port 53 taken, no permission) it applies without it.
+	fallback := func(why string) ApplyResult {
+		in.Gateway = compiler.GatewayInput{}
+		if serverIP != "" && !s.gw.dnsFallbackBad(serverIP) {
+			in.Gateway.DNSFallback = serverIP
+			r := s.compileAndApply(ctx, in, why)
+			if r.Status != "check_failed" && r.Status != "start_failed" {
+				return r
+			}
+			in.Gateway.DNSFallback = ""
+			r2 := s.compileAndApply(ctx, in, why)
+			if r2.OK {
+				// Only the DNS listener was the problem: stop retrying it
+				// on every apply.
+				s.gw.markDNSFallbackBad(serverIP)
+			}
+			return r2
+		}
+		return s.compileAndApply(ctx, in, why)
+	}
+	var res ApplyResult
+	keptPrevious := false
+	switch {
+	case in.Gateway.Active:
+		res = s.compileAndApply(ctx, in, reason)
+		failed := res.Status == "invalid" || res.Status == "check_failed" || res.Status == "start_failed"
+		switch {
+		case !failed:
+		case wasActive && s.rt.Status().Running:
+			// The previous (working) tun config is still running — the
+			// runtime rolled back to it, or nothing was applied. Keep it
+			// instead of dropping gateway mode for the whole LAN.
+			keptPrevious = true
+			hint := res.Error
+			if res.Status != "invalid" {
+				hint = tunStartHint(res.Error)
+			}
+			gwErr = "新配置未能生效，旁路由继续运行上一版配置：" + hint
+		case res.Status == "invalid":
+			// A problem only gateway mode has (e.g. routing_mark): keep proxy
+			// mode working without tun.
+			gwErr = "旁路由未启用：" + res.Error
+			res = fallback(reason + "（旁路由已关闭）")
+		default:
+			// A tun failure is fatal for the whole sing-box: retry without it
+			// so proxy mode keeps working (the failed version is recorded).
+			gwErr = "旁路由启动失败，已自动关闭旁路由并恢复代理模式：" + tunStartHint(res.Error)
+			res = fallback(reason + "（旁路由启动失败，已回退到代理模式）")
+		}
+	case g.Enabled:
+		res = fallback(reason)
+	default:
+		res = s.compileAndApply(ctx, in, reason)
+	}
+	if res.Status == "applied" {
+		active := in.Gateway.Active
+		var lan []string
+		if active {
+			lan = in.Gateway.LANCIDRs
+			s.gw.clearDNSFallbackBad()
+		}
+		msg := gwErr
+		if !active && in.Gateway.DNSFallback != "" {
+			msg += "。本机 " + in.Gateway.DNSFallback + ":53 仍在提供 DNS，网关和 DNS 指向本机的设备可以上网，但流量不再按规则分流（直接转发）"
+		}
+		s.gw.set(active, msg, lan)
+	} else if g.Enabled && !keptPrevious {
+		// Nothing new is running: the previous config (and its gateway
+		// state) stays; only remember why gateway is not active.
+		s.gw.mu.Lock()
+		if !s.gw.active {
+			s.gw.err = gwErr
+		}
+		s.gw.mu.Unlock()
+	}
+	if g.Enabled || wasActive {
+		active, errMsg, _ := s.gw.get()
+		res.Gateway = &GatewayApplyInfo{Requested: g.Enabled, Active: active}
+		switch {
+		case keptPrevious:
+			res.Gateway.Error = gwErr
+		case g.Enabled && !active:
+			res.Gateway.Error = errMsg
+			if errMsg == "" {
+				res.Gateway.Error = gwErr
+			}
+		}
+	}
+	return res
+}
+
+// compileAndApply compiles in, applies it and records the version.
+func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason string) ApplyResult {
 	cfg, err := compiler.Compile(in)
 	if err != nil {
 		var ve *compiler.ValidationError
@@ -164,6 +291,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"lastVersion": last,
 		"counts":      counts,
 		"proxy":       map[string]any{"listen": st.ProxyListen, "port": st.ProxyPort, "publicHost": st.PublicHost},
+		"gateway":     s.gatewayState(st.Gateway),
 	})
 }
 
@@ -240,6 +368,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	// PUT /api/settings never changes the gateway settings (v0.5): only
+	// PUT /api/gateway/settings does.
+	st.Gateway = in.Settings.Gateway
 	in.Settings = st
 	problems := validateSettingsExtra(st)
 	if problems == nil {

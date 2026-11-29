@@ -198,14 +198,17 @@ export function toDeviceCheck(r: DeviceCheckResult, nowIso = new Date().toISOStr
     outbound: r.outbound,
     error: r.error,
     ...(r.layer ? { layer: r.layer } : {}),
+    ...(r.mode ? { mode: r.mode } : {}),
     checkedAt: r.checkedAt || nowIso,
   }
 }
 
-/** "出口 1.2.3.4 · 美国 · 412 ms" / the error text */
-export function checkText(c: Pick<DeviceCheck, 'ok' | 'exitIp' | 'location' | 'latencyMs' | 'error'>): string {
+/** "出口 1.2.3.4 · 美国 · 412 ms" / "旁路由 · 最近有流量" / the error text */
+export function checkText(c: Pick<DeviceCheck, 'ok' | 'exitIp' | 'location' | 'latencyMs' | 'error'> & { mode?: DeviceCheck['mode'] }): string {
   if (!c.ok)
     return c.error || '检测失败'
+  if (c.mode === 'gateway')
+    return '旁路由 · 最近有流量'
   return [`出口 ${c.exitIp || '?'}`, c.location, c.latencyMs >= 0 ? `${c.latencyMs} ms` : ''].filter(Boolean).join(' · ')
 }
 

@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import type { Device } from '@/api/types'
+import type { Device, DiscoveredClient } from '@/api/types'
 import { RocketOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref } from 'vue'
 import { devicesApi } from '@/api'
 import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
 import DevicesEmpty from '@/components/devices/DevicesEmpty.vue'
+import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import { checklistSteps, currentStep } from '@/components/onboarding/onboarding'
 import QuickStart from '@/components/onboarding/QuickStart.vue'
 import DeviceSummaryTable from '@/components/overview/DeviceSummaryTable.vue'
@@ -18,9 +19,14 @@ import { useStatusStore } from '@/stores/status'
 const statusStore = useStatusStore()
 const { status } = storeToRefs(statusStore)
 const onboarding = useOnboardingStore()
-const { dismissed, checked, skipNodes } = storeToRefs(onboarding)
+const { dismissed, checked, skipNodes, mode } = storeToRefs(onboarding)
 const devices = useAsync(async () => (await devicesApi.list()).devices ?? [])
 const wizardOpen = ref(false)
+const wizardClient = ref<DiscoveredClient | null>(null)
+function openWizard(c: DiscoveredClient | null = null) {
+  wizardClient.value = c
+  wizardOpen.value = true
+}
 
 onMounted(() => {
   void statusStore.load()
@@ -32,6 +38,8 @@ const allDone = computed(() => {
   if (!st)
     return true
   return currentStep(checklistSteps({
+    mode: mode.value,
+    gatewayActive: !!st.gateway?.active,
     publicHost: st.proxy.publicHost,
     nodes: st.counts.nodes,
     devices: st.counts.devices,
@@ -61,16 +69,17 @@ function onCreated(d: Device) {
     </a-button>
   </div>
   <a-skeleton v-if="!status" active />
-  <div v-else class="grid gap-4">
-    <QuickStart v-if="showQuickStart" :status="status" :devices="devices.data.value ?? []" @add-device="wizardOpen = true" />
+  <div v-else class="grid gap-4 grid-cols-[minmax(0,1fr)]">
+    <QuickStart v-if="showQuickStart" :status="status" :devices="devices.data.value ?? []" @add-device="openWizard()" />
     <KpiCards :status="status" />
+    <DiscoveredClients :devices="devices.data.value ?? []" hide-when-empty :limit="5" @added="onCreated" @customize="openWizard" />
     <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_380px]">
       <a-card v-if="noDevices" title="设备" variant="borderless">
-        <DevicesEmpty @add="wizardOpen = true" />
+        <DevicesEmpty @add="openWizard()" />
       </a-card>
       <DeviceSummaryTable v-else :devices="devices.data.value ?? []" :loading="devices.loading.value" />
       <SingboxCard :status="status" />
     </div>
   </div>
-  <AddDeviceWizard v-model:open="wizardOpen" @created="onCreated" />
+  <AddDeviceWizard v-model:open="wizardOpen" :client="wizardClient" @created="onCreated" />
 </template>

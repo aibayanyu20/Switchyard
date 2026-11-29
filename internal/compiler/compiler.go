@@ -16,6 +16,22 @@ type Input struct {
 	// Clash API for latency tests / stats. Always bound to loopback.
 	ClashAPIListen string // e.g. "127.0.0.1:9090"
 	ClashAPISecret string
+	// Gateway (v0.5 旁路由). With Active=false the output equals v0.4 except
+	// that access:"gateway" devices are not users of the mixed inbound.
+	// Policy / unknown outbound / remoteDns / tunAddress come from
+	// Settings.Gateway.
+	Gateway GatewayInput
+}
+
+// GatewayInput is the resolved runtime part of gateway mode.
+type GatewayInput struct {
+	Active   bool     // Settings.Gateway.Enabled && preflight OK (and not stripped after a failed start)
+	LANCIDRs []string // resolved client networks (preflight.LANCIDRs); scopes the unknown-client layer
+	// DNSFallback, only used when !Active: a LAN address (the server IP) on
+	// which a plain DNS listener (port 53, hijack-dns → dns.final) is
+	// emitted, so LAN clients that point their DNS at this host keep
+	// resolving while the tun cannot run. "" = none.
+	DNSFallback string
 }
 
 // Compile validates the input and returns the sing-box config as indented

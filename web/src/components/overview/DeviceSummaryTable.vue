@@ -6,6 +6,7 @@ import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { deviceCardState } from '@/utils/cards'
+import { accessLabel, identifiersText } from '@/utils/gateway'
 import { inheritedCounts, inheritedTitle, ruleCountWithInherited } from '@/utils/layers'
 
 defineProps<{ devices: Device[], loading: boolean }>()
@@ -17,7 +18,7 @@ const inheritedOf = (d: Device) => inheritedCounts(d, nodesStore.nodes, globalSt
 
 const columns: TableProps<Device>['columns'] = [
   { title: '设备', key: 'name', dataIndex: 'name' },
-  { title: '用户名', key: 'username', dataIndex: 'username' },
+  { title: '接入', key: 'username', dataIndex: 'username' },
   { title: '默认出口', key: 'defaultOutbound' },
   { title: '规则', key: 'rules', width: 130 },
   { title: '状态', key: 'enabled', width: 90 },
@@ -45,7 +46,8 @@ function state(d: Device) {
           </router-link>
         </template>
         <template v-else-if="column.key === 'username'">
-          <span class="mono">{{ record.username }}</span>
+          <span class="text-[12.5px] color-ant-text-secondary mr-1.5">{{ accessLabel(record.access) }}</span>
+          <span class="mono text-[12.5px]">{{ record.access === 'gateway' ? identifiersText(record, 1) : record.username }}</span>
         </template>
         <template v-else-if="column.key === 'defaultOutbound'">
           <OutboundTag :value="record.defaultOutbound" />

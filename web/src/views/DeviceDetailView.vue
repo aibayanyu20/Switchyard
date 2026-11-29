@@ -7,19 +7,33 @@ import ConnectGuide from '@/components/device/ConnectGuide.vue'
 import DefaultOutboundCard from '@/components/device/DefaultOutboundCard.vue'
 import DeviceCheck from '@/components/device/DeviceCheck.vue'
 import DeviceHeader from '@/components/device/DeviceHeader.vue'
+import GatewayAccessCard from '@/components/device/GatewayAccessCard.vue'
 import EffectiveRules from '@/components/device/EffectiveRules.vue'
 import InheritRulesCard from '@/components/device/InheritRulesCard.vue'
 import RuleEditor from '@/components/device/RuleEditor.vue'
 import RuleTester from '@/components/device/RuleTester.vue'
 import DeviceFormModal from '@/components/devices/DeviceFormModal.vue'
+import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
 import { useAction } from '@/composables/useAsync'
 import { useDevice } from '@/composables/useDevice'
+import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
 import { deviceHighlightIndex } from '@/utils/layers'
 
 const props = defineProps<{ id: number }>()
 const { device, loading, notFound, set, update, saveRules, regeneratePassword } = useDevice(toRef(props, 'id'))
 
 const editOpen = ref(false)
+const proxy = computed(() => !!device.value && hasProxyAccess(device.value))
+const viaGateway = computed(() => !!device.value && (device.value.access === 'gateway' || isGatewayIdentified(device.value)))
+/** first plain IPv4 identifier, for the per-OS commands */
+const clientIp = computed(() => {
+  for (const s of device.value?.sourceIps ?? []) {
+    const p = parseSourceIp(s)
+    if (!('error' in p) && !p.prefix && p.family === 'ipv4')
+      return p.value
+  }
+  return undefined
+})
 const rulesDirty = ref(false)
 const explain = ref<ExplainResult | null>(null)
 
@@ -114,13 +128,15 @@ onBeforeRouteLeave(() => {
         <EffectiveRules :device-id="device.id" :version="effectiveVersion" :highlight="effectiveHighlight" :dirty="rulesDirty" />
       </div>
       <div class="grid gap-4 content-start min-w-0">
-        <DeviceCheck :device-id="device.id" />
-        <AccessCard :device="device" :regenerating="pwAction.pending.value" @regenerate="pwAction.exec" />
+        <DeviceCheck :device-id="device.id" :gateway="!proxy" />
+        <GatewayAccessCard v-if="viaGateway" :device="device" @edit="editOpen = true" />
+        <AccessCard v-if="proxy" :device="device" :regenerating="pwAction.pending.value" @regenerate="pwAction.exec" />
         <DefaultOutboundCard :value="device.defaultOutbound" :saving="outboundAction.pending.value" @change="outboundAction.exec" />
         <InheritRulesCard :device="device" :saving="inheritSaving" @change="inheritAction.exec" />
       </div>
     </div>
-    <ConnectGuide :device="device" />
+    <ConnectGuide v-if="proxy" :device="device" />
+    <GatewayGuide v-if="viaGateway" :id="proxy ? 'gateway-guide' : 'connect'" :client-ip="clientIp" />
     <DeviceFormModal v-model:open="editOpen" :device="device" @saved="set" />
   </div>
 </template>

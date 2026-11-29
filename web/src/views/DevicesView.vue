@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Device, DeviceBatchAction } from '@/api/types'
+import type { Device, DeviceBatchAction, DiscoveredClient } from '@/api/types'
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import type { DeviceFilter } from '@/utils/cards'
 import { PlusOutlined } from '@antdv-next/icons'
@@ -13,6 +13,7 @@ import DeviceCardGrid from '@/components/devices/DeviceCardGrid.vue'
 import DeviceFormModal from '@/components/devices/DeviceFormModal.vue'
 import DevicesEmpty from '@/components/devices/DevicesEmpty.vue'
 import DeviceTable from '@/components/devices/DeviceTable.vue'
+import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useNow } from '@/composables/useNow'
 import { useDevicesStore } from '@/stores/devices'
@@ -36,6 +37,11 @@ const filter = ref<DeviceFilter>('all')
 const keyword = ref('')
 const selected = ref<number[]>([])
 const createOpen = ref(false)
+const wizardClient = ref<DiscoveredClient | null>(null)
+function openWizard(c: DiscoveredClient | null = null) {
+  wizardClient.value = c
+  createOpen.value = true
+}
 const editOpen = ref(false)
 const editing = ref<Device | null>(null)
 const busyId = ref<number | null>(null)
@@ -73,7 +79,8 @@ const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   return devices.value.filter(d =>
     matchDeviceFilter(d, activity.of(d.username), filter.value)
-    && (!kw || d.name.toLowerCase().includes(kw) || d.username.toLowerCase().includes(kw) || d.note.toLowerCase().includes(kw)),
+    && (!kw || d.name.toLowerCase().includes(kw) || d.username.toLowerCase().includes(kw) || d.note.toLowerCase().includes(kw)
+      || [...(d.sourceIps ?? []), ...(d.sourceMacs ?? [])].some(x => x.includes(kw))),
   )
 })
 const visibleIds = computed(() => filtered.value.map(d => d.id))
@@ -183,17 +190,18 @@ function onCreated(d: Device) {
     <h2 class="page-title">
       设备
     </h2>
-    <span class="page-sub">每台设备用自己的用户名密码接入，拥有独立的出口和分流规则</span>
+    <span class="page-sub">每台设备拥有独立的出口和分流规则：用旁路由（改网关）或代理账号接入</span>
     <span class="flex-1" />
-    <a-button type="primary" @click="createOpen = true">
+    <a-button type="primary" @click="openWizard()">
       <template #icon>
         <PlusOutlined />
       </template>
       添加设备
     </a-button>
   </div>
+  <DiscoveredClients class="mb-4" :devices="devices" hide-when-empty :limit="6" @added="onCreated" @customize="openWizard" />
   <a-card v-if="isEmpty" variant="borderless">
-    <DevicesEmpty @add="createOpen = true" />
+    <DevicesEmpty @add="openWizard()" />
   </a-card>
   <template v-else>
     <ListToolbar
@@ -207,7 +215,7 @@ function onCreated(d: Device) {
       storage-key="devices"
     >
       <template #extra>
-        <a-input-search v-model:value="keyword" placeholder="搜索名称、用户名或备注" allow-clear class="w-[220px]!" />
+        <a-input-search v-model:value="keyword" placeholder="搜索名称、用户名、IP 或备注" allow-clear class="w-[220px]!" />
       </template>
       <template #batch>
         <a-button size="small" :loading="batchBusy === 'check'" @click="batch('check')">
@@ -219,7 +227,7 @@ function onCreated(d: Device) {
         <a-button size="small" :loading="batchBusy === 'disable'" @click="batch('disable')">
           停用
         </a-button>
-        <a-popconfirm :title="`删除所选 ${selected.length} 台设备？`" description="这些设备将无法再连接代理。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
+        <a-popconfirm :title="`删除所选 ${selected.length} 台设备？`" description="这些设备将无法再连接代理，旁路由流量会按陌生设备处理。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
           <a-button size="small" danger :loading="batchBusy === 'delete'">
             删除
           </a-button>
@@ -258,6 +266,6 @@ function onCreated(d: Device) {
       />
     </a-card>
   </template>
-  <AddDeviceWizard v-model:open="createOpen" @created="onCreated" />
+  <AddDeviceWizard v-model:open="createOpen" :client="wizardClient" @created="onCreated" />
   <DeviceFormModal v-model:open="editOpen" :device="editing" @saved="d => devicesStore.upsert(d)" />
 </template>

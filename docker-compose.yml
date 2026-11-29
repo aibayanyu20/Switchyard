@@ -23,6 +23,6 @@ services:
       # The entrypoint drops to uid 10001; set to 1 to stay root (only needed
       # to bind ports < 1024 on the host network).
       # SWITCHYARD_RUN_AS_ROOT: "1"
-    # Future tproxy / TUN modes:
-    # cap_add: [NET_ADMIN, NET_RAW]
+    # 旁路由 (gateway mode): add docker-compose.gateway.yml, see that file:
+    #   docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
     command: ["-data", "/data", "-sing-box", "/usr/local/bin/sing-box", "-listen", "0.0.0.0:8880"]

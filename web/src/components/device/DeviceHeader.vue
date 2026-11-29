@@ -3,6 +3,7 @@ import type { Device } from '@/api/types'
 import { EditOutlined } from '@antdv-next/icons'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import { formatTime } from '@/utils/format'
+import { accessLabel, identifiersText, isGatewayIdentified } from '@/utils/gateway'
 
 defineProps<{ device: Device, toggling: boolean }>()
 const emit = defineEmits<{ edit: [], toggle: [enabled: boolean] }>()
@@ -32,9 +33,15 @@ const emit = defineEmits<{ edit: [], toggle: [enabled: boolean] }>()
       <dl class="sy-facts">
         <div>
           <dt>接入</dt>
-          <dd>{{ device.access === 'http' ? 'HTTP' : 'SOCKS5' }}</dd>
+          <dd>{{ accessLabel(device.access) }}<span v-if="device.access !== 'gateway' && isGatewayIdentified(device)" class="color-ant-text-tertiary">&nbsp;+ 旁路由</span></dd>
         </div>
-        <div>
+        <div v-if="isGatewayIdentified(device)">
+          <dt>识别地址</dt>
+          <dd class="mono" :title="[...(device.sourceIps ?? []), ...(device.sourceMacs ?? [])].join('、')">
+            {{ identifiersText(device) }}
+          </dd>
+        </div>
+        <div v-if="device.access !== 'gateway'">
           <dt>用户名</dt>
           <dd class="mono">
             {{ device.username }}
