@@ -703,6 +703,19 @@ export interface TopologyResponse {
 export type RelayStatus = 'new' | 'deploying' | 'ready' | 'failed' | 'unreachable'
 export type RelayAuthType = 'password' | 'key'
 
+/** v0.11: purchase / expiry / renewal notes of a server (PUT /api/servers/{id}/info) */
+export interface ServerInfo {
+  note?: string
+  provider?: string
+  price?: string
+  /** YYYY-MM-DD */
+  purchasedAt?: string
+  /** YYYY-MM-DD */
+  expiresAt?: string
+  renewUrl?: string
+  autoRenew: boolean
+}
+
 export interface Relay {
   id: number
   name: string
@@ -747,6 +760,8 @@ export interface Relay {
   /** e.g. "TCP 443、UDP 443、TCP/UDP 31234" */
   securityGroupPorts?: string
   generatedNodeCount?: number
+  /** v0.11 我的服务器 bookkeeping (never affects deploys) */
+  info?: ServerInfo
 }
 
 /** write-only; never returned by the server */
@@ -1102,6 +1117,8 @@ export interface ServerCreateInput extends Partial<RelayCreateInput> {
   viaRelayId?: number | null
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
+  /** v0.11 bookkeeping, create only (edits: serversApi.saveInfo) */
+  info?: ServerInfo
 }
 
 export interface ServerUpdateInput extends RelayUpdateInput {
@@ -1443,7 +1460,7 @@ export interface UsageRefreshResult {
 }
 
 export type AlertKind = 'quota_near' | 'quota_used' | 'expire_near' | 'expired' | 'sharing' | 'server_quota'
-  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low'
+  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring'
 
 export interface Alert {
   id: number

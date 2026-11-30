@@ -23,7 +23,7 @@ const kvInstanceID = "instance_id"
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
 	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash`
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -65,12 +65,16 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 		inbounds           string
 		secrets            []byte
 		via                sql.NullInt64
+		info               string
 	)
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
 		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
-		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash); err != nil {
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info); err != nil {
 		return r, err
+	}
+	if info != "" {
+		_ = json.Unmarshal([]byte(info), &r.Info) // bookkeeping only: never fail a read over it
 	}
 	r.RoleRelay, r.FirewallAuto, r.ExitAllowPrivate = roleRelay != 0, fwAuto != 0, allowPriv != 0
 	r.Inbounds = []model.InboundSpec{}
@@ -181,13 +185,13 @@ func (s *Store) createRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		res, err := tx.ExecContext(ctx, `INSERT INTO relays (name, host, ssh_port, ssh_user, auth_type, credentials,
 			host_key_fp, server_address, protocol, method, listen_port, psk, status, status_message, arch, os,
 			singbox_version, deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.Name, r.Host, r.SSHPort, r.SSHUser, string(r.AuthType), creds, r.HostKeyFingerprint, r.ServerAddress,
 			r.Protocol, r.Method, r.ListenPort, r.Key, string(r.Status), r.StatusMessage, r.Arch, r.OS,
 			r.SingBoxVersion, optTime(r.DeployedAt), optTime(r.LastCheckAt), delay, b2i(r.Enabled), t, t,
 			b2i(r.RoleRelay), inb, blobArg(r.InboundSecrets), relayArg(r.ViaRelayID), b2i(r.FirewallAuto),
-			b2i(r.ExitAllowPrivate), r.DeployedHash)
+			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info))
 		if err != nil {
 			return mapRelayFK(mapRelayUnique(err, r.Name), r.ViaRelayID)
 		}
@@ -234,6 +238,29 @@ func (s *Store) updateRelay(ctx context.Context, r model.Relay) (model.Relay, er
 			return fmt.Errorf("%w: 中转机 %d", ErrNotFound, r.ID)
 		}
 		result, err = getRelayQ(ctx, tx, r.ID)
+		return err
+	})
+	return result, err
+}
+
+func infoJSON(i model.ServerInfo) string {
+	b, _ := json.Marshal(i)
+	return string(b)
+}
+
+// SetServerInfo replaces a server's bookkeeping (v0.11). It does not touch
+// updated_at's meaning for deploys.
+func (s *Store) SetServerInfo(ctx context.Context, id int64, info model.ServerInfo) (model.Relay, error) {
+	var result model.Relay
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE relays SET info=? WHERE id=?`, infoJSON(info), id)
+		if err != nil {
+			return err
+		}
+		if c, _ := res.RowsAffected(); c == 0 {
+			return fmt.Errorf("%w: 服务器 %d", ErrNotFound, id)
+		}
+		result, err = getRelayQ(ctx, tx, id)
 		return err
 	})
 	return result, err
@@ -448,7 +475,14 @@ func (s *Store) deleteRelay(ctx context.Context, id int64, detach bool) error {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM relays WHERE id=?`, id)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM relays WHERE id=?`, id); err != nil {
+			return err
+		}
+		// v0.11: its open alerts (server_expiring, server_quota, agent_stale,
+		// cert_expiring "server:N/<key>") can never clear on their own now
+		ref := fmt.Sprintf("server:%d", id)
+		_, err = tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE (ref=? OR ref LIKE ?) AND resolved_at IS NULL`,
+			fmtTime(now()), ref, ref+"/%")
 		return err
 	})
 }

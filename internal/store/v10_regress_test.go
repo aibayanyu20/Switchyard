@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -90,8 +91,11 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// (later migrations are undone too, so they re-run on top)
+	v10b := slices.Index(migrations, migrationV10b)
 	for _, q := range []string{`DROP TABLE subscriber_id_seq`, `ALTER TABLE ext_sub_groups DROP COLUMN guess`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-1)} {
+		`ALTER TABLE relays DROP COLUMN info`,
+		fmt.Sprintf(`PRAGMA user_version = %d`, v10b)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

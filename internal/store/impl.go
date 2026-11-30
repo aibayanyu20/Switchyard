@@ -170,6 +170,8 @@ var migrations = []string{
 	migrationV10,
 	// v0.10.1: never-reused subscriber ids + external group guesses (v10.go).
 	migrationV10b,
+	// v0.11: 我的服务器 bookkeeping (note, purchase, expiry, renewal) as JSON.
+	`ALTER TABLE relays ADD COLUMN info TEXT NOT NULL DEFAULT '';`,
 }
 
 const (

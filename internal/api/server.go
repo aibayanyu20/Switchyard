@@ -232,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/servers/jobs/{jobId}/cancel", s.handleCancelRelayJob)
 	priv("GET /api/servers/{id}", s.handleGetServer)
 	priv("PUT /api/servers/{id}", s.handleUpdateRelay)
+	priv("PUT /api/servers/{id}/info", s.handleServerInfo)
 	priv("DELETE /api/servers/{id}", s.handleDeleteRelay)
 	priv("POST /api/servers/{id}/{action}", s.handleRelayAction)
 	priv("GET /api/nodes/{id}/share", s.handleNodeShare)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { InboundInput, Relay, RelayCredentials, RelayJob, RelayProbeFail, RelayProbeOk, DeployResult } from '@/api/types'
+import type { InboundInput, Relay, RelayCredentials, RelayJob, RelayProbeFail, RelayProbeOk, DeployResult, ServerInfo } from '@/api/types'
 import type { ServerMode } from '@/utils/servers'
 import type { SshForm } from '@/utils/relay'
 import type { RealityCheckFn } from './types'
@@ -20,6 +20,7 @@ import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { credentialsOf, emptySshForm, relayStatusMeta, sshFormProblem } from '@/utils/relay'
+import { emptyServerInfo, hasServerInfo } from '@/utils/serverInfo'
 import {
   defaultSelection,
   failureLabel,
@@ -36,6 +37,7 @@ import {
 import GeneratedNodesList from './GeneratedNodesList.vue'
 import PortFirewallStep from './PortFirewallStep.vue'
 import ProtocolPicker from './ProtocolPicker.vue'
+import ServerInfoForm from './ServerInfoForm.vue'
 import SetDefaultExitModal from './SetDefaultExitModal.vue'
 import ShareNodeModal from './ShareNodeModal.vue'
 
@@ -76,6 +78,8 @@ const current = computed(() => Math.max(0, stepKeys.value.indexOf(stepKey.value)
 
 // ---- exit server ----
 const form = ref<SshForm>(emptySshForm())
+/** v0.11 optional 购买与到期 notes, saved with the server */
+const infoForm = ref<ServerInfo>(emptyServerInfo())
 const formProblem = ref('')
 const probe = shallowRef<RelayProbeOk | null>(null)
 const probeError = shallowRef<RelayProbeFail | null>(null)
@@ -122,6 +126,7 @@ function reset() {
   alsoRelay.value = false
   stepKey.value = 'purpose'
   form.value = emptySshForm()
+  infoForm.value = emptyServerInfo()
   formProblem.value = ''
   probe.value = null
   probeError.value = null
@@ -439,6 +444,7 @@ async function createAndDeploy() {
         viaRelayId: via,
         firewallAuto: firewallAuto.value,
         exitAllowPrivate: exitAllowPrivate.value,
+        ...(hasServerInfo(infoForm.value) ? { info: infoForm.value } : {}),
       })).server
       emit('created', s)
     }
@@ -452,6 +458,9 @@ async function createAndDeploy() {
         firewallAuto: firewallAuto.value,
         exitAllowPrivate: exitAllowPrivate.value,
       })).server
+      // also when every field was cleared on the way back
+      if (hasServerInfo(infoForm.value) || hasServerInfo(exitServer.value.info))
+        s = (await serversApi.saveInfo(s.id, infoForm.value)).server
     }
     exitServer.value = s
     relaysStore.upsert(s)
@@ -560,6 +569,12 @@ const WIDTH = 820
         填你买的 VPS 的 IP 和 root 密码（或密钥）。只用于安装和管理服务，默认不保存；勾选「保存凭据」后加密保存在本机。支持带 systemd 的 Linux（x86_64 / arm64）。
       </div>
       <WizardSshStep ref="sshStep" v-model="form" :error-code="probeError?.code" @submit="submitSsh()" />
+      <AdvancedSection storage-key="server-info" title="购买与到期（可选）" class="mt-3">
+        <div class="text-caption text-sy-muted mb-3">
+          记下服务商、费用、到期日期和续费网址，到期前会提醒你。以后也可以在服务器详情里改。
+        </div>
+        <ServerInfoForm v-model:info="infoForm" />
+      </AdvancedSection>
       <a-alert v-if="formProblem" ref="formAlert" type="warning" show-icon :title="formProblem" class="mt-2" />
       <RelayErrorAlert
         v-if="probeError"

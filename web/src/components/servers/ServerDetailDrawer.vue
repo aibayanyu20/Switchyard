@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Relay } from '@/api/types'
+import type { Relay, ServerInfo } from '@/api/types'
 import { computed, ref, toRef, watch } from 'vue'
 import { ApiError, serversApi } from '@/api'
 import DeployProgress from '@/components/relays/DeployProgress.vue'
@@ -9,9 +9,11 @@ import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { formatTime } from '@/utils/format'
+import { emptyServerInfo } from '@/utils/serverInfo'
 import { formatFingerprint, nodesViaRelay, relayDisplayAddress, relayStatusMeta } from '@/utils/relay'
 import { hasRelayRole, isExitServer, securityGroupAlert, serverDisplayAddress, serverErrorHelp } from '@/utils/servers'
 import GeneratedNodesList from './GeneratedNodesList.vue'
+import ServerInfoForm from './ServerInfoForm.vue'
 
 /** 服务器详情: 概况 / 出口协议 / 中转 / 最近任务. Changes that need a redeploy mark 「有改动未部署」. */
 const props = defineProps<{ server: Relay | null, tab?: string }>()
@@ -66,8 +68,42 @@ async function patch(what: string, body: Parameters<typeof serversApi.update>[1]
   }
 }
 
+// ---- v0.11 购买与到期 ----
+const infoDraft = ref<ServerInfo>(emptyServerInfo())
+const infoSaved = ref(false)
+function resetInfo() {
+  infoDraft.value = { ...emptyServerInfo(), ...(s.value?.info ?? {}) }
+}
+// reset only when the drawer opens or shows another server: the relays store
+// re-polls every 15 s with fresh objects, which must not wipe unsaved edits
+watch([() => open.value, () => s.value?.id], () => {
+  resetInfo()
+  infoSaved.value = false
+}, { immediate: true })
+const infoDirty = computed(() => JSON.stringify(infoDraft.value) !== JSON.stringify({ ...emptyServerInfo(), ...(s.value?.info ?? {}) }))
+async function saveInfo() {
+  if (!s.value)
+    return
+  busy.value = 'info'
+  error.value = null
+  try {
+    const res = await serversApi.saveInfo(s.value.id, infoDraft.value)
+    relaysStore.upsert(res.server)
+    // the server prop only updates on the next render: rebuild from the response
+    infoDraft.value = { ...emptyServerInfo(), ...(res.server.info ?? {}) }
+    infoSaved.value = true
+  }
+  catch (e) {
+    error.value = { code: e instanceof ApiError ? e.code : '', error: e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e) }
+  }
+  finally {
+    busy.value = ''
+  }
+}
+
 const tabItems = computed(() => [
   { key: 'overview', label: '概况' },
+  { key: 'info', label: '购买与到期' },
   { key: 'protocols', label: '出口协议' },
   { key: 'relay', label: '中转' },
   { key: 'jobs', label: '最近任务' },
@@ -140,6 +176,24 @@ const tabItems = computed(() => [
             </div>
             <a-switch :checked="!!s.exitAllowPrivate" :loading="busy === 'priv'" aria-label="允许访问服务器所在的内网" @change="(v: any) => patch('priv', { exitAllowPrivate: !!v })" />
           </div>
+        </div>
+      </div>
+
+      <!-- 购买与到期 -->
+      <div v-else-if="active === 'info'" class="grid gap-4">
+        <div class="text-caption text-sy-muted">
+          只给你自己看的记录，改了不需要重新部署。
+        </div>
+        <ServerInfoForm v-model:info="infoDraft" :compact="mobile" />
+        <div class="sy-row gap-2">
+          <a-button type="primary" :loading="busy === 'info'" :disabled="!infoDirty" @click="saveInfo">
+            保存
+          </a-button>
+          <a-button v-if="infoDirty" @click="resetInfo">
+            撤销修改
+          </a-button>
+          <span v-if="infoSaved && !infoDirty" class="text-caption text-sy-ok">已保存</span>
+          <a v-if="s.info?.renewUrl" :href="s.info.renewUrl" target="_blank" rel="noopener noreferrer" class="text-body-sm ml-auto">去续费 ↗</a>
         </div>
       </div>
 

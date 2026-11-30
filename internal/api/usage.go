@@ -252,6 +252,7 @@ func (s *Server) evaluateUsage(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	s.evaluateServers(ctx, now)
+	s.evaluateServerExpiry(ctx, now)
 	if changed {
 		s.pushServers("用量检查（配额 / 到期）")
 	}

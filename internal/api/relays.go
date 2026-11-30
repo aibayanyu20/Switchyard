@@ -460,6 +460,9 @@ type relayBody struct {
 	ListenPort         *int    `json:"listenPort"`
 	Enabled            *bool   `json:"enabled"`
 	SaveCredentials    *bool   `json:"saveCredentials"`
+	// Info (v0.11): bookkeeping, honoured on create only (edits use
+	// PUT /api/servers/{id}/info).
+	Info *model.ServerInfo `json:"info"`
 }
 
 // applyRelayBody validates the present fields and copies them into rl.
@@ -473,6 +476,11 @@ func applyRelayBody(b relayBody, rl *model.Relay) []string {
 	}
 	if n := utf8.RuneCountInString(rl.Name); n > maxRelayName || n == 0 {
 		p = append(p, "名称最多 64 个字符")
+	}
+	if b.Info != nil && rl.ID == 0 {
+		info := *b.Info
+		p = append(p, normServerInfo(&info)...)
+		rl.Info = info
 	}
 	if b.ServerAddress != nil {
 		rl.ServerAddress = strings.TrimSpace(*b.ServerAddress)

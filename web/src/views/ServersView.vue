@@ -120,7 +120,7 @@ const adoptOpen = ref(false)
 /** the next ServerJobModal deploy takes over an old install */
 const adoptDeploy = ref(false)
 
-type Action = 'edit' | 'protocols' | 'detail' | 'share' | 'nodes' | 'deploy' | 'uninstall' | 'remove' | 'adopt'
+type Action = 'edit' | 'protocols' | 'detail' | 'info' | 'share' | 'nodes' | 'deploy' | 'uninstall' | 'remove' | 'adopt'
 function act(r: Relay, which: Action) {
   current.value = r
   const exit = isExitServer(r)
@@ -132,8 +132,9 @@ function act(r: Relay, which: Action) {
       protocolsOpen.value = true
       break
     case 'detail':
+    case 'info':
     case 'share':
-      detailTab.value = which === 'share' ? 'protocols' : 'overview'
+      detailTab.value = which === 'share' ? 'protocols' : which === 'info' ? 'info' : 'overview'
       detailOpen.value = true
       break
     case 'nodes':
@@ -283,6 +284,7 @@ async function test(ids: number[]) {
           @deploy="act(r, 'deploy')"
           @protocols="act(r, 'protocols')"
           @detail="act(r, 'detail')"
+          @info="act(r, 'info')"
           @share="act(r, 'share')"
           @nodes="act(r, 'nodes')"
           @edit="act(r, 'edit')"

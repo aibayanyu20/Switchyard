@@ -1265,6 +1265,20 @@ domain condition on an IP target (sniff), 「取决于是哪台设备/哪个端�
 target. Server: `POST /api/devices/{id}/explain` and the device checks pass
 `settings.ruleSets` (`compiler.ExplainWithRuleSets`).
 
+### 我的服务器 bookkeeping (v0.11)
+
+`Relay.info` = `{note? (<= 2000 chars), provider?, price? (<= 64 chars, free
+text), purchasedAt?, expiresAt? (YYYY-MM-DD), renewUrl? (http/https),
+autoRenew}`: the user's own records, stored in `relays.info` (JSON). It never
+changes the deploy spec, so saving it does not set `pendingDeploy`.
+`POST /api/servers` accepts `info` on create; edits use
+`PUT /api/servers/{id}/info` body `ServerInfo` (whole object) → `{server}`;
+400 with problems on a bad date, expiry before purchase or a non-http(s)
+renewal URL. The usage round raises alert `server_expiring` (ref
+`server:<id>`): warn from 7 days before `expiresAt` (local date) unless
+`autoRenew`, crit once expired (also with `autoRenew`, worded as "check the
+renewal"); cleared when the date is removed or moved later.
+
 ### 规则库 / rule library (v0.11)
 
 `model.RuleLibrary` is a catalogue of built-in inline rule sets (names

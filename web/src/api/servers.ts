@@ -11,6 +11,7 @@ import type {
   Server,
   ServerCatalog,
   ServerCreateInput,
+  ServerInfo,
   ServerRealityCheckResponse,
   ServerTestResponse,
   ServerUpdateInput,
@@ -29,6 +30,8 @@ export const serversApi = {
   /** SSH + system + port + Reality-target check; 200 even when ok=false */
   probe: (req: RelayProbeRequest) => http.post<RelayProbeResponse>('/servers/probe', req, { silent: true }),
   create: (input: ServerCreateInput) => http.post<{ server: Server, apply: ApplyResult }>('/servers', input, { silent: true }),
+  /** v0.11: purchase / expiry / renewal notes; never marks the server as changed */
+  saveInfo: (id: number, info: ServerInfo) => http.put<{ server: Server }>(`/servers/${id}/info`, info, { silent: true }),
   update: (id: number, input: ServerUpdateInput) =>
     http.put<{ server: Server, apply: ApplyResult }>(`/servers/${id}`, input, { silent: true }),
   remove: (id: number, detach = false) =>

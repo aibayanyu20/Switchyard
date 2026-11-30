@@ -1017,11 +1017,25 @@ type Relay struct {
 	FirewallAuto     bool          `json:"firewallAuto"`     // open the ports in ufw/firewalld on deploy
 	ExitAllowPrivate bool          `json:"exitAllowPrivate"` // false: exit inbounds may not reach private/LAN IPs
 	PendingDeploy    bool          `json:"pendingDeploy"`    // computed by the API: desired spec differs from the deployed one
+	// Info (v0.11) is the user's own bookkeeping (purchase, expiry,
+	// renewal). It never affects deploys or routing.
+	Info ServerInfo `json:"info"`
 	// server-side only
 	Key            string `json:"-"` // base64 of 16 random bytes (ss2022 PSK)
 	Credentials    []byte `json:"-"` // sealed SSH credentials (nil = none); HasCredentials = len>0
 	DeployedHash   string `json:"-"` // SpecHash of the last deployed spec ("" = unknown / never)
 	InboundSecrets []byte `json:"-"` // sealed ServerSecrets (nil = none)
+}
+
+// ServerInfo is free bookkeeping about a server (v0.11 我的服务器).
+type ServerInfo struct {
+	Note        string `json:"note,omitempty"`        // 备注: purchase details, anything (<= 2000 runes)
+	Provider    string `json:"provider,omitempty"`    // 服务商 (<= 64 runes)
+	Price       string `json:"price,omitempty"`       // 费用, free text e.g. "¥99/年" (<= 64 runes)
+	PurchasedAt string `json:"purchasedAt,omitempty"` // YYYY-MM-DD
+	ExpiresAt   string `json:"expiresAt,omitempty"`   // YYYY-MM-DD (server local date of expiry)
+	RenewURL    string `json:"renewUrl,omitempty"`    // 续费官网, http(s)
+	AutoRenew   bool   `json:"autoRenew"`             // 自动续费
 }
 
 // IsExit reports whether the server has exit inbounds.

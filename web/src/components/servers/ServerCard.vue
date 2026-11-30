@@ -12,6 +12,7 @@ import { formatBytes } from '@/utils/gateway'
 import { relativeTime } from '@/utils/cards'
 import { formatTime } from '@/utils/format'
 import { relayCardState } from '@/utils/relay'
+import { expiryBadge } from '@/utils/serverInfo'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChips } from '@/utils/servers'
 
 /** One of 我的服务器: role chips (出口 · N 个协议 / 中转), status, per-protocol delay, 有改动未部署. */
@@ -28,6 +29,8 @@ const emit = defineEmits<{
   deploy: []
   protocols: []
   detail: []
+  /** v0.11: open the 购买与到期 tab */
+  info: []
   share: []
   nodes: []
   edit: []
@@ -41,6 +44,8 @@ const state = computed(() => relayCardState(props.server))
 const exit = computed(() => isExitServer(props.server))
 const relayRole = computed(() => hasRelayRole(props.server))
 const chips = computed(() => serverRoleChips(props.server))
+/** v0.11: 「N 天后到期」 from the server's own notes */
+const expiry = computed(() => expiryBadge(props.server.info))
 const deployed = computed(() => !!props.server.deployedAt)
 const checked = computed(() => (deployed.value ? relativeTime(props.server.lastCheckAt, props.now) : ''))
 const { job, cancel } = useRelayJob(toRef(() => props.server.activeJobId))
@@ -124,6 +129,9 @@ function onMenu({ key }: { key: string | number }) {
       </button>
       <span v-if="server.os || server.arch" class="sy-chip">{{ [server.os, server.arch].filter(Boolean).join(' · ') }}</span>
       <span v-if="server.upgradeAvailable" class="sy-chip sy-chip-signal">有新版本</span>
+      <button v-if="expiry" type="button" class="sy-chip sy-sc-chipbtn" :class="expiry.tone === 'bad' ? 'sy-chip-bad' : expiry.tone === 'warn' ? 'sy-chip-warn' : ''" :title="server.info?.provider ? `${server.info.provider} · 到期 ${server.info.expiresAt}` : `到期 ${server.info?.expiresAt}`" @click="emit('info')">
+        {{ expiry.text }}
+      </button>
       <span v-if="relayRole && server.nodeCount" class="sy-chip">{{ server.nodeCount }} 个节点经由</span>
     </template>
     <template #panel>
