@@ -219,6 +219,45 @@ export interface ExplainResult {
   relayId?: number
 }
 
+// ---- 模拟请求 (v0.11, docs/API.md) ----
+
+export type SimVia = 'proxy' | 'gateway'
+
+export interface SimStep {
+  effectiveIndex: number
+  layer: RuleLayer
+  layerIndex: number
+  verdict: 'no' | 'unknown' | 'yes'
+  why?: string
+  outbound: OutboundRef
+  note?: string
+}
+
+export interface RuleSetUse {
+  kind: 'geosite' | 'geoip' | 'user'
+  name: string
+  rules: number
+  error?: string
+}
+
+export interface SimResult extends ExplainResult {
+  target: string
+  via: SimVia
+  dnsError?: string
+  resolvedIp?: string
+  /** the matched condition, e.g. 域名后缀 "x" (rule hits only) */
+  why?: string
+  steps?: SimStep[]
+  stepsTruncated?: boolean
+  ruleSetsUsed?: RuleSetUse[]
+}
+
+export interface SimulateResponse {
+  via: SimVia
+  device: { id: number, name: string, access: AccessMethod, gateway: boolean }
+  results: SimResult[]
+}
+
 // ---- layered rules (docs/API.md v0.4) ----
 
 /** v0.10 'external': rules of the external subscription the device's default node belongs to (after global) */

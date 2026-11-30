@@ -94,14 +94,17 @@ type Server struct {
 	now func() time.Time
 
 	// v0.10 subscriptions / usage / external subscriptions
-	dataDir    string
-	subPort    int
-	subLim     subLimiter
-	tp         trustedProxyCache // Settings.TrustedProxies (v0.10.2)
-	rsMu       sync.Mutex
-	usageMu    sync.Mutex // one usage pull round at a time
-	extMu      sync.Mutex // one external refresh at a time
-	usageEvery time.Duration
+	dataDir     string
+	subPort     int
+	subLim      subLimiter
+	tp          trustedProxyCache // Settings.TrustedProxies (v0.10.2)
+	simSets     sync.Map          // 模拟请求: rule-set file name → *simSet
+	simFetchMu  sync.Mutex
+	simFetching map[string]*simFetch // 模拟请求: in-flight rule-set downloads
+	rsMu        sync.Mutex
+	usageMu     sync.Mutex // one usage pull round at a time
+	extMu       sync.Mutex // one external refresh at a time
+	usageEvery  time.Duration
 }
 
 // New creates a Server.
@@ -194,6 +197,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
 	priv("GET /api/topology", s.handleTopology)
+	priv("POST /api/simulate", s.handleSimulate)
 
 	priv("GET /api/gateway/settings", s.handleGetGatewaySettings)
 	priv("PUT /api/gateway/settings", s.handlePutGatewaySettings)

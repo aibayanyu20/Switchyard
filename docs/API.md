@@ -1265,6 +1265,31 @@ domain condition on an IP target (sniff), 「取决于是哪台设备/哪个端�
 target. Server: `POST /api/devices/{id}/explain` and the device checks pass
 `settings.ruleSets` (`compiler.ExplainWithRuleSets`).
 
+### 模拟请求 / simulate (v0.11)
+
+`POST /api/simulate` body `{deviceId, targets: string[] (1-8; URL, host[:port] or IP), via?: "proxy"|"gateway"}`
+→ `{via, device: {id, name, access, gateway}, results: SimResult[]}` (same
+order as `targets`, blank entries dropped). `via` defaults to the device's
+own path (gateway for a gateway-only device, else proxy); `proxy` needs a
+proxy device, `gateway` a device with IP / MAC identifiers (400 otherwise).
+
+`SimResult` = `ExplainResult` plus:
+- `target`: the input; `via`.
+- geosite / geoip / remote user rule sets are expanded (downloaded and
+  decompiled with the same 24 h cache as the subscription rule sets, under
+  `<data>/subscribe/rulesets`); `ruleSetsUsed: [{kind: geosite|geoip|user,
+  name, rules, error?}]`. A set that cannot be fetched, or a set rule with
+  conditions the evaluator does not model (source IP, process …), stays
+  uncertain as in the rule tester.
+- via gateway, a domain target is resolved with the server's resolver (first
+  IPv4, else first address): `resolvedIp`; IP conditions (ip_cidr, geoip,
+  private, IP version) match it while domain conditions match the name
+  (sniffed). `dnsError` when resolution failed (IP conditions then never
+  match). Via proxy a domain target is never resolved (sing-box does not).
+- `steps: [{effectiveIndex, layer, layerIndex, verdict: no|unknown|yes, why?,
+  outbound, note?}]`: every enabled rule evaluated up to the verdict, at most
+  300 (`stepsTruncated`).
+
 ## 我的服务器 / servers (v0.9)
 
 A VPS the user bought becomes an exit (and optionally a relay) in one

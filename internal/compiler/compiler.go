@@ -4,6 +4,7 @@
 package compiler
 
 import (
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -97,6 +98,75 @@ func ExplainWithRuleSets(d model.Device, nodes []model.Node, global []model.Rule
 	return explain(d, nodes, global, ruleSets, target)
 }
 
+// SimulateOptions (v0.11, 模拟请求) extend ExplainWithRuleSets.
+type SimulateOptions struct {
+	RuleSets []model.UserRuleSet
+	// Via is the inbound the request enters by: "proxy" (代理端口) or
+	// "gateway" (旁路由). "" = the device's own: gateway for a gateway-only
+	// device, proxy otherwise.
+	Via string
+	// Sets expands geosite / geoip / remote user rule sets (nil = they stay
+	// uncertain, as in Explain).
+	Sets SetResolver
+	// ResolvedIP is the address a domain target resolves to. Used only when
+	// Via is gateway: the client dials that IP and sing-box sniffs the name,
+	// so IP conditions match it and domain conditions match the name.
+	ResolvedIP netip.Addr
+	// Trace records every enabled rule evaluated before the verdict.
+	Trace bool
+}
+
+// SetKind is the kind of rule set a SetResolver expands.
+type SetKind string
+
+const (
+	SetGeosite SetKind = "geosite"
+	SetGeoIP   SetKind = "geoip"
+	SetUser    SetKind = "user" // remote Settings.RuleSets entry
+)
+
+// SetRule is one headless rule of an expanded rule set. Opaque = it has
+// conditions the evaluator does not model (always uncertain).
+type SetRule struct {
+	Match  model.RuleMatch
+	Opaque bool
+}
+
+// SetResolver returns the rules of a rule set or an error (download or
+// conversion failure); the set is then uncertain.
+type SetResolver func(kind SetKind, name string) ([]SetRule, error)
+
+// TargetHost parses a rule-tester target (URL, host[:port], IP) the way
+// Explain does and returns the lower-case host and whether it is an IP.
+func TargetHost(target string) (host string, isIP bool) {
+	t := parseTarget(target)
+	return t.host, t.isIP
+}
+
+// Simulate is ExplainWithRuleSets with SimulateOptions.
+func Simulate(d model.Device, nodes []model.Node, global []model.Rule, opts SimulateOptions, target string) ExplainResult {
+	return explainOpts(d, nodes, global, opts, target)
+}
+
+// ExplainStep is one rule evaluated by Simulate with Trace.
+type ExplainStep struct {
+	EffectiveIndex int               `json:"effectiveIndex"`
+	Layer          model.RuleLayer   `json:"layer"`
+	LayerIndex     int               `json:"layerIndex"`
+	Verdict        string            `json:"verdict"` // "no" | "unknown" | "yes"
+	Why            string            `json:"why,omitempty"`
+	Outbound       model.OutboundRef `json:"outbound"`
+	Note           string            `json:"note,omitempty"`
+}
+
+// RuleSetUse reports a rule set Simulate expanded (or failed to).
+type RuleSetUse struct {
+	Kind  SetKind `json:"kind"`
+	Name  string  `json:"name"`
+	Rules int     `json:"rules"`
+	Error string  `json:"error,omitempty"`
+}
+
 type ExplainResult struct {
 	Host      string            `json:"host"`
 	Port      int               `json:"port"`
@@ -117,6 +187,14 @@ type ExplainResult struct {
 	// RelayID (v0.7): for a node:N outbound whose node has a RelayID, that
 	// relay's id; for a relay:N outbound, N; otherwise 0 (omitted).
 	RelayID int64 `json:"relayId,omitempty"`
+
+	// v0.11 Simulate only (omitted by Explain).
+	Via            string        `json:"via,omitempty"`            // "proxy" | "gateway"
+	Why            string        `json:"why,omitempty"`            // the matched condition, e.g. `域名后缀 "x"` (no notes)
+	ResolvedIP     string        `json:"resolvedIp,omitempty"`     // IP conditions were matched against it
+	Steps          []ExplainStep `json:"steps,omitempty"`          // Trace: enabled rules evaluated, in order
+	StepsTruncated bool          `json:"stepsTruncated,omitempty"` // Trace stopped after maxTraceSteps
+	RuleSetsUsed   []RuleSetUse  `json:"ruleSetsUsed,omitempty"`
 }
 
 // RefFromTag is the inverse of OutboundTag: "direct" -> direct, "block" ->

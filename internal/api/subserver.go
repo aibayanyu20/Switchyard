@@ -332,8 +332,8 @@ func readFreshRuleset(cache string) ([]byte, bool) {
 	return b, err == nil
 }
 
-// rulesetSource returns the rule-set source of name ("geosite-<n>" or
-// "user-<n>"), downloading / decompiling at most once per rulesetTTL; a
+// rulesetSource returns the rule-set source of name ("geosite-<n>",
+// "geoip-<n>" (v0.11, 模拟请求) or "user-<n>"), downloading / decompiling at most once per rulesetTTL; a
 // stale copy is served when a refresh fails.
 func (s *Server) rulesetSource(ctx context.Context, name string) (subscribe.RuleSetSource, error) {
 	dir := s.rulesetDir()
@@ -384,6 +384,8 @@ func (s *Server) fetchRulesetSource(ctx context.Context, name, dir string) ([]by
 	switch {
 	case strings.HasPrefix(name, "geosite-"):
 		u, format = strings.ReplaceAll(st.GeositeURL, "{name}", strings.TrimPrefix(name, "geosite-")), "binary"
+	case strings.HasPrefix(name, "geoip-"):
+		u, format = strings.ReplaceAll(st.GeoIPURL, "{name}", strings.TrimPrefix(name, "geoip-")), "binary"
 	case strings.HasPrefix(name, "user-"):
 		rs, ok := st.RuleSetByName(strings.TrimPrefix(name, "user-"))
 		if !ok {

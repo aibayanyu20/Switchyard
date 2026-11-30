@@ -6,8 +6,10 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"switchyard/internal/model"
 )
@@ -25,7 +27,25 @@ type explainTarget struct {
 	addr netip.Addr
 	isIP bool
 	port int
+	// resolved (Simulate via gateway): the address a domain target was
+	// resolved to; IP conditions are matched against it.
+	resolved netip.Addr
 }
+
+// destIP is the destination address IP conditions are matched against.
+func (t explainTarget) destIP() (netip.Addr, bool) {
+	if t.isIP {
+		return t.addr, true
+	}
+	if t.resolved.IsValid() {
+		return t.resolved, true
+	}
+	return netip.Addr{}, false
+}
+
+// maxTraceSteps bounds SimulateOptions.Trace (external subscriptions can
+// bring thousands of rules).
+const maxTraceSteps = 300
 
 func parseTarget(target string) explainTarget {
 	t := strings.TrimSpace(target)
@@ -63,7 +83,11 @@ func parseTarget(target string) explainTarget {
 }
 
 func explain(d model.Device, nodes []model.Node, global []model.Rule, ruleSets []model.UserRuleSet, target string) ExplainResult {
-	res := explainRoute(d, nodes, global, ruleSets, target)
+	return explainOpts(d, nodes, global, SimulateOptions{RuleSets: ruleSets}, target)
+}
+
+func explainOpts(d model.Device, nodes []model.Node, global []model.Rule, opts SimulateOptions, target string) ExplainResult {
+	res := explainRoute(d, nodes, global, opts, target)
 	// v0.7: which relay the chosen outbound goes through (or is).
 	if id, ok := res.Outbound.RelayID(); ok {
 		res.RelayID = id
@@ -78,11 +102,25 @@ func explain(d model.Device, nodes []model.Node, global []model.Rule, ruleSets [
 	return res
 }
 
-func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleSets []model.UserRuleSet, target string) ExplainResult {
+func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts SimulateOptions, target string) ExplainResult {
 	t := parseTarget(target)
+	simulate := opts.Via != "" || opts.Sets != nil || opts.Trace
+	via := opts.Via
+	if via == "" && simulate {
+		via = "proxy"
+		if !d.ProxyAccess() {
+			via = "gateway"
+		}
+	}
+	if via == "gateway" && !t.isIP && opts.ResolvedIP.IsValid() {
+		t.resolved = opts.ResolvedIP.Unmap()
+	}
 	res := ExplainResult{Host: t.host, Port: t.port, IsIP: t.isIP, RuleIndex: -1,
 		Outbound: d.DefaultOutbound, Uncertain: []int{},
-		Layer: model.LayerBuiltin, LayerIndex: -1, EffectiveIndex: -1, UncertainEffective: []int{}}
+		Layer: model.LayerBuiltin, LayerIndex: -1, EffectiveIndex: -1, UncertainEffective: []int{}, Via: via}
+	if t.resolved.IsValid() {
+		res.ResolvedIP = t.resolved.String()
+	}
 	if !d.Enabled {
 		// A disabled device has no user in the compiled inbounds, so every
 		// connection fails authentication before routing.
@@ -97,13 +135,15 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleS
 		res.Reason = loopbackNote
 		return res
 	}
-	ev := &evaluator{t: t, sets: map[string]model.UserRuleSet{}}
-	for _, rs := range ruleSets {
+	ev := &evaluator{t: t, sets: map[string]model.UserRuleSet{}, resolve: opts.Sets,
+		dnsUnknown: via == "gateway" && simulate && !t.isIP && !t.resolved.IsValid()}
+	for _, rs := range opts.RuleSets {
 		ev.sets[rs.Name] = rs
 	}
-	// A gateway-only device identified by exactly one address: its source
-	// IP is known, so source IP conditions are decidable.
-	if !d.ProxyAccess() && len(d.SourceIPs) == 1 && len(d.SourceMACs) == 0 {
+	// A gateway connection of a device identified by exactly one address:
+	// its source IP is known, so source IP conditions are decidable.
+	gatewayConn := via == "gateway" || (via == "" && !d.ProxyAccess())
+	if gatewayConn && len(d.SourceIPs) == 1 && len(d.SourceMACs) == 0 {
 		if p, err := model.SourcePrefix(d.SourceIPs[0]); err == nil && p.IsSingleIP() {
 			ev.src, ev.srcKnown = p.Addr(), true
 		}
@@ -117,7 +157,7 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleS
 		}
 		// Mirrors compile.go: the per-device sniff rule goes right before
 		// the first rule using protocol / client (proxy inbound only).
-		if d.ProxyAccess() && !ev.sniffOn && r.Match.UsesSniff() {
+		if !gatewayConn && !ev.sniffOn && r.Match.UsesSniff() {
 			ev.sniffOn = true
 		}
 		ev.sniffedName = false
@@ -127,6 +167,20 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleS
 		}
 		if o.ipOnly {
 			ipOnlySkipped = true
+		}
+		if opts.Trace {
+			if len(res.Steps) < maxTraceSteps {
+				st := ExplainStep{EffectiveIndex: ei, Layer: er.Layer, LayerIndex: er.Index, Verdict: "no", Outbound: r.Outbound, Note: r.Note}
+				switch o.v {
+				case triYes:
+					st.Verdict, st.Why = "yes", o.why
+				case triUnknown:
+					st.Verdict = "unknown"
+				}
+				res.Steps = append(res.Steps, st)
+			} else {
+				res.StepsTruncated = true
+			}
 		}
 		switch o.v {
 		case triYes:
@@ -143,6 +197,9 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleS
 			if why == "" {
 				why = "条件成立"
 			}
+			if simulate {
+				res.Why = why
+			}
 			switch er.Layer {
 			case model.LayerNode:
 				res.Reason = fmt.Sprintf("命中节点「%s」规则 #%d：%s", er.Source.NodeName, er.Index+1, why)
@@ -157,6 +214,7 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleS
 				res.Reason += ipOnlyNote
 			}
 			res.Reason += uncertainNote(unc)
+			res.RuleSetsUsed = ev.usedList()
 			return res
 		case triUnknown:
 			res.UncertainEffective = append(res.UncertainEffective, ei)
@@ -176,6 +234,7 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, ruleS
 		res.Reason += ipOnlyNote
 	}
 	res.Reason += uncertainNote(unc)
+	res.RuleSetsUsed = ev.usedList()
 	return res
 }
 
@@ -228,9 +287,12 @@ const (
 	// matched against the sniffed SNI / Host. Only a note, the verdict
 	// (sniffed name == requested name) is kept.
 	uncSniffedName
+	// IP condition of a gateway connection whose domain could not be
+	// resolved by Simulate.
+	uncDNSFail
 )
 
-var uncOrder = []uncCat{uncGeo, uncSniffDomain, uncSource, uncSniff, uncRemoteSet, uncNoDNS, uncSniffedName}
+var uncOrder = []uncCat{uncGeo, uncSniffDomain, uncSource, uncSniff, uncRemoteSet, uncNoDNS, uncDNSFail, uncSniffedName}
 
 var uncText = map[uncCat]string{
 	uncGeo:         "依赖 geosite/geoip，无法离线判断，按未命中处理",
@@ -239,6 +301,7 @@ var uncText = map[uncCat]string{
 	uncSniff:       "含流量类型/浏览器类型条件：需要看到实际流量才能判断，按未命中处理",
 	uncRemoteSet:   "使用在线规则集：规则集内容在线下载，测试器无法展开，按未命中处理",
 	uncNoDNS:       "含 IP 版本条件：目标为域名，服务端不做 DNS 解析，无法判断，按未命中处理",
+	uncDNSFail:     "含 IP 类条件：域名没有解析出 IP，无法判断，按未命中处理",
 	uncSniffedName: "前面有流量类型/浏览器类型规则，sing-box 自此对该设备开启嗅探，域名条件实际按 TLS SNI / HTTP Host 匹配（通常与请求域名一致）",
 }
 
@@ -264,6 +327,104 @@ type evaluator struct {
 	// a domain condition evaluated under it.
 	sniffOn     bool
 	sniffedName bool
+	// resolve expands geosite / geoip / remote user sets (Simulate); used
+	// records each one looked up, by kind+name.
+	resolve SetResolver
+	// dnsUnknown (Simulate via gateway, domain target, resolution failed):
+	// the client dials an IP the evaluator does not know, so IP conditions
+	// are uncertain instead of "never match" (the proxy-inbound semantics).
+	dnsUnknown bool
+	used       map[string]RuleSetUse
+	cache      map[string][]SetRule
+}
+
+// setRules returns the rules of a set through e.resolve (memoised per
+// evaluation) or ok=false when the set cannot be expanded.
+func (e *evaluator) setRules(kind SetKind, name string) ([]SetRule, bool) {
+	if e.resolve == nil {
+		return nil, false
+	}
+	key := string(kind) + ":" + name
+	if rs, ok := e.cache[key]; ok {
+		return rs, true
+	}
+	if u, ok := e.used[key]; ok && u.Error != "" {
+		return nil, false
+	}
+	if e.used == nil {
+		e.used, e.cache = map[string]RuleSetUse{}, map[string][]SetRule{}
+	}
+	rs, err := e.resolve(kind, name)
+	if err != nil {
+		e.used[key] = RuleSetUse{Kind: kind, Name: name, Error: err.Error()}
+		return nil, false
+	}
+	e.used[key] = RuleSetUse{Kind: kind, Name: name, Rules: len(rs)}
+	e.cache[key] = rs
+	return rs, true
+}
+
+func (e *evaluator) usedList() []RuleSetUse {
+	if len(e.used) == 0 {
+		return nil
+	}
+	out := make([]RuleSetUse, 0, len(e.used))
+	for _, u := range e.used {
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b RuleSetUse) int {
+		return strings.Compare(string(a.Kind)+":"+a.Name, string(b.Kind)+":"+b.Name)
+	})
+	return out
+}
+
+// expandSets evaluates the named sets of kind (OR over sets, OR over each
+// set's rules). Sets that cannot be expanded are uncertain with cat.
+func (e *evaluator) expandSets(kind SetKind, names []string, cat uncCat) (tri, string, uncCat) {
+	v := triNo
+	var cats uncCat
+	for _, n := range names {
+		rules, ok := e.setRules(kind, n)
+		if !ok {
+			v, cats = maxTri(v, triUnknown), cats|cat
+			continue
+		}
+		for _, r := range rules {
+			if r.Opaque {
+				v, cats = maxTri(v, triUnknown), cats|cat
+				continue
+			}
+			o := e.match(r.Match)
+			switch o.v {
+			case triYes:
+				why := string(kind) + ":" + n
+				if kind == SetUser {
+					why = fmt.Sprintf("规则集「%s」", e.setLabel(n))
+				}
+				if o.why != "" {
+					why += "（" + o.why + "）"
+				}
+				return triYes, why, 0
+			case triUnknown:
+				v, cats = maxTri(v, triUnknown), cats|o.cats
+			}
+		}
+	}
+	return v, "", cats
+}
+
+func (e *evaluator) setLabel(name string) string {
+	if rs, ok := e.sets[name]; ok && rs.Label != "" {
+		return rs.Label
+	}
+	return name
+}
+
+func maxTri(a, b tri) tri {
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
 }
 
 type evalOut struct {
@@ -388,39 +549,65 @@ func (e *evaluator) leaf(m model.RuleMatch) evalOut {
 		}
 	}
 
-	// Destination.
-	hasDest := len(m.Domain)+len(m.DomainSuffix)+len(m.DomainKeyword)+len(m.DomainRegex)+
-		len(m.Geosite)+len(m.GeoIP)+len(m.IPCIDR) > 0 || m.IPIsPrivate
-	if hasDest {
+	// Destination (one OR group, as in sing-box).
+	domainConds := len(m.Domain)+len(m.DomainSuffix)+len(m.DomainKeyword)+len(m.DomainRegex)+len(m.Geosite) > 0
+	ipConds := len(m.IPCIDR)+len(m.GeoIP) > 0 || m.IPIsPrivate
+	if domainConds || ipConds {
 		dest, destWhy, c := triNo, "", uncCat(0)
-		if t.isIP {
-			for _, cidr := range m.IPCIDR {
-				if p, ok := parseCIDR(cidr); ok && p.Contains(t.addr) {
-					dest, destWhy = triYes, fmt.Sprintf("IP 段 %q", cidr)
-					break
+		or := func(v tri, why string, cc uncCat) {
+			if rank(v) > rank(dest) {
+				dest = v
+				if v == triYes {
+					destWhy = why
 				}
 			}
-			if dest != triYes && m.IPIsPrivate && isPrivateAddr(t.addr) {
-				dest, destWhy = triYes, "目标是局域网/内网地址"
+			if v == triUnknown {
+				c |= cc
 			}
-			if dest != triYes && len(m.GeoIP) > 0 {
-				dest, c = triUnknown, uncGeo
+		}
+		ipPart := func() {
+			ip, ok := t.destIP()
+			if !ok || !ipConds {
+				return
 			}
-			if dest == triNo && len(m.Domain)+len(m.DomainSuffix)+len(m.DomainKeyword)+
-				len(m.DomainRegex)+len(m.Geosite) > 0 {
-				dest, c = triUnknown, uncSniffDomain
+			for _, cidr := range m.IPCIDR {
+				if p, ok := parseCIDR(cidr); ok && p.Contains(ip) {
+					or(triYes, fmt.Sprintf("IP 段 %q", cidr), 0)
+					return
+				}
+			}
+			if m.IPIsPrivate && isPrivateAddr(ip) {
+				or(triYes, "目标是局域网/内网地址", 0)
+				return
+			}
+			if len(m.GeoIP) > 0 {
+				v, why, cc := e.expandSets(SetGeoIP, m.GeoIP, uncGeo)
+				or(v, why, cc)
+			}
+		}
+		if t.isIP {
+			ipPart()
+			if dest == triNo && domainConds {
+				or(triUnknown, "", uncSniffDomain)
 			}
 		} else {
-			if e.sniffOn && len(m.Domain)+len(m.DomainSuffix)+len(m.DomainKeyword)+len(m.DomainRegex)+len(m.Geosite) > 0 {
-				e.sniffedName = true
-			}
-			if w := matchDomain(m, t.host); w != "" {
-				dest, destWhy = triYes, w
-			} else {
-				if len(m.Geosite) > 0 {
-					dest, c = triUnknown, uncGeo
+			if domainConds {
+				if e.sniffOn {
+					e.sniffedName = true
 				}
-				if len(m.IPCIDR)+len(m.GeoIP) > 0 || m.IPIsPrivate {
+				if w := matchDomain(m, t.host); w != "" {
+					or(triYes, w, 0)
+				} else if len(m.Geosite) > 0 {
+					v, why, cc := e.expandSets(SetGeosite, m.Geosite, uncGeo)
+					or(v, why, cc)
+				}
+			}
+			if dest != triYes {
+				if _, ok := t.destIP(); ok {
+					ipPart()
+				} else if ipConds && e.dnsUnknown {
+					or(triUnknown, "", uncDNSFail)
+				} else if ipConds {
 					ipOnly = true
 				}
 			}
@@ -463,13 +650,17 @@ func (e *evaluator) leaf(m model.RuleMatch) evalOut {
 	}
 	if m.IPVersion != 0 {
 		v, why := triUnknown, ""
-		if t.isIP {
+		if ip, ok := t.destIP(); ok {
 			v = triNo
-			if (m.IPVersion == 6) == t.addr.Is6() {
+			if (m.IPVersion == 6) == ip.Is6() {
 				v, why = triYes, fmt.Sprintf("IPv%d", m.IPVersion)
 			}
 		}
-		and(v, why, uncNoDNS)
+		cat := uncNoDNS
+		if e.dnsUnknown {
+			cat = uncDNSFail
+		}
+		and(v, why, cat)
 	}
 	if len(m.Protocol)+len(m.Client) > 0 {
 		and(triUnknown, "", uncSniff)
@@ -500,10 +691,11 @@ func (e *evaluator) ruleSets(names []string) (tri, string, uncCat) {
 			label = rs.Name
 		}
 		if rs.Kind != model.RuleSetInline {
-			if rank(triUnknown) > rank(v) {
-				v = triUnknown
+			sv, why, c := e.expandSets(SetUser, []string{n}, uncRemoteSet)
+			if sv == triYes {
+				return triYes, why, 0
 			}
-			cats |= uncRemoteSet
+			v, cats = maxTri(v, sv), cats|c
 			continue
 		}
 		for _, r := range rs.Rules {
@@ -566,9 +758,25 @@ func matchDomain(m model.RuleMatch, host string) string {
 		}
 	}
 	for _, r := range m.DomainRegex {
-		if re, err := regexp.Compile(r); err == nil && re.MatchString(host) {
+		if re := cachedRegexp(r); re != nil && re.MatchString(host) {
 			return fmt.Sprintf("域名正则 %q", r)
 		}
 	}
 	return ""
+}
+
+// regexpCache memoises compiled domain_regex patterns (rule sets such as
+// geosite-cn carry many; a nil value = invalid pattern).
+var regexpCache sync.Map // string -> *regexp.Regexp
+
+func cachedRegexp(p string) *regexp.Regexp {
+	if v, ok := regexpCache.Load(p); ok {
+		return v.(*regexp.Regexp)
+	}
+	re, err := regexp.Compile(p)
+	if err != nil {
+		re = nil
+	}
+	regexpCache.Store(p, re)
+	return re
 }

@@ -19,10 +19,57 @@ type HeadlessRule struct {
 	DomainKeyword stringList     `json:"domain_keyword,omitempty"`
 	DomainRegex   stringList     `json:"domain_regex,omitempty"`
 	IPCIDR        stringList     `json:"ip_cidr,omitempty"`
-	Port          []int          `json:"port,omitempty"`
+	Port          intList        `json:"port,omitempty"`
 	Invert        bool           `json:"invert,omitempty"`
+	Mode          string         `json:"mode,omitempty"` // logical: "and" | "or"
 	Rules         []HeadlessRule `json:"rules,omitempty"`
-	Other         map[string]any `json:"-"`
+	// Other holds the fields not modelled above (source_ip_cidr, network,
+	// process_name …), keyed by JSON name; filled by UnmarshalJSON.
+	Other map[string]json.RawMessage `json:"-"`
+}
+
+var headlessKnown = map[string]bool{"type": true, "domain": true, "domain_suffix": true, "domain_keyword": true,
+	"domain_regex": true, "ip_cidr": true, "port": true, "invert": true, "mode": true, "rules": true}
+
+// UnmarshalJSON decodes the modelled fields and keeps the rest in Other.
+func (h *HeadlessRule) UnmarshalJSON(b []byte) error {
+	type plain HeadlessRule
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	for k, v := range raw {
+		if !headlessKnown[k] {
+			if p.Other == nil {
+				p.Other = map[string]json.RawMessage{}
+			}
+			p.Other[k] = v
+		}
+	}
+	*h = HeadlessRule(p)
+	return nil
+}
+
+// intList accepts an int or a list of ints (sing-box listable: decompiled
+// .srs files print a one-element list as a scalar).
+type intList []int
+
+func (l *intList) UnmarshalJSON(b []byte) error {
+	var one int
+	if json.Unmarshal(b, &one) == nil {
+		*l = []int{one}
+		return nil
+	}
+	var many []int
+	if err := json.Unmarshal(b, &many); err != nil {
+		return err
+	}
+	*l = many
+	return nil
 }
 
 // stringList accepts a string or a list of strings (sing-box listable).

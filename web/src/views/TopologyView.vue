@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import TopologyCanvas from '@/components/topology/TopologyCanvas.vue'
 import TopologyDetail from '@/components/topology/TopologyDetail.vue'
 import TopologyLegend from '@/components/topology/TopologyLegend.vue'
+import RouteSimulator from '@/components/topology/RouteSimulator.vue'
 import TopologyList from '@/components/topology/TopologyList.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -78,6 +79,12 @@ const liveText = computed(() => {
 const gatewayOn = computed(() => !!data.value?.inbounds.some(i => i.id === 'gateway'))
 const empty = computed(() => !!data.value && data.value.clients.length === 0)
 
+/** 模拟请求 preselects the focused device */
+const focusDeviceId = computed(() => {
+  const m = /^device:(\d+)$/.exec(selected.value ?? '')
+  return m ? Number(m[1]) : null
+})
+
 const ui = useUiStore()
 // a device added from here (or the detail panel) → redraw
 watch(() => ui.lastCreatedDevice, () => void refresh())
@@ -134,28 +141,31 @@ watch(() => ui.lastCreatedDevice, () => void refresh())
       </template>
     </EmptyState>
   </SectionCard>
-  <div v-else class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] items-start">
-    <SectionCard class="min-w-0">
-      <div class="grid gap-3 min-w-0 grid-cols-[minmax(0,1fr)]">
-        <div v-if="data.live.unmapped" class="text-caption color-ant-text-tertiary">
-          有 {{ data.live.unmapped }} 个连接认不出出口，没有画进来。
-        </div>
-        <TopologyList v-if="showList" :data="data" :selected="selected" @select="select" />
-        <TopologyCanvas v-else :data="data" :selected="selected" @select="select" />
-      </div>
-    </SectionCard>
-    <template v-if="!phone">
-      <SectionCard v-if="selected" class="min-w-0">
-        <TopologyDetail :data="data" :selected="selected" @select="select" @refresh="refresh" />
-      </SectionCard>
-      <SectionCard v-else variant="inset">
-        <div class="text-body-sm color-ant-text-tertiary">
-          点任意设备或出口，查看它的详情。
+  <template v-else>
+    <RouteSimulator :clients="data.clients" :focus-device-id="focusDeviceId" class="mb-4" />
+    <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] items-start">
+      <SectionCard class="min-w-0">
+        <div class="grid gap-3 min-w-0 grid-cols-[minmax(0,1fr)]">
+          <div v-if="data.live.unmapped" class="text-caption color-ant-text-tertiary">
+            有 {{ data.live.unmapped }} 个连接认不出出口，没有画进来。
+          </div>
+          <TopologyList v-if="showList" :data="data" :selected="selected" @select="select" />
+          <TopologyCanvas v-else :data="data" :selected="selected" @select="select" />
         </div>
       </SectionCard>
-    </template>
-    <a-drawer v-else v-model:open="drawerOpen" placement="bottom" :size="drawerSize" title="详情">
-      <TopologyDetail v-if="selected" :data="data" :selected="selected" @select="select" @refresh="refresh" />
-    </a-drawer>
-  </div>
+      <template v-if="!phone">
+        <SectionCard v-if="selected" class="min-w-0">
+          <TopologyDetail :data="data" :selected="selected" @select="select" @refresh="refresh" />
+        </SectionCard>
+        <SectionCard v-else variant="inset">
+          <div class="text-body-sm color-ant-text-tertiary">
+            点任意设备或出口，查看它的详情。
+          </div>
+        </SectionCard>
+      </template>
+      <a-drawer v-else v-model:open="drawerOpen" placement="bottom" :size="drawerSize" title="详情">
+        <TopologyDetail v-if="selected" :data="data" :selected="selected" @select="select" @refresh="refresh" />
+      </a-drawer>
+    </div>
+  </template>
 </template>
