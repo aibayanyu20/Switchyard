@@ -176,6 +176,8 @@ var migrations = []string{
 	`ALTER TABLE global_rules ADD COLUMN stage TEXT NOT NULL DEFAULT '';
 	ALTER TABLE devices ADD COLUMN excluded_global TEXT NOT NULL DEFAULT '[]';
 	ALTER TABLE rule_profiles ADD COLUMN exclude_global TEXT NOT NULL DEFAULT '[]';`,
+	// v0.13: 出口 DNS of self-hosted exit servers ("" = system resolver).
+	`ALTER TABLE relays ADD COLUMN exit_dns TEXT NOT NULL DEFAULT '';`,
 }
 
 const (

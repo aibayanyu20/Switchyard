@@ -2,14 +2,12 @@ package compiler
 
 import (
 	"encoding/json"
-	"fmt"
-	"net"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
+	"switchyard/internal/dnsspec"
 	"switchyard/internal/model"
 )
 
@@ -443,45 +441,12 @@ func remoteDNSServer(spec, tag, detour string) (sbDNSServer, error) {
 		spec = model.GatewayDefaultRemoteNS
 	}
 	srv := sbDNSServer{Tag: tag, Detour: detour}
-	var host, port string
-	if !strings.Contains(spec, "://") {
-		srv.Type = "tcp"
-		host, port = splitHostPortLoose(spec)
-	} else {
-		u, err := url.Parse(spec)
-		if err != nil {
-			return srv, err
-		}
-		switch u.Scheme {
-		case "tcp", "tls", "https":
-		default:
-			return srv, fmt.Errorf("不支持的协议 %q（支持 tcp/tls/https；不能用 udp）", u.Scheme)
-		}
-		srv.Type = u.Scheme
-		host, port = u.Hostname(), u.Port()
-		if u.Scheme == "https" {
-			if u.Path != "" && u.Path != "/dns-query" {
-				srv.Path = u.Path
-			}
-		} else if u.Path != "" && u.Path != "/" {
-			return srv, fmt.Errorf("%s 地址不能带路径", u.Scheme)
-		}
+	d, err := dnsspec.Parse(spec, "tcp", []string{"tcp", "tls", "https"}, "支持 tcp/tls/https；不能用 udp")
+	if err != nil {
+		return srv, err
 	}
-	if host == "" {
-		return srv, fmt.Errorf("缺少主机")
-	}
-	srv.Server = host
-	if port != "" {
-		pn, err := strconv.Atoi(port)
-		if err != nil || pn < 1 || pn > 65535 {
-			return srv, fmt.Errorf("端口 %q 无效", port)
-		}
-		srv.ServerPort = pn
-	}
-	if net.ParseIP(host) == nil {
-		if !validHostname(host) {
-			return srv, fmt.Errorf("主机 %q 无效", host)
-		}
+	srv.Type, srv.Server, srv.ServerPort, srv.Path = d.Type, d.Host, d.Port, d.Path
+	if d.IsName() {
 		srv.DomainResolver = dnsDirectTag
 	}
 	return srv, nil

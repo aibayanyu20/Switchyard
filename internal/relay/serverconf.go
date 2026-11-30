@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 
+	"switchyard/internal/dnsspec"
 	"switchyard/internal/model"
 )
 
@@ -248,6 +250,15 @@ func BuildServerConfigOpts(r model.Relay, sec model.ServerSecrets, ipv6 bool, op
 		route["default_domain_resolver"] = "local"
 		dns = map[string]any{"servers": []any{obj{"type": "local", "tag": "local"}}}
 	}
+	if len(exitTags) > 0 && r.ExitDNS != "" {
+		srv, err := exitDNSServer(r.ExitDNS)
+		if err != nil {
+			return nil, fmt.Errorf("出口 DNS %q 无效：%w", r.ExitDNS, err)
+		}
+		// "local" stays: it bootstraps a resolver addressed by name.
+		dns = map[string]any{"servers": []any{obj{"type": "local", "tag": "local"}, srv}, "final": ExitDNSTag}
+		route["default_domain_resolver"] = ExitDNSTag
+	}
 	if opts.StatsSecret != "" && len(exitTags) > 0 {
 		// One route rule per user: the Clash API reports the matched rule
 		// ("auth_user=s12 => route(direct)"), which is how sy-agent
@@ -288,6 +299,7 @@ func SpecHash(r model.Relay) string {
 		ListenPort       int                 `json:"p"`
 		Inbounds         []model.InboundSpec `json:"i"`
 		ExitAllowPrivate bool                `json:"a"`
+		ExitDNS          string              `json:"n,omitempty"` // exits only; "" keeps pre-v0.13 hashes
 		// Exits only: the generated nodes bake in the dial address (and the
 		// naive cert names the host), so a change needs a deploy to update
 		// them. Relay-only outbounds are compiled from the record.
@@ -301,6 +313,7 @@ func SpecHash(r model.Relay) string {
 	x := h{RoleRelay: r.RoleRelay, Inbounds: in, ExitAllowPrivate: r.ExitAllowPrivate}
 	if len(in) > 0 {
 		x.Dial, x.Host = r.DialAddress(), r.Host
+		x.ExitDNS = r.ExitDNS
 	}
 	if r.RoleRelay {
 		x.ListenPort = r.ListenPort
@@ -492,4 +505,60 @@ func FullHash(r model.Relay, opts ServerOptions) string {
 	}
 	sum := sha256.Sum256([]byte(base + "|" + UsersHash(opts.Users, opts.StatsSecret != "")))
 	return hex.EncodeToString(sum[:])
+}
+
+// ExitDNSTag is the server DNS tag of Relay.ExitDNS.
+const ExitDNSTag = "exit-dns"
+
+// exitDNSSchemes are the accepted Relay.ExitDNS URL schemes.
+var exitDNSSchemes = []string{"udp", "tcp", "tls", "quic", "https", "h3"}
+
+func exitDNSServer(spec string) (obj, error) {
+	d, err := dnsspec.Parse(spec, "udp", exitDNSSchemes, "支持 udp/tcp/tls/quic/https/h3")
+	if err != nil {
+		return nil, err
+	}
+	// a typo like 256.1.1.1 or 8.8.8 would pass as a "hostname" that never
+	// resolves, silently breaking every lookup on the exit
+	if d.IsName() && numericTLD(d.Host) {
+		return nil, fmt.Errorf("IP 地址 %q 无效", d.Host)
+	}
+	srv := obj{"type": d.Type, "tag": ExitDNSTag, "server": d.Host}
+	if d.Port != 0 {
+		srv["server_port"] = d.Port
+	}
+	if d.Path != "" {
+		srv["path"] = d.Path
+	}
+	if d.IsName() {
+		srv["domain_resolver"] = "local"
+	}
+	return srv, nil
+}
+
+// ValidateExitDNS reports whether spec is a valid Relay.ExitDNS ("" = the
+// system resolver).
+func ValidateExitDNS(spec string) error {
+	if spec == "" {
+		return nil
+	}
+	if len(spec) > 512 {
+		return errors.New("太长了")
+	}
+	_, err := exitDNSServer(spec)
+	return err
+}
+
+// numericTLD: the last label is all digits (no real hostname ends like that).
+func numericTLD(h string) bool {
+	last := h[strings.LastIndexByte(h, '.')+1:]
+	if last == "" {
+		return false
+	}
+	for _, c := range last {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

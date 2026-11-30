@@ -23,7 +23,7 @@ const kvInstanceID = "instance_id"
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
 	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info`
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -70,7 +70,7 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
 		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
-		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info); err != nil {
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS); err != nil {
 		return r, err
 	}
 	if info != "" {
@@ -185,13 +185,13 @@ func (s *Store) createRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		res, err := tx.ExecContext(ctx, `INSERT INTO relays (name, host, ssh_port, ssh_user, auth_type, credentials,
 			host_key_fp, server_address, protocol, method, listen_port, psk, status, status_message, arch, os,
 			singbox_version, deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.Name, r.Host, r.SSHPort, r.SSHUser, string(r.AuthType), creds, r.HostKeyFingerprint, r.ServerAddress,
 			r.Protocol, r.Method, r.ListenPort, r.Key, string(r.Status), r.StatusMessage, r.Arch, r.OS,
 			r.SingBoxVersion, optTime(r.DeployedAt), optTime(r.LastCheckAt), delay, b2i(r.Enabled), t, t,
 			b2i(r.RoleRelay), inb, blobArg(r.InboundSecrets), relayArg(r.ViaRelayID), b2i(r.FirewallAuto),
-			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info))
+			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info), r.ExitDNS)
 		if err != nil {
 			return mapRelayFK(mapRelayUnique(err, r.Name), r.ViaRelayID)
 		}

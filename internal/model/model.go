@@ -1067,7 +1067,11 @@ type Relay struct {
 	ViaRelayID       *int64        `json:"viaRelayId"`       // generated nodes are dialled through this relay (中转 + 出口)
 	FirewallAuto     bool          `json:"firewallAuto"`     // open the ports in ufw/firewalld on deploy
 	ExitAllowPrivate bool          `json:"exitAllowPrivate"` // false: exit inbounds may not reach private/LAN IPs
-	PendingDeploy    bool          `json:"pendingDeploy"`    // computed by the API: desired spec differs from the deployed one
+	// ExitDNS (v0.13): resolver the exit uses for destinations, e.g.
+	// "1.1.1.1", "tls://8.8.8.8", "https://1.1.1.1/dns-query". "" = the
+	// server's own system resolver (/etc/resolv.conf).
+	ExitDNS       string `json:"exitDns"`
+	PendingDeploy bool   `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
 	// Info (v0.11) is the user's own bookkeeping (purchase, expiry,
 	// renewal). It never affects deploys or routing.
 	Info ServerInfo `json:"info"`

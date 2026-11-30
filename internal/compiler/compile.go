@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
+	"switchyard/internal/dnsspec"
 	"switchyard/internal/linkparse"
 	"switchyard/internal/model"
 )
@@ -602,47 +602,12 @@ func buildDNS(spec string) ([]sbDNSServer, error) {
 	if spec == "" {
 		spec = defaultDNS
 	}
-	srv := sbDNSServer{Tag: dnsDirectTag}
-	var host, port string
-	if !strings.Contains(spec, "://") {
-		srv.Type = "udp"
-		host, port = splitHostPortLoose(spec)
-	} else {
-		u, err := url.Parse(spec)
-		if err != nil {
-			return nil, err
-		}
-		switch u.Scheme {
-		case "udp", "tcp", "tls", "quic", "https", "h3":
-		default:
-			return nil, fmt.Errorf("不支持的协议 %q（支持 udp/tcp/tls/quic/https/h3）", u.Scheme)
-		}
-		srv.Type = u.Scheme
-		host, port = u.Hostname(), u.Port()
-		if u.Scheme == "https" || u.Scheme == "h3" {
-			if u.Path != "" && u.Path != "/dns-query" {
-				srv.Path = u.Path
-			}
-		} else if u.Path != "" && u.Path != "/" {
-			return nil, fmt.Errorf("%s 地址不能带路径", u.Scheme)
-		}
+	d, err := dnsspec.Parse(spec, "udp", []string{"udp", "tcp", "tls", "quic", "https", "h3"}, "支持 udp/tcp/tls/quic/https/h3")
+	if err != nil {
+		return nil, err
 	}
-	if host == "" {
-		return nil, fmt.Errorf("缺少主机")
-	}
-	srv.Server = host
-	if port != "" {
-		p, err := strconv.Atoi(port)
-		if err != nil || p < 1 || p > 65535 {
-			return nil, fmt.Errorf("端口 %q 无效", port)
-		}
-		srv.ServerPort = p
-	}
-	servers := []sbDNSServer{srv}
-	if net.ParseIP(host) == nil {
-		if !validHostname(host) {
-			return nil, fmt.Errorf("主机 %q 无效", host)
-		}
+	servers := []sbDNSServer{{Tag: dnsDirectTag, Type: d.Type, Server: d.Host, ServerPort: d.Port, Path: d.Path}}
+	if d.IsName() {
 		// A DNS server addressed by name needs a bootstrap resolver.
 		servers[0].DomainResolver = dnsLocalTag
 		servers = append(servers, sbDNSServer{Type: "local", Tag: dnsLocalTag})
@@ -650,29 +615,9 @@ func buildDNS(spec string) ([]sbDNSServer, error) {
 	return servers, nil
 }
 
-func splitHostPortLoose(s string) (host, port string) {
-	if h, p, err := net.SplitHostPort(s); err == nil {
-		return h, p
-	}
-	return strings.Trim(s, "[]"), ""
-}
+func splitHostPortLoose(s string) (host, port string) { return dnsspec.SplitHostPortLoose(s) }
 
-func validHostname(h string) bool {
-	if len(h) == 0 || len(h) > 253 {
-		return false
-	}
-	for _, label := range strings.Split(h, ".") {
-		if label == "" || len(label) > 63 {
-			return false
-		}
-		for _, c := range label {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
-				return false
-			}
-		}
-	}
-	return true
-}
+func validHostname(h string) bool { return dnsspec.ValidHostname(h) }
 
 func logLevel(l string) string {
 	if l == "" {

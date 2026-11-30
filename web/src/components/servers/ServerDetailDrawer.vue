@@ -9,9 +9,11 @@ import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { formatTime } from '@/utils/format'
+import { exitDnsLabel } from '@/utils/exitDns'
 import { emptyServerInfo } from '@/utils/serverInfo'
 import { formatFingerprint, nodesViaRelay, relayDisplayAddress, relayStatusMeta } from '@/utils/relay'
 import { hasRelayRole, isExitServer, securityGroupAlert, serverDisplayAddress, serverErrorHelp } from '@/utils/servers'
+import ExitDnsField from './ExitDnsField.vue'
 import GeneratedNodesList from './GeneratedNodesList.vue'
 import ServerInfoForm from './ServerInfoForm.vue'
 
@@ -61,11 +63,28 @@ async function patch(what: string, body: Parameters<typeof serversApi.update>[1]
       void nodesStore.load()
   }
   catch (e) {
-    error.value = { code: e instanceof ApiError ? e.code : '', error: e instanceof Error ? e.message : String(e) }
+    error.value = { code: e instanceof ApiError ? e.code : '', error: e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e) }
   }
   finally {
     busy.value = ''
   }
+}
+
+// ---- v0.13 出口 DNS ----
+const dnsDraft = ref('')
+const dnsField = ref<InstanceType<typeof ExitDnsField> | null>(null)
+// same reset rule as the info draft: open / another server, never a re-poll
+watch([() => open.value, () => s.value?.id], () => {
+  dnsDraft.value = s.value?.exitDns ?? ''
+}, { immediate: true })
+const dnsDirty = computed(() => dnsDraft.value.trim() !== (s.value?.exitDns ?? ''))
+async function saveDns() {
+  if (dnsField.value?.problem)
+    return
+  const v = dnsDraft.value.trim()
+  await patch('dns', { exitDns: v })
+  if (!error.value)
+    dnsDraft.value = v
 }
 
 // ---- v0.11 购买与到期 ----
@@ -175,6 +194,25 @@ const tabItems = computed(() => [
               </div>
             </div>
             <a-switch :checked="!!s.exitAllowPrivate" :loading="busy === 'priv'" aria-label="允许访问服务器所在的内网" @change="(v: any) => patch('priv', { exitAllowPrivate: !!v })" />
+          </div>
+          <div v-if="exit" class="grid gap-2">
+            <div class="min-w-0">
+              <div class="text-body font-500">
+                出口 DNS
+              </div>
+              <div class="text-caption text-sy-muted">
+                这台服务器访问网站时用哪个 DNS 解析域名。现在：{{ exitDnsLabel(s.exitDns) }}。下次部署时生效
+              </div>
+            </div>
+            <ExitDnsField ref="dnsField" v-model="dnsDraft" :disabled="busy === 'dns'" />
+            <div v-if="dnsDirty" class="sy-row gap-2">
+              <a-button type="primary" size="small" :loading="busy === 'dns'" :disabled="!!dnsField?.problem" @click="saveDns">
+                保存
+              </a-button>
+              <a-button size="small" :disabled="busy === 'dns'" @click="dnsDraft = s.exitDns ?? ''">
+                撤销修改
+              </a-button>
+            </div>
           </div>
         </div>
       </div>

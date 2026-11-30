@@ -43,10 +43,11 @@ type serverFields struct {
 	ViaRelayID       json.RawMessage `json:"viaRelayId"`
 	FirewallAuto     *bool           `json:"firewallAuto"`
 	ExitAllowPrivate *bool           `json:"exitAllowPrivate"`
+	ExitDNS          *string         `json:"exitDns"`
 }
 
 func (f serverFields) present() bool {
-	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil
+	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil
 }
 
 // inboundView is an InboundSpec plus its generated node and public facts.
@@ -152,6 +153,14 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 	}
 	if f.ExitAllowPrivate != nil {
 		rl.ExitAllowPrivate = *f.ExitAllowPrivate
+	}
+	if f.ExitDNS != nil {
+		v := strings.TrimSpace(*f.ExitDNS)
+		if err := relay.ValidateExitDNS(v); err != nil {
+			p = append(p, fmt.Sprintf("出口 DNS %q 无效：%v", v, err))
+		} else {
+			rl.ExitDNS = v
+		}
 	}
 	if via, set, problem := parseVia(f.ViaRelayID); problem != "" {
 		p = append(p, problem)
@@ -309,7 +318,7 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 // inbounds generated, kept for existing ones).
 func (s *Server) saveServerFields(ctx context.Context, prev, next model.Relay) (model.Relay, error) {
 	cfg := store.ServerConfig{RoleRelay: next.RoleRelay, Inbounds: next.Inbounds, ViaRelayID: next.ViaRelayID,
-		FirewallAuto: next.FirewallAuto, ExitAllowPrivate: next.ExitAllowPrivate}
+		FirewallAuto: next.FirewallAuto, ExitAllowPrivate: next.ExitAllowPrivate, ExitDNS: next.ExitDNS}
 	if next.RoleRelay && next.ListenPort != prev.ListenPort {
 		lp := next.ListenPort
 		cfg.ListenPort = &lp
@@ -541,7 +550,7 @@ func (s *Server) serverHooks(run *relay.Run, rl model.Relay) relay.ServerHooks {
 				}
 			}
 			cfg := store.ServerConfig{RoleRelay: cur.RoleRelay, Inbounds: cur.Inbounds, ViaRelayID: cur.ViaRelayID,
-				FirewallAuto: cur.FirewallAuto, ExitAllowPrivate: cur.ExitAllowPrivate}
+				FirewallAuto: cur.FirewallAuto, ExitAllowPrivate: cur.ExitAllowPrivate, ExitDNS: cur.ExitDNS}
 			if cur.RoleRelay {
 				lp := res.Spec.ListenPort
 				cfg.ListenPort = &lp

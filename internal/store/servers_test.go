@@ -179,3 +179,23 @@ func TestServerNodesRuleSetDetourRef(t *testing.T) {
 		t.Fatalf("want inbound_in_use, got %v", err)
 	}
 }
+
+func TestServerExitDNSRoundTrip(t *testing.T) {
+	s, _ := newStore(t)
+	r := mkServer(t, s, "dns", "198.51.100.7")
+	if r.ExitDNS != "" {
+		t.Fatalf("default exit dns %q", r.ExitDNS)
+	}
+	got, err := s.SetServerConfig(ctx, r.ID, ServerConfig{Inbounds: r.Inbounds, FirewallAuto: true, ExitDNS: "tls://1.1.1.1"})
+	if err != nil || got.ExitDNS != "tls://1.1.1.1" {
+		t.Fatalf("set: %q %v", got.ExitDNS, err)
+	}
+	if again, _ := s.GetRelay(ctx, r.ID); again.ExitDNS != "tls://1.1.1.1" {
+		t.Fatalf("read back %q", again.ExitDNS)
+	}
+	c, err := s.CreateRelay(ctx, model.Relay{Name: "dns2", Host: "198.51.100.8", SSHPort: 22, SSHUser: "root",
+		AuthType: model.RelayAuthPassword, Key: "c2VjcmV0LXBzay0xNmJ5dA==", Enabled: true, ExitDNS: "8.8.8.8"})
+	if err != nil || c.ExitDNS != "8.8.8.8" {
+		t.Fatalf("create: %q %v", c.ExitDNS, err)
+	}
+}

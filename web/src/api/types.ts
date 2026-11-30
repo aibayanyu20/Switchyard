@@ -764,6 +764,8 @@ export interface Relay {
   viaRelayName?: string
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
+  /** v0.13 出口 DNS: '' = the server's system resolver */
+  exitDns?: string
   /** desired protocols differ from what is deployed (「有改动未部署」) */
   pendingDeploy?: boolean
   /** e.g. "TCP 443、UDP 443、TCP/UDP 31234" */
@@ -1126,6 +1128,7 @@ export interface ServerCreateInput extends Partial<RelayCreateInput> {
   viaRelayId?: number | null
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
+  exitDns?: string
   /** v0.11 bookkeeping, create only (edits: serversApi.saveInfo) */
   info?: ServerInfo
 }
@@ -1138,6 +1141,8 @@ export interface ServerUpdateInput extends RelayUpdateInput {
   viaRelayId?: number | null
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
+  /** '' = the server's system resolver */
+  exitDns?: string
 }
 
 export interface ServerTestResponse extends RelayTestResponse {
