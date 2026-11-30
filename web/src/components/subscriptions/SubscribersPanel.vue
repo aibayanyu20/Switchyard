@@ -142,7 +142,7 @@ defineExpose({ add })
           </template>
           <template #tags>
             <StatusBadge v-bind="subscriberStatus(s, now)" />
-            <span v-if="s.includeExternal" class="sy-chip sy-chip-warn">含外部订阅节点</span>
+            <span v-if="s.externalNodeCount > 0" class="sy-chip sy-chip-warn">含 {{ s.externalNodeCount }} 个外部订阅节点</span>
           </template>
           <template #panel>
             <QuotaBar :used="s.periodUp + s.periodDown" :quota="s.quotaBytes" compact />

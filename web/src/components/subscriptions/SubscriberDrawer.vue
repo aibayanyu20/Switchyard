@@ -139,7 +139,10 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
           <StatusBadge v-if="status" :tone="status.tone" :label="status.label" />
           <span class="sy-chip">{{ s.ruleProfileName || '不用规则方案' }}</span>
           <span class="sy-chip">{{ s.allServers ? '全部服务器' : `${s.serverCount} 台服务器` }}</span>
-          <span v-if="s.includeExternal" class="sy-chip sy-chip-warn">含外部订阅节点</span>
+          <span v-if="s.externalNodeCount > 0" class="sy-chip sy-chip-warn">含 {{ s.externalNodeCount }} 个外部订阅节点</span>
+          <a-tooltip v-else-if="s.includeExternal" title="以后添加的外部订阅节点会自动给这个人">
+            <span class="sy-chip">允许外部订阅节点（现在没有）</span>
+          </a-tooltip>
         </div>
         <div v-if="s.note" class="text-body-sm text-sy-muted sy-break">
           {{ s.note }}

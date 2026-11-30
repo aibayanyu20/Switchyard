@@ -1206,6 +1206,8 @@ export interface Subscriber {
   periodUp: number
   periodDown: number
   serverCount: number
+  /** external-subscription nodes this person actually gets (0 when includeExternal is off or none exist) */
+  externalNodeCount: number
   token: string
   /** auto (by User-Agent), clash, shadowrocket, quanx, singbox, links; absent when the token cannot be opened */
   urls?: Partial<Record<'auto' | SubFormat, string>> | null

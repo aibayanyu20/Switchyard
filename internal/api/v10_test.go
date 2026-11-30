@@ -309,6 +309,28 @@ rules:
 		t.Fatal("preview")
 	}
 	waitFor(t, "idle", func() bool { return e.srv.jobs.Active(srv.ID) == "" })
+
+	// 含外部订阅节点 counts what the person really gets
+	subCount := func() subscriberView {
+		var v subscriberView
+		e.mustStatus(e.do("GET", fmt.Sprintf("/api/subscribers/%d", sub.ID), nil), 200).json(t, &v)
+		return v
+	}
+	if v := subCount(); v.ExternalNodes != 1 {
+		t.Fatalf("externalNodeCount = %d, want 1", v.ExternalNodes)
+	}
+	var list []subscriberView
+	e.mustStatus(e.do("GET", "/api/subscribers", nil), 200).json(t, &list)
+	if len(list) != 1 || list[0].ExternalNodes != 1 {
+		t.Fatalf("list externalNodeCount: %+v", list)
+	}
+	// deleting the external subscription: no external nodes left (the one the
+	// device uses stays as an ordinary node), the opt-in itself is kept
+	e.mustStatus(e.do("DELETE", fmt.Sprintf("/api/external-subs/%d", created.Subscription.ID), nil), 200)
+	if v := subCount(); v.ExternalNodes != 0 || !v.IncludeExternal {
+		t.Fatalf("after delete: count %d include %v", v.ExternalNodes, v.IncludeExternal)
+	}
+	waitFor(t, "idle", func() bool { return e.srv.jobs.Active(srv.ID) == "" })
 }
 
 func TestV10AdoptLegacy(t *testing.T) {

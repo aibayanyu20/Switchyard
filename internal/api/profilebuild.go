@@ -109,7 +109,7 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 			}
 			src := subscribe.ExtSource{ID: e.ID, Name: e.Name}
 			for _, n := range nodes {
-				if n.ExtSubID != nil && *n.ExtSubID == e.ID && n.Enabled && !n.ExtRemoved {
+				if deliverableExtNode(n, e.ID) {
 					src.Proxies = append(src.Proxies, subscribe.Proxy{Name: n.Name, Outbound: n.Outbound, Wrapper: n.Wrapper, Link: n.ShareLink})
 				}
 			}
@@ -219,4 +219,11 @@ func profileGlobalLayers(g []model.Rule, exclude []int64, byID map[int64]model.N
 		return out
 	}
 	return conv(gp), conv(gq)
+}
+
+// deliverableExtNode: n is a node of external subscription extID that a
+// subscriber with includeExternal actually receives (the subscription itself
+// must be enabled too).
+func deliverableExtNode(n model.Node, extID int64) bool {
+	return n.ExtSubID != nil && *n.ExtSubID == extID && n.Enabled && !n.ExtRemoved
 }

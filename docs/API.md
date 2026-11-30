@@ -1645,6 +1645,7 @@ subscription port.
 | `allServers`, `serverIds` | | which servers the user may use |
 | `periodUp`, `periodDown` | int | bytes in the current period |
 | `serverCount` | int | |
+| `externalNodeCount` | int | read-only: external-subscription nodes this user actually receives (enabled subscription, enabled node, not removed upstream); 0 when `includeExternal` is false or there are none |
 | `token` | string | |
 | `urls` | object | `auto` (by User-Agent), `clash`, `shadowrocket`, `quanx`, `singbox`, `links` |
 | `lastFetchAt`, `lastFetchUa`, `lastFetchIp` | | |

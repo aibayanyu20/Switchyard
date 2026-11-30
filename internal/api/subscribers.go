@@ -210,6 +210,9 @@ type subscriberView struct {
 	PeriodDown  int64             `json:"periodDown"`
 	ProfileName string            `json:"ruleProfileName"`
 	Servers     int               `json:"serverCount"`
+	// ExternalNodes: external-subscription nodes this person actually gets
+	// (0 when includeExternal is off or there are none).
+	ExternalNodes int `json:"externalNodeCount"`
 }
 
 // subBase is the public base URL of the subscription port.
@@ -262,6 +265,10 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 	if err != nil {
 		return nil, err
 	}
+	extNodes, err := s.deliverableExtNodeCount(ctx)
+	if err != nil {
+		return nil, err
+	}
 	base := s.subBase(st, r)
 	out := make([]subscriberView, 0, len(subs))
 	for _, x := range subs {
@@ -279,9 +286,37 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 				v.Servers++
 			}
 		}
+		if x.IncludeExternal {
+			v.ExternalNodes = extNodes
+		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// deliverableExtNodeCount counts the external nodes buildProfile hands to a
+// subscriber with includeExternal (enabled subscriptions only).
+func (s *Server) deliverableExtNodeCount(ctx context.Context) (int, error) {
+	exts, err := s.st.ListExternalSubs(ctx)
+	if err != nil {
+		return 0, err
+	}
+	nodes, err := s.st.ListNodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range exts {
+		if !e.Enabled {
+			continue
+		}
+		for _, x := range nodes {
+			if deliverableExtNode(x, e.ID) {
+				n++
+			}
+		}
+	}
+	return n, nil
 }
 
 // ---------------------------------------------------------------------------
