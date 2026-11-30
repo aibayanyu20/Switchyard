@@ -74,6 +74,11 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	if len(b.Rules) > maxProfileRules {
 		probs = append(probs, fmt.Sprintf("最多 %d 条规则", maxProfileRules))
 	}
+	if ids, ok := normIDs(b.ExcludeGlobal, maxExcludedRules); ok {
+		b.ExcludeGlobal = ids
+	} else {
+		probs = append(probs, fmt.Sprintf("最多排除 %d 条全局规则", maxExcludedRules))
+	}
 	st, err := s.st.GetSettings(ctx)
 	if err != nil {
 		s.writeStoreErr(w, err)

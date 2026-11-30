@@ -265,7 +265,7 @@ func scanProfileRules(ctx context.Context, q queryer, id int64) ([]model.Profile
 
 // ListRuleProfiles returns every profile with its rules.
 func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at FROM rule_profiles ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global FROM rule_profiles ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -273,12 +273,13 @@ func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, erro
 	for rows.Next() {
 		var p model.RuleProfile
 		var ig int
-		var c, u string
-		if err := rows.Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u); err != nil {
+		var c, u, ex string
+		if err := rows.Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
+		p.ExcludeGlobal = decodeIDs(ex)
 		out = append(out, p)
 	}
 	rows.Close()
@@ -299,9 +300,9 @@ func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, erro
 func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile, error) {
 	var p model.RuleProfile
 	var ig int
-	var c, u string
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at FROM rule_profiles WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u)
+	var c, u, ex string
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global FROM rule_profiles WHERE id=?`, id).
+		Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, fmt.Errorf("%w: rule profile %d", ErrNotFound, id)
 	}
@@ -309,6 +310,7 @@ func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile
 		return p, err
 	}
 	p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
+	p.ExcludeGlobal = decodeIDs(ex)
 	p.Rules, err = scanProfileRules(ctx, s.db, id)
 	return p, err
 }
@@ -335,15 +337,15 @@ func (s *Store) SaveRuleProfile(ctx context.Context, p model.RuleProfile) (model
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		t := fmtTime(now())
 		if p.ID == 0 {
-			res, err := tx.ExecContext(ctx, `INSERT INTO rule_profiles (name, inherit_global, final_target, created_at, updated_at) VALUES (?,?,?,?,?)`,
-				p.Name, b2i(p.InheritGlobal), p.FinalTarget, t, t)
+			res, err := tx.ExecContext(ctx, `INSERT INTO rule_profiles (name, inherit_global, final_target, created_at, updated_at, exclude_global) VALUES (?,?,?,?,?,?)`,
+				p.Name, b2i(p.InheritGlobal), p.FinalTarget, t, t, encodeIDs(p.ExcludeGlobal))
 			if err != nil {
 				return mapUniqueName(err, "规则方案", p.Name)
 			}
 			p.ID, _ = res.LastInsertId()
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE rule_profiles SET name=?, inherit_global=?, final_target=?, updated_at=? WHERE id=?`,
-				p.Name, b2i(p.InheritGlobal), p.FinalTarget, t, p.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE rule_profiles SET name=?, inherit_global=?, final_target=?, exclude_global=?, updated_at=? WHERE id=?`,
+				p.Name, b2i(p.InheritGlobal), p.FinalTarget, encodeIDs(p.ExcludeGlobal), t, p.ID)
 			if err != nil {
 				return mapUniqueName(err, "规则方案", p.Name)
 			}

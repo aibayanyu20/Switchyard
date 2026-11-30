@@ -1,31 +1,4 @@
-import type {
-  AdoptResponse,
-  Alert,
-  ApplyResult,
-  ExternalSub,
-  ExternalSubInput,
-  ExtGroup,
-  ExtProvider,
-  ExtRefreshResponse,
-  ExtRule,
-  FetchLog,
-  RelayCredentials,
-  RuleProfile,
-  RuleProfileInput,
-  ServerExtras,
-  SubFormat,
-  Subscriber,
-  SubscriberInput,
-  SubscriberRenewInput,
-  SubPreview,
-  UsageBy,
-  UsageRange,
-  UsageRefreshResult,
-  UsageServers,
-  UsageSubscriberDetail,
-  UsageSubscriberRow,
-  UsageSummary,
-} from './types'
+import type { AdoptResponse, Alert, ApplyResult, ExtGroup, ExtProvider, ExtRefreshResponse, ExtRule, ExternalSub, ExternalSubInput, FetchLog, RelayCredentials, RuleCheckFinding, RuleProfile, RuleProfileInput, ServerExtras, SubFormat, SubPreview, Subscriber, SubscriberInput, SubscriberRenewInput, UsageBy, UsageRange, UsageRefreshResult, UsageServers, UsageSubscriberDetail, UsageSubscriberRow, UsageSummary } from './types'
 import { http } from './http'
 
 /** v0.10 订阅用户 (docs/API.md "Subscribers"). */
@@ -49,6 +22,8 @@ export const ruleProfilesApi = {
   create: (p: RuleProfileInput) => http.post<RuleProfile>('/rule-profiles', p),
   update: (id: number, p: RuleProfileInput) => http.put<RuleProfile>(`/rule-profiles/${id}`, p),
   remove: (id: number) => http.del<void>(`/rule-profiles/${id}`),
+  /** v0.11 规则体检 over the profile's merged list */
+  check: (id: number) => http.get<{ findings: RuleCheckFinding[] }>(`/rule-profiles/${id}/check`, { silent: true }),
 }
 
 /** v0.10 外部订阅 */

@@ -15,6 +15,9 @@ test('topology draws the external layer only when used', () => {
   assert.deepEqual(topoLayers({ clients: [] }), [...TOPO_LAYERS])
   const t = { clients: [{ routes: [route('global'), route('external')] }] } as unknown as Parameters<typeof topoLayers>[0]
   assert.deepEqual(topoLayers(t), ['device', 'node', 'global', 'external', 'default'])
+  // v0.11: 前置全局规则 also only when some client routes through it, first
+  const p = { clients: [{ routes: [route('pre'), route('global')] }] } as unknown as Parameters<typeof topoLayers>[0]
+  assert.deepEqual(topoLayers(p), ['pre', 'device', 'node', 'global', 'default'])
 })
 
 test('trojan-domain / fallback', () => {

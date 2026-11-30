@@ -33,7 +33,8 @@ func ruleSetRefsQ(ctx context.Context, q queryer, name string) ([]string, error)
 			ROW_NUMBER() OVER (PARTITION BY r.node_id ORDER BY r.position, r.id)
 			FROM node_rules r JOIN nodes nd ON nd.id = r.node_id
 		UNION ALL
-		SELECT 2, 0, '', match, ROW_NUMBER() OVER (ORDER BY position, id) FROM global_rules
+		SELECT CASE stage WHEN 'pre' THEN 3 ELSE 2 END, 0, '', match,
+			ROW_NUMBER() OVER (PARTITION BY stage = 'pre' ORDER BY position, id) FROM global_rules
 	) WHERE match LIKE '%"ruleSet"%' ORDER BY kind, oid, n`
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
@@ -63,6 +64,8 @@ func ruleSetRefsQ(ctx context.Context, q queryer, name string) ([]string, error)
 			out = append(out, fmt.Sprintf("设备 %s 的规则 #%d", owner, n))
 		case 1:
 			out = append(out, fmt.Sprintf("节点 %s 的规则 #%d", owner, n))
+		case 3:
+			out = append(out, fmt.Sprintf("前置全局规则 #%d", n))
 		default:
 			out = append(out, fmt.Sprintf("全局规则 #%d", n))
 		}

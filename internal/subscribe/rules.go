@@ -3,8 +3,9 @@ package subscribe
 // Conversion of model.RuleMatch into client rule lines.
 //
 // A sing-box default rule ANDs its condition groups and ORs the items
-// inside a group (domain-ish items, ip items, ports, network, source ip,
-// source ports). That is turned into an expression tree; a rule that is a
+// inside a group (destination: domain-ish AND ip items together — sing-box
+// ORs domain, domain_suffix, …, ip_cidr, ip_is_private as one group; ports,
+// network, source ip, source ports). That is turned into an expression tree; a rule that is a
 // single atom, or an OR of atoms, becomes one client line per atom (same
 // order, same target: equivalent); anything else needs the client's
 // logical rules (AND / OR / NOT). A rule with any condition the client
@@ -121,7 +122,6 @@ func buildExpr(m model.RuleMatch) (expr, []string) {
 				dom = append(dom, atom{aRuleSet, v})
 			}
 		}
-		add(dom)
 		var ip []atom
 		for _, v := range m.GeoIP {
 			if v == "private" {
@@ -140,7 +140,9 @@ func buildExpr(m model.RuleMatch) (expr, []string) {
 				ip = append(ip, atom{aCIDR, c})
 			}
 		}
-		add(ip)
+		// one destination group: domain-ish OR ip (v0.11 fix — it used to
+		// AND them, narrower than sing-box)
+		add(append(dom, ip...))
 		var port []atom
 		for _, v := range m.Port {
 			port = append(port, atom{aPort, strconv.Itoa(v)})

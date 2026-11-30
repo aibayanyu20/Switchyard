@@ -56,13 +56,23 @@ export const ROW_H = 40
 export const ROW_GAP = 8
 export const PAD = 16
 
-/** The four rule layers, in evaluation order. */
+/** The rule layers, in evaluation order (v0.11: 前置全局规则 first). */
 export const TOPO_LAYERS: readonly TopoRouteLayer[] = ['device', 'node', 'global', 'default']
 
-/** v0.10: the layers to draw — TOPO_LAYERS plus 外部订阅 (before default) when a client routes through it. */
+/**
+ * the layers to draw — TOPO_LAYERS plus, only when some client routes through them,
+ * v0.11 前置全局规则 (first) and v0.10 外部订阅 (before default)
+ */
 export function topoLayers(t: Pick<TopologyResponse, 'clients'>): TopoRouteLayer[] {
-  const ext = t.clients.some(c => c.routes.some(r => r.layer === 'external'))
-  return ext ? ['device', 'node', 'global', 'external', 'default'] : [...TOPO_LAYERS]
+  const used = (l: TopoRouteLayer) => t.clients.some(c => c.routes.some(r => r.layer === l))
+  return [
+    ...(used('pre') ? ['pre' as const] : []),
+    'device',
+    'node',
+    'global',
+    ...(used('external') ? ['external' as const] : []),
+    'default',
+  ]
 }
 
 export type TopoBoxKind = 'client' | 'collapsed' | 'more' | 'inbound' | 'layer' | 'relay' | 'outbound' | 'internet'
@@ -83,7 +93,7 @@ export interface TopoBox {
   sub: string
   /**
    * style key: client → proxy | gateway | both | faint; inbound → on | off;
-   * layer → device | node | global | default; outbound → node | relay | direct | block | missing | disabled;
+   * layer → pre | device | node | global | external | default; outbound → node | relay | direct | block | missing | disabled;
    * relay (column) → ok | warn | bad | off
    */
   tone: string

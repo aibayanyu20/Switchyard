@@ -131,32 +131,27 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 			ext = append(ext, src)
 		}
 	}
-	var profRules, globalRules []subscribe.Rule
-	final := ""
+	mi := subscribe.MergeInput{Ext: ext, KeepIndex: true}
 	if x.RuleProfileID != nil {
 		prof, err := s.st.GetRuleProfile(ctx, *x.RuleProfileID)
 		if err == nil {
-			for _, r := range prof.Rules {
+			for i, r := range prof.Rules {
 				if r.Enabled {
-					profRules = append(profRules, subscribe.Rule{Match: r.Match, Target: r.Target, Note: r.Note})
+					mi.Profile = append(mi.Profile, subscribe.Rule{Index: i, Match: r.Match, Target: r.Target, Note: r.Note})
 				}
 			}
-			final = prof.FinalTarget
+			mi.Final = prof.FinalTarget
 			if prof.InheritGlobal {
 				g, err := s.st.GetGlobalRules(ctx)
 				if err != nil {
 					return p, err
 				}
-				for _, r := range g {
-					if r.Enabled {
-						globalRules = append(globalRules, subscribe.Rule{Match: r.Match, Target: globalTarget(r.Outbound, byID), Note: r.Note})
-					}
-				}
+				mi.Pre, mi.Post = profileGlobalLayers(g, prof.ExcludeGlobal, byID)
 			}
 		}
 	}
 	p.External = ext
-	p.Rules, p.Final = subscribe.Merge(profRules, globalRules, ext, final)
+	p.Rules, p.Final = subscribe.Merge(mi)
 	p.GeositeURL, p.GeoIPURL, p.TestURL = st.GeositeURL, st.GeoIPURL, st.LatencyTestURL
 	p.UserRuleSets = map[string]subscribe.RuleSetRef{}
 	for _, rs := range st.RuleSets {
@@ -203,4 +198,25 @@ func (s *Server) subscriptionUserinfo(ctx context.Context, x model.Subscriber) s
 		parts = append(parts, "expire="+strconv.FormatInt(x.ExpiresAt.Unix(), 10))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// profileGlobalLayers turns the stored global rules into a profile's 前置 /
+// 后置 layers: disabled and excluded rules dropped, Index = position in its
+// stage (as numbered on the 分流规则 page).
+func profileGlobalLayers(g []model.Rule, exclude []int64, byID map[int64]model.Node) (pre, post []subscribe.Rule) {
+	skip := map[int64]bool{}
+	for _, id := range exclude {
+		skip[id] = true
+	}
+	gp, gq := model.SplitGlobal(g)
+	conv := func(list []model.Rule) []subscribe.Rule {
+		var out []subscribe.Rule
+		for i, r := range list {
+			if r.Enabled && !skip[r.ID] {
+				out = append(out, subscribe.Rule{Index: i, Match: r.Match, Target: globalTarget(r.Outbound, byID), Note: r.Note})
+			}
+		}
+		return out
+	}
+	return conv(gp), conv(gq)
 }

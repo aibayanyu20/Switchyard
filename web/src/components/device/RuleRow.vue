@@ -14,8 +14,10 @@ const props = withDefaults(defineProps<{
   mark: 'matched' | 'uncertain' | null
   /** show the drag handle (only with ≥ 2 rules) */
   draggable?: boolean
-}>(), { draggable: true })
-const emit = defineEmits<{ edit: [], remove: [], toggle: [enabled: boolean] }>()
+  /** v0.11 global rules: extra menu item (「移到前置」/「移到后置」) */
+  moveLabel?: string
+}>(), { draggable: true, moveLabel: undefined })
+const emit = defineEmits<{ edit: [], remove: [], toggle: [enabled: boolean], move: [] }>()
 
 const nodesStore = useNodesStore()
 const chips = computed(() => ruleChips(props.rule.match).map(c => ({
@@ -48,6 +50,7 @@ const tags = computed(() => {
 const menuItems = computed(() => [
   { key: 'edit', label: '编辑' },
   { key: 'toggle', label: props.rule.enabled ? '停用' : '启用' },
+  ...(props.moveLabel ? [{ key: 'move', label: props.moveLabel }] : []),
   { type: 'divider' as const },
   { key: 'remove', label: '删除', danger: true },
 ])
@@ -56,6 +59,8 @@ function onMenu(e: { key: string | number }) {
     emit('edit')
   else if (e.key === 'toggle')
     emit('toggle', !props.rule.enabled)
+  else if (e.key === 'move')
+    emit('move')
   else if (e.key === 'remove')
     emit('remove')
 }

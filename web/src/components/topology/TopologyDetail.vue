@@ -14,9 +14,10 @@ const props = defineProps<{ data: TopologyResponse, selected: string }>()
 const emit = defineEmits<{ select: [id: string | null], refresh: [] }>()
 
 const LAYER_DESC: Record<TopoRouteLayer, string> = {
-  device: '每台设备自己的规则，永远最先检查，可以覆盖节点和全局规则。',
+  pre: '所有设备共用、最先检查的全局规则（比如拦截广告），设备自己的规则也盖不过它。设备可以关闭「继承全局规则」，或单独跳过某条。',
+  device: '每台设备自己的规则，在前置全局规则之后检查，可以覆盖节点规则和后置的全局规则。',
   node: '设备默认出口那个节点的规则，跟着节点走。设备可以关闭「继承节点规则」。',
-  global: '所有设备共用的规则，比如去广告、局域网直连。设备可以关闭「继承全局规则」。',
+  global: '所有设备共用的规则（后置），比如局域网直连，在设备和节点规则之后检查。设备可以关闭「继承全局规则」，或单独跳过某条。',
   external: '设备默认出口那个节点所属外部订阅的规则，排在我们自己的规则之后。',
   default: '上面的规则都没命中时，走设备的默认出口。',
 }
@@ -82,7 +83,7 @@ const unknownText = computed(() => {
   const def = c.routes.find(r => r.layer === 'default')
   if (c.routes.length === 1 && def?.outbound === 'block')
     return '拦截全部：没登记的设备不能通过旁路由上网'
-  return `允许：先走全局规则，其余走「${def ? label(def.outbound) : '直连'}」`
+  return `允许：先走前置全局规则，再走全局规则，其余走「${def ? label(def.outbound) : '直连'}」`
 })
 
 // ---- outbound: who uses / who is on it ----
@@ -352,7 +353,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
       <div class="flex flex-wrap gap-1.5">
         <a v-for="c in layerUsers" :key="c.id" href="#" class="topo-link" @click.prevent="emit('select', c.id)">{{ c.name }}</a>
       </div>
-      <div v-if="layer === 'global'">
+      <div v-if="layer === 'global' || layer === 'pre'">
         <router-link to="/rules">
           <a-button size="small">
             去全局规则

@@ -1,4 +1,4 @@
-import type { ActivityResponse, ApplyResult, BatchResponse, Device, DeviceBatchAction, DeviceCheckResult, DeviceInput, EffectiveRulesResponse, ExplainResult, Rule } from './types'
+import type { ActivityResponse, ApplyResult, BatchResponse, Device, DeviceBatchAction, DeviceCheckResult, DeviceInput, EffectiveRulesResponse, ExplainResult, Rule, RuleCheckFinding } from './types'
 import { http } from './http'
 
 type DeviceResp = { device: Device, apply: ApplyResult }
@@ -17,5 +17,7 @@ export const devicesApi = {
   batch: (ids: number[], action: DeviceBatchAction) => http.post<BatchResponse>('/devices/batch', { ids, action }),
   /** v0.4: merged device → node → global list, server truth for previews. */
   effectiveRules: (id: number) => http.get<EffectiveRulesResponse>(`/devices/${id}/effective-rules`),
+  /** v0.11 规则体检 over the device's effective list */
+  ruleCheck: (id: number) => http.get<{ findings: RuleCheckFinding[] }>(`/devices/${id}/rule-check`, { silent: true }),
   explain: (id: number, target: string) => http.post<ExplainResult>(`/devices/${id}/explain`, { target }),
 }

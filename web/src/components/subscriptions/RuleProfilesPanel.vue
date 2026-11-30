@@ -96,7 +96,7 @@ defineExpose({ add })
         </template>
         <div class="flex flex-wrap gap-2 text-body-sm">
           <span class="sy-chip">{{ (p.rules ?? []).length }} 条规则</span>
-          <span class="sy-chip" :class="p.inheritGlobal ? 'sy-chip-ok' : ''">{{ p.inheritGlobal ? '接上全局规则' : '不接全局规则' }}</span>
+          <span class="sy-chip" :class="p.inheritGlobal ? 'sy-chip-ok' : ''">{{ p.inheritGlobal ? (p.excludeGlobal?.length ? `接上全局规则（跳过 ${p.excludeGlobal.length} 条）` : '接上全局规则') : '不接全局规则' }}</span>
           <span class="sy-chip">兜底：{{ subTargetLabel(p.finalTarget, names) }}</span>
           <span class="sy-chip sy-chip-plain">{{ users.get(p.id) ?? 0 }} 个用户在用</span>
         </div>

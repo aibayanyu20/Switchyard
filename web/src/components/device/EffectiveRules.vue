@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import type { EffectiveRulesResponse } from '@/api/types'
 import { ArrowRightOutlined, ReloadOutlined } from '@antdv-next/icons'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
-import { LAYER_META } from '@/utils/layers'
+import { isGlobalLayer, LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
 
-/** 生效规则预览: the merged device → node → global list from the server, read-only. */
+/**
+ * 生效规则预览: the merged 前置 → device → node → global → external list from the server.
+ * Read-only except the per-device 「这台设备不用」 toggle on global rows (emits exclude).
+ */
 const props = defineProps<{
   deviceId: number
   /** changes whenever something that affects the merged list was saved */
@@ -18,14 +21,22 @@ const props = defineProps<{
   highlight: { matched: number | null, uncertain: number[] } | null
   /** device rules have unsaved edits (preview shows the saved state) */
   dirty: boolean
+  /** v0.11: global rule id whose exclusion is being saved */
+  excluding?: number | null
 }>()
+const emit = defineEmits<{ exclude: [ruleId: number, exclude: boolean] }>()
 
 const nodesStore = useNodesStore()
 const data = shallowRef<EffectiveRulesResponse | null>(null)
 const loading = ref(false)
 const showOff = ref(false)
 
-async function load() {
+let pending: Promise<void> | null = null
+function load() {
+  pending = doLoad()
+  return pending
+}
+async function doLoad() {
   loading.value = true
   try {
     data.value = await devicesApi.effectiveRules(props.deviceId)
@@ -40,18 +51,40 @@ async function load() {
 watch(() => [props.deviceId, props.version] as const, load, { immediate: true })
 
 const rows = computed(() => (data.value?.rules ?? []).map((r, i) => ({ ...r, effective: i })))
-const shown = computed(() => showOff.value ? rows.value : rows.value.filter(r => r.rule.enabled))
+// excluded rows stay visible (so they can be restored); other disabled rows only on request
+const shown = computed(() => showOff.value ? rows.value : rows.value.filter(r => r.rule.enabled || r.excluded))
 const counts = computed(() => {
-  const c = { device: 0, node: 0, global: 0, external: 0 }
+  const c = { pre: 0, device: 0, node: 0, global: 0, external: 0, excluded: 0 }
   for (const r of rows.value) {
-    if (r.rule.enabled)
+    if (r.excluded)
+      c.excluded++
+    else if (r.rule.enabled)
       c[r.layer]++
   }
   return c
 })
-const offCount = computed(() => rows.value.filter(r => !r.rule.enabled).length)
+const offCount = computed(() => rows.value.filter(r => !r.rule.enabled && !r.excluded).length)
+
+// 规则体检 「看这条」: highlight one row for a while and scroll to it
+const focused = ref<number | null>(null)
+let focusTimer: ReturnType<typeof setTimeout> | undefined
+async function focusRow(effective: number) {
+  if (loading.value && pending)
+    await pending
+  const row = rows.value[effective]
+  if (row && !row.rule.enabled && !row.excluded)
+    showOff.value = true
+  focused.value = effective
+  clearTimeout(focusTimer)
+  focusTimer = setTimeout(() => (focused.value = null), 4000)
+  await nextTick()
+  document.getElementById(`sy-eff-${props.deviceId}-${effective}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+defineExpose({ focusRow, reload: load })
 
 function markOf(i: number): string {
+  if (focused.value === i)
+    return 'is-focused'
   const h = props.highlight
   if (!h)
     return ''
@@ -72,6 +105,10 @@ function markOf(i: number): string {
     </template>
 
     <div class="flex flex-wrap items-center gap-1.5 mb-3 text-caption">
+      <template v-if="counts.pre">
+        <span class="sy-chip" :class="`sy-chip-${LAYER_META.pre.tone}`">前置 {{ counts.pre }}</span>
+        <span class="color-ant-text-tertiary">→</span>
+      </template>
       <span class="sy-chip sy-chip-accent">设备 {{ counts.device }}</span>
       <span class="color-ant-text-tertiary">→</span>
       <span class="sy-chip sy-chip-signal">节点 {{ counts.node }}</span>
@@ -83,6 +120,7 @@ function markOf(i: number): string {
         <span class="color-ant-text-tertiary">→</span>
       </template>
       <span class="sy-chip sy-chip-plain">默认出口</span>
+      <span v-if="counts.excluded" class="color-ant-text-tertiary">· 已排除 {{ counts.excluded }} 条全局规则</span>
       <span class="flex-1" />
       <a-checkbox v-if="offCount" v-model:checked="showOff">
         <span class="text-caption">显示已停用（{{ offCount }}）</span>
@@ -100,6 +138,7 @@ function markOf(i: number): string {
     <div v-else-if="data" class="grid gap-1.5">
       <div
         v-for="r in shown"
+        :id="`sy-eff-${deviceId}-${r.effective}`"
         :key="r.effective"
         class="sy-eff"
         :class="[markOf(r.effective), { 'is-off': !r.rule.enabled }]"
@@ -124,10 +163,24 @@ function markOf(i: number): string {
               <router-link :to="{ name: 'subscriptions', query: { tab: 'external' } }">去查看</router-link>
             </template>
             <template v-else>
-              继承自全局规则 ·
+              {{ r.layer === 'pre' ? '前置全局规则，排在设备规则之前' : '继承自全局规则' }} ·
               <router-link :to="{ name: 'rules' }">去编辑</router-link>
             </template>
-            <span v-if="!r.rule.enabled"> · 已停用</span>
+            <span v-if="r.excluded" class="sy-excl"> · 已排除（这台设备不用）</span>
+            <span v-else-if="!r.rule.enabled"> · 已停用</span>
+            <template v-if="isGlobalLayer(r.layer) && r.rule.id">
+              ·
+              <a-button
+                type="link"
+                size="small"
+                class="sy-excl-btn"
+                :loading="excluding === r.rule.id"
+                :disabled="excluding != null && excluding !== r.rule.id"
+                @click="emit('exclude', r.rule.id, !r.excluded)"
+              >
+                {{ r.excluded ? '恢复' : '这台设备不用' }}
+              </a-button>
+            </template>
           </div>
         </div>
         <ArrowRightOutlined class="sy-arrow" />
@@ -160,6 +213,9 @@ function markOf(i: number): string {
 .sy-eff.is-off { opacity: .55; }
 .sy-eff.is-matched { border-color: var(--sy-accent); background: var(--sy-accent-soft); }
 .sy-eff.is-uncertain { border-color: var(--sy-signal); background: var(--sy-signal-soft); }
+.sy-eff.is-focused { border-color: var(--sy-warn); background: color-mix(in srgb, var(--sy-warn-soft) 50%, var(--sy-surface)); opacity: 1; }
+.sy-excl { color: var(--sy-warn); }
+.sy-excl-btn { height: auto; padding: 0; font-size: inherit; }
 .sy-eff-default { border-style: dashed; }
 .sy-eff-default.is-matched { border-style: solid; }
 .sy-idx { color: var(--sy-faint); font-size: 12px; }

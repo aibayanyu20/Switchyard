@@ -361,10 +361,8 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 			if def == "" {
 				def = model.OutboundDirect
 			}
-			eff := make([]model.EffectiveRule, 0, len(global))
-			for i, r := range global {
-				eff = append(eff, model.EffectiveRule{Layer: model.LayerGlobal, Index: i, Rule: r})
-			}
+			// every global rule, 前置 first (as compiler/gateway.go emits them)
+			eff := model.EffectiveRules(model.Device{InheritGlobalRules: true}, nil, global)
 			unk.Routes = groupRoutes(eff, def)
 		}
 		// Aggregate all discovered flows (hidden ones too) by outbound/via.

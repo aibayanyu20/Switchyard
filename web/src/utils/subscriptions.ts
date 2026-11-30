@@ -1,7 +1,7 @@
 // v0.10 订阅用户 / 规则方案 / 外部订阅 / 提醒: pure wording and conversion helpers.
 // No Vue / API imports (unit-tested with node:test).
 
-import type { Alert, ExtUserinfo, SubFormat, Subscriber, SubTarget, UsageSubscriberRow } from '../api/types.ts'
+import type { Alert, ExtUserinfo, Rule, SubFormat, Subscriber, SubTarget, UsageSubscriberRow } from '../api/types.ts'
 import type { Tone, ToneLabel } from './status.ts'
 
 export const GB = 1024 ** 3
@@ -169,6 +169,41 @@ export function subTargetOptions(
 }
 
 // ---------------------------------------------------------------------------
+// v0.11 global rules inside a rule profile
+// ---------------------------------------------------------------------------
+
+/**
+ * The subscription target a global rule's outbound becomes (mirrors the
+ * server's globalTarget): direct / block / drop stay, a node of 我的服务器 →
+ * server:N, a node of an external subscription → ext:N, anything else → proxy.
+ */
+export function globalRuleTarget(
+  outbound: string,
+  node: (id: number) => { serverId?: number | null, extSubId?: number | null } | undefined,
+): SubTarget {
+  if (outbound === 'direct' || outbound === 'block' || outbound === 'drop')
+    return outbound
+  const m = /^node:(\d+)$/.exec(outbound)
+  const n = m ? node(Number(m[1])) : undefined
+  if (n?.serverId)
+    return `server:${n.serverId}`
+  if (n?.extSubId)
+    return `ext:${n.extSubId}`
+  return 'proxy'
+}
+
+/** the global list split into 前置 / 后置, each rule with its 1-based number within its stage */
+export function splitGlobalRules<R extends Pick<Rule, 'stage'>>(rules: readonly R[]): { pre: { rule: R, n: number }[], post: { rule: R, n: number }[] } {
+  const pre: { rule: R, n: number }[] = []
+  const post: { rule: R, n: number }[] = []
+  for (const r of rules) {
+    const list = r.stage === 'pre' ? pre : post
+    list.push({ rule: r, n: list.length + 1 })
+  }
+  return { pre, post }
+}
+
+// ---------------------------------------------------------------------------
 // client how-to
 // ---------------------------------------------------------------------------
 
@@ -214,11 +249,13 @@ export const PREVIEW_TABS: readonly { key: SubFormat, label: string, language: '
   { key: 'singbox', label: 'sing-box', language: 'json' },
 ]
 
-/** where a preview warning came from: "规则方案 #3" / "全局规则 #2" / "外部订阅「X」#5" / "" */
+/** where a preview warning came from: "规则方案 #3" / "前置全局规则 #1" / "全局规则 #2" / "外部订阅「X」#5" / "" */
 export function warningLayerText(layer: string, index: number, extName?: (id: number) => string | undefined): string {
   const n = index >= 0 ? ` #${index + 1}` : ''
   if (layer === 'profile')
     return `规则方案${n}`
+  if (layer === 'pre')
+    return `前置全局规则${n}`
   if (layer === 'global')
     return `全局规则${n}`
   const m = /^external:(\d+)$/.exec(layer)

@@ -183,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 
 	priv("GET /api/rules/global", s.handleGetGlobalRules)
 	priv("PUT /api/rules/global", s.handleSetGlobalRules)
+	priv("GET /api/rules/global/check", s.handleGlobalRuleCheck)
 
 	priv("GET /api/devices", s.handleListDevices)
 	priv("POST /api/devices", s.handleCreateDevice)
@@ -196,6 +197,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/devices/{id}/explain", s.handleExplain)
 	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
+	priv("GET /api/devices/{id}/rule-check", s.handleDeviceRuleCheck)
 	priv("GET /api/topology", s.handleTopology)
 	priv("POST /api/simulate", s.handleSimulate)
 	priv("GET /api/rule-library", s.handleRuleLibrary)
@@ -249,6 +251,7 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/rule-profiles", s.handleSaveRuleProfile)
 	priv("PUT /api/rule-profiles/{id}", s.handleSaveRuleProfile)
 	priv("DELETE /api/rule-profiles/{id}", s.handleDeleteRuleProfile)
+	priv("GET /api/rule-profiles/{id}/check", s.handleProfileRuleCheck)
 	priv("GET /api/server-extras", s.handleGetServerExtras)
 	priv("PUT /api/server-extras/{id}", s.handlePutServerExtras)
 	priv("POST /api/servers/{id}/adopt", s.handleAdoptServer)

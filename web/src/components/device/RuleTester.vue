@@ -118,6 +118,8 @@ const hitLine = computed(() => {
   const layer = r.layer ?? (r.ruleIndex >= 0 ? 'device' : 'default')
   if (layer === 'device')
     return `命中：第 ${(r.layerIndex ?? r.ruleIndex) + 1} 条例外规则${r.note ? `「${r.note}」` : ''}`
+  if (layer === 'pre')
+    return `${layerHitText(r)}（前置规则排在例外之前，比例外更优先）`
   return layerHitText(r)
 })
 function tryExample(x: string) {

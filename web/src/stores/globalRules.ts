@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { rulesApi } from '@/api'
 
-/** v0.4 global rules: one list appended to every device that inherits it. */
+/** Global rules: one list, 前置 (stage "pre") first, then 后置 (v0.11). The view splits and joins it (utils/ruleStages). */
 export const useGlobalRulesStore = defineStore('globalRules', () => {
   const rules = ref<Rule[]>([])
   const loaded = ref(false)

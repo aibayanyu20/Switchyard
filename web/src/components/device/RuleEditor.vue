@@ -3,7 +3,7 @@ import type { OutboundRef, Rule, RuleMatch } from '@/api/types'
 import type { RuleContext } from '@/utils/layers'
 import type { RulePack } from '@/utils/presets'
 import { ArrowRightOutlined } from '@antdv-next/icons'
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
@@ -15,6 +15,7 @@ import { closeProblemsNotice, feedback } from '@/utils/feedback'
 import { rulesSnapshot } from '@/utils/layers'
 import { addPack } from '@/utils/presets'
 import { cloneRules } from '@/utils/rules'
+import { keepRuleIds } from '@/utils/ruleStages'
 import QuickPacks from './QuickPacks.vue'
 import RuleEditModal from './RuleEditModal.vue'
 import RuleJsonEditor from './RuleJsonEditor.vue'
@@ -52,8 +53,14 @@ const props = withDefaults(defineProps<{
   proxy?: boolean
   /** device rules: enabled global rules that also apply to this device (empty-state wording) */
   inheritedCount?: number
-}>(), { defaultOutbound: undefined, context: 'device', highlight: null, title: undefined, subtitle: undefined, bare: false, simple: false, modeToggle: true, hideSaveBar: false, gateway: undefined, proxy: undefined, inheritedCount: 0 })
-const emit = defineEmits<{ save: [rules: Rule[]], dirtyChange: [dirty: boolean] }>()
+  /** v0.11 global rules: row menu item that hands the rule to the parent (「移到前置」) */
+  moveLabel?: string
+  /** v0.11: replaces the 「之后」 text under the list (global context) */
+  afterText?: string
+  /** v0.11: empty-list text (global context) */
+  emptyText?: string
+}>(), { defaultOutbound: undefined, context: 'device', highlight: null, title: undefined, subtitle: undefined, bare: false, simple: false, modeToggle: true, hideSaveBar: false, gateway: undefined, proxy: undefined, inheritedCount: 0, moveLabel: undefined, afterText: undefined, emptyText: undefined })
+const emit = defineEmits<{ save: [rules: Rule[]], dirtyChange: [dirty: boolean], move: [rule: Rule] }>()
 
 const nodesStore = useNodesStore()
 const advanced = useAdvanced()
@@ -70,8 +77,9 @@ const mode = ref<'form' | 'json'>('form')
 const jsonProblems = ref<string[]>([])
 
 // reset only when the saved list really changed (an update that leaves
-// the rules untouched must not discard unsaved edits)
-watch(() => rulesSnapshot(props.rules), () => {
+// the rules untouched must not discard unsaved edits). Ids count too: after a
+// save, new rules come back with server ids that later saves must send back.
+watch(() => `${rulesSnapshot(props.rules)}|${props.rules.map(r => r.id).join(',')}`, () => {
   items.value = toItems(props.rules)
   jsonProblems.value = []
   jsonKey.value++
@@ -146,12 +154,54 @@ function undo() {
   jsonProblems.value = []
   jsonKey.value++
 }
-function save() {
+/** the edited list, or null (with a message) while the JSON has errors */
+function collect(): Rule[] | null {
   if (jsonProblems.value.length) {
     feedback.message.error('JSON 里还有错误，改好后再保存')
-    return
+    return null
   }
-  emit('save', items.value.map(i => i.rule))
+  return items.value.map(i => i.rule)
+}
+function save() {
+  const rules = collect()
+  if (rules)
+    emit('save', rules)
+}
+/** v0.11: hand a row to the parent (moved to another list) */
+function moveAt(i: number) {
+  const [it] = items.value.splice(i, 1)
+  if (it)
+    emit('move', it.rule)
+}
+/** v0.11: take a rule from another list (top or bottom), keeping its id */
+function insert(rule: Rule, at: 'top' | 'bottom') {
+  const it = { uid: ++uidSeq, rule }
+  if (at === 'top')
+    items.value.unshift(it)
+  else items.value.push(it)
+}
+
+// ---- v0.11 jump to a row (规则体检) ----
+const flashUid = ref<number | null>(null)
+let flashTimer: ReturnType<typeof setTimeout> | undefined
+const rowsEl = useTemplateRef<HTMLElement>('rows')
+/** scroll to and briefly highlight the rule with this id (else the saved index); false when it is not here */
+async function flashRule(id: number, savedIndex?: number): Promise<boolean> {
+  let it = id > 0 ? items.value.find(x => x.rule.id === id) : undefined
+  if (!it && savedIndex !== undefined && !dirty.value)
+    it = items.value[savedIndex]
+  if (!it)
+    return false
+  if (mode.value === 'json')
+    setMode('form')
+  if (mode.value === 'json')
+    return true
+  flashUid.value = it.uid
+  clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => (flashUid.value = null), 2400)
+  await nextTick()
+  rowsEl.value?.querySelector(`[data-uid="${it.uid}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  return true
 }
 
 // ---- JSON mode ----
@@ -160,8 +210,11 @@ const jsonKey = ref(0)
 const nodeIds = computed(() => new Set(nodesStore.nodes.map(n => n.id)))
 function onJsonChange(rules: Rule[] | null, problems: string[]) {
   jsonProblems.value = problems
-  if (rules)
-    items.value = rules.map(rule => ({ uid: ++uidSeq, rule }))
+  if (rules) {
+    // JSON has no ids: give unchanged rules theirs back (exclusions refer to them)
+    const pool = [...items.value.map(i => i.rule), ...props.rules]
+    items.value = keepRuleIds(rules, pool).map(rule => ({ uid: ++uidSeq, rule }))
+  }
 }
 function setMode(m: 'form' | 'json') {
   if (m === 'json' && !jsonAllowed.value)
@@ -190,7 +243,7 @@ function focusInput() {
     setMode('form')
   smartRef.value?.focus()
 }
-defineExpose({ save, undo, dirty, count, setMode, mode, focusInput, jsonAllowed })
+defineExpose({ save, undo, dirty, count, setMode, mode, focusInput, jsonAllowed, collect, insert, flashRule })
 
 /** highlight only applies to the saved order */
 function markOf(i: number): 'matched' | 'uncertain' | null {
@@ -230,19 +283,25 @@ const canDrag = computed(() => items.value.length >= 2)
           <div v-if="canDrag" class="text-caption sy-re-hint">
             越靠上越优先，拖动左侧把手调整顺序
           </div>
-          <VueDraggable v-model="items" handle=".sy-grip" :animation="150" :disabled="!canDrag" class="grid gap-2">
-            <RuleRow
-              v-for="(it, i) in items"
-              :key="it.uid"
-              :rule="it.rule"
-              :index="i"
-              :mark="markOf(i)"
-              :draggable="canDrag"
-              @edit="openEdit(it.uid)"
-              @remove="removeAt(i)"
-              @toggle="v => toggleAt(i, v)"
-            />
-          </VueDraggable>
+          <div ref="rows">
+            <VueDraggable v-model="items" handle=".sy-grip" :animation="150" :disabled="!canDrag" class="grid gap-2">
+              <RuleRow
+                v-for="(it, i) in items"
+                :key="it.uid"
+                :rule="it.rule"
+                :index="i"
+                :mark="markOf(i)"
+                :draggable="canDrag"
+                :move-label="moveLabel"
+                :data-uid="it.uid"
+                :class="{ 'sy-re-flash': flashUid === it.uid }"
+                @edit="openEdit(it.uid)"
+                @remove="removeAt(i)"
+                @toggle="v => toggleAt(i, v)"
+                @move="moveAt(i)"
+              />
+            </VueDraggable>
+          </div>
           <div v-if="!items.length" class="sy-re-empty text-body-sm">
             <template v-if="context === 'device' && inheritedCount > 0">
               这台设备还没有自己的例外，网站会先按 {{ inheritedCount }} 条全局规则走，其余按默认方式走。
@@ -251,7 +310,7 @@ const canDrag = computed(() => items.value.length >= 2)
               还没有例外，所有网站都按默认方式走。
             </template>
             <template v-else>
-              还没有规则。
+              {{ emptyText ?? '还没有规则。' }}
             </template>
             在上面输入网址，或点「常用」里的一项就能添加。
           </div>
@@ -267,11 +326,11 @@ const canDrag = computed(() => items.value.length >= 2)
         </div>
         <div v-else-if="context === 'node'" class="sy-fallback sy-fallback-text">
           <span class="text-caption color-ant-text-tertiary">之后</span>
-          <span class="text-body-sm color-ant-text-secondary">都没命中时，继续检查全局规则，最后走设备的默认出口（也就是「{{ thisNode }}」）</span>
+          <span class="text-body-sm color-ant-text-secondary">都没命中时，继续检查后置全局规则，最后走设备的默认出口（也就是「{{ thisNode }}」）</span>
         </div>
         <div v-else-if="context === 'global'" class="sy-fallback sy-fallback-text">
           <span class="text-caption color-ant-text-tertiary">之后</span>
-          <span class="text-body-sm color-ant-text-secondary">都没命中时，每台设备走自己的默认出口</span>
+          <span class="text-body-sm color-ant-text-secondary">{{ afterText ?? '都没命中时，每台设备走自己的默认出口' }}</span>
         </div>
       </template>
     </SectionCard>
@@ -325,6 +384,10 @@ const canDrag = computed(() => items.value.length >= 2)
   border-radius: var(--sy-radius-md);
 }
 .sy-fallback-text { grid-template-columns: auto 1fr; }
+.sy-re-flash.sy-re-flash {
+  border-color: var(--sy-warn);
+  box-shadow: 0 0 0 2px var(--sy-warn-soft);
+}
 .sy-fallback.is-matched {
   border-style: solid;
   border-color: var(--sy-accent);

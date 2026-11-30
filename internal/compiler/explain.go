@@ -205,6 +205,8 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 				res.Reason = fmt.Sprintf("命中节点「%s」规则 #%d：%s", er.Source.NodeName, er.Index+1, why)
 			case model.LayerGlobal:
 				res.Reason = fmt.Sprintf("命中全局规则 #%d：%s", er.Index+1, why)
+			case model.LayerGlobalPre:
+				res.Reason = fmt.Sprintf("命中前置全局规则 #%d：%s", er.Index+1, why)
 			case model.LayerExternal:
 				res.Reason = fmt.Sprintf("命中外部订阅「%s」的规则 #%d：%s", er.Source.ExtSubName, er.Index+1, why)
 			default:
@@ -251,6 +253,8 @@ func layerPrefix(l model.RuleLayer) string {
 		return "节点规则"
 	case model.LayerGlobal:
 		return "全局规则"
+	case model.LayerGlobalPre:
+		return "前置全局规则"
 	case model.LayerExternal:
 		return "外部订阅规则"
 	}

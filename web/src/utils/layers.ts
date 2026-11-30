@@ -1,4 +1,4 @@
-// Layered rules (v0.4): device → node → global → (v0.10) external → default outbound.
+// Layered rules (v0.4): (v0.11) 前置 global → device → node → global (后置) → (v0.10) external → default outbound.
 // Pure helpers for the rule editor contexts, JSON mode, inherited-count hints and
 // explain wording. No Vue / API imports (unit-tested with node:test).
 
@@ -19,6 +19,7 @@ export interface LayerMeta {
 }
 
 export const LAYER_META: Readonly<Record<ExplainLayer, LayerMeta>> = {
+  pre: { tag: '前置', name: '前置全局规则', tone: 'signal' },
   device: { tag: '设备', name: '设备规则', tone: 'accent' },
   node: { tag: '节点', name: '节点规则', tone: 'signal' },
   global: { tag: '全局', name: '全局规则', tone: 'ok' },
@@ -195,31 +196,94 @@ export function inheritsGlobal(d: InheritFlags): boolean {
 
 const enabledCount = (rs: readonly Pick<Rule, 'enabled'>[] | null | undefined) => (rs ?? []).filter(r => r.enabled).length
 
-/** Enabled inherited rules of a device: its default node's rules (if inherited) + global rules (if inherited). */
-export function inheritedCounts(
-  d: Pick<Device, 'defaultOutbound'> & InheritFlags,
-  nodes: readonly Pick<Node, 'id' | 'rules'>[],
-  global: readonly Pick<Rule, 'enabled'>[] | null | undefined,
-): { node: number, global: number } {
-  const id = nodeIdOf(d.defaultOutbound)
-  const node = id !== null && inheritsNode(d) ? enabledCount(nodes.find(n => n.id === id)?.rules) : 0
-  return { node, global: inheritsGlobal(d) ? enabledCount(global) : 0 }
+/** v0.11: a 前置 global rule (checked before the device's own rules) */
+export function isPreRule(r: Pick<Rule, 'stage'>): boolean {
+  return r.stage === 'pre'
 }
 
+/** v0.11: layers whose rows are global rules (a device can opt out of them one by one) */
+export function isGlobalLayer(layer: string): layer is 'pre' | 'global' {
+  return layer === 'pre' || layer === 'global'
+}
+
+export interface GlobalCounts {
+  /** enabled 前置 rules not excluded */
+  pre: number
+  /** enabled 后置 rules not excluded */
+  global: number
+  /** enabled global rules (either stage) this device / profile skips */
+  excluded: number
+}
+
+/** Enabled global rules split by stage, minus the excluded ids (counted apart). */
+export function globalCounts(
+  global: readonly Pick<Rule, 'id' | 'enabled' | 'stage'>[] | null | undefined,
+  excluded: readonly number[] | null | undefined = [],
+): GlobalCounts {
+  const ex = new Set(excluded ?? [])
+  const c: GlobalCounts = { pre: 0, global: 0, excluded: 0 }
+  for (const r of global ?? []) {
+    if (!r.enabled)
+      continue
+    if (ex.has(r.id))
+      c.excluded++
+    else if (isPreRule(r))
+      c.pre++
+    else
+      c.global++
+  }
+  return c
+}
+
+export interface InheritedCounts extends GlobalCounts {
+  node: number
+}
+
+/**
+ * Enabled inherited rules of a device: 前置 / 后置 global rules (if inherited, minus the
+ * device's exclusions) and its default node's rules (if inherited).
+ */
+export function inheritedCounts(
+  d: Pick<Device, 'defaultOutbound' | 'excludedGlobalRules'> & InheritFlags,
+  nodes: readonly Pick<Node, 'id' | 'rules'>[],
+  global: readonly Pick<Rule, 'id' | 'enabled' | 'stage'>[] | null | undefined,
+): InheritedCounts {
+  const id = nodeIdOf(d.defaultOutbound)
+  const node = id !== null && inheritsNode(d) ? enabledCount(nodes.find(n => n.id === id)?.rules) : 0
+  const g = inheritsGlobal(d) ? globalCounts(global, d.excludedGlobalRules) : { pre: 0, global: 0, excluded: 0 }
+  return { node, ...g }
+}
+
+type CountParts = Pick<InheritedCounts, 'node' | 'global'> & { pre?: number }
+
 /** "3 条" / "3 条 + 继承 5 条" (table cell) */
-export function ruleCountWithInherited(own: number, inherited: { node: number, global: number }): string {
-  const inh = inherited.node + inherited.global
+export function ruleCountWithInherited(own: number, inherited: CountParts): string {
+  const inh = (inherited.pre ?? 0) + inherited.node + inherited.global
   return inh ? `${own} 条 + 继承 ${inh} 条` : `${own} 条`
 }
 
-/** Tooltip for the inherited part: "节点规则 2 条，全局规则 3 条". '' when nothing is inherited. */
-export function inheritedTitle(inherited: { node: number, global: number }): string {
+/** Tooltip for the inherited part: "前置全局规则 1 条，节点规则 2 条，全局规则 3 条". '' when nothing is inherited. */
+export function inheritedTitle(inherited: CountParts & { excluded?: number }): string {
   const parts: string[] = []
+  if (inherited.pre)
+    parts.push(`前置全局规则 ${inherited.pre} 条`)
   if (inherited.node)
     parts.push(`节点规则 ${inherited.node} 条`)
   if (inherited.global)
     parts.push(`全局规则 ${inherited.global} 条`)
+  if (inherited.excluded)
+    parts.push(`已排除 ${inherited.excluded} 条`)
   return parts.join('，')
+}
+
+/** excluded id list with `id` added (exclude = true) or removed; sorted, deduped */
+export function toggleExcluded(list: readonly number[] | null | undefined, id: number, exclude: boolean): number[] {
+  const s = new Set(list ?? [])
+  if (exclude)
+    s.add(id)
+  else
+    s.delete(id)
+  return [...s].sort((a, b) => a - b)
 }
 
 /** Devices whose default outbound is this node, split by whether they inherit the node's rules. */
@@ -234,7 +298,7 @@ export function devicesOnNode<D extends Pick<Device, 'defaultOutbound'> & Inheri
  */
 export function layeredNodeRefs(
   nodes: readonly Pick<Node, 'id' | 'name' | 'rules'>[],
-  global: readonly Pick<Rule, 'outbound'>[] | null | undefined,
+  global: readonly Pick<Rule, 'outbound' | 'stage'>[] | null | undefined,
 ): Map<number, string[]> {
   const out = new Map<number, string[]>()
   const add = (id: number, who: string) => {
@@ -253,7 +317,7 @@ export function layeredNodeRefs(
   for (const r of global ?? []) {
     const id = nodeIdOf(r.outbound)
     if (id !== null)
-      add(id, '全局规则')
+      add(id, isPreRule(r) ? '前置全局规则' : '全局规则')
   }
   return out
 }
@@ -281,6 +345,8 @@ export function layerHitText(r: LayerHit): string {
       return `命中第 ${idx} 条设备规则${note}`
     case 'node':
       return `命中节点「${r.source?.nodeName || (r.source?.nodeId ? `#${r.source.nodeId}` : '?')}」的第 ${idx} 条规则${note}`
+    case 'pre':
+      return `命中第 ${idx} 条前置全局规则${note}`
     case 'global':
       return `命中第 ${idx} 条全局规则${note}`
     case 'external':

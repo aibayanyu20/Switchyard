@@ -139,7 +139,13 @@ func (v *validator) validateLayerRules(nodes []model.Node, global []model.Rule, 
 			}
 		}
 	}
-	for i, r := range global {
+	pre, post := model.SplitGlobal(global)
+	for i, r := range pre {
+		if r.Enabled {
+			v.validateRule(fmt.Sprintf("前置全局规则 #%d", i+1), r, byID)
+		}
+	}
+	for i, r := range post {
 		if r.Enabled {
 			v.validateRule(fmt.Sprintf("全局规则 #%d", i+1), r, byID)
 		}

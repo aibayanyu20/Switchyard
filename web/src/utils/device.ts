@@ -14,6 +14,8 @@ export function deviceInput(d: Device, patch: Partial<Omit<DeviceInput, 'rules'>
     // v0.4: always send both so PUT never depends on "absent = keep"
     inheritNodeRules: d.inheritNodeRules !== false,
     inheritGlobalRules: d.inheritGlobalRules !== false,
+    // v0.11: global rules this device skips (absent on old payloads = server keeps its list)
+    ...(d.excludedGlobalRules ? { excludedGlobalRules: [...d.excludedGlobalRules] } : {}),
     ...patch,
   }
 }

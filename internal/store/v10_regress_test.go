@@ -95,6 +95,8 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 	v10b := slices.Index(migrations, migrationV10b)
 	for _, q := range []string{`DROP TABLE subscriber_id_seq`, `ALTER TABLE ext_sub_groups DROP COLUMN guess`,
 		`ALTER TABLE relays DROP COLUMN info`,
+		`ALTER TABLE global_rules DROP COLUMN stage`, `ALTER TABLE devices DROP COLUMN excluded_global`,
+		`ALTER TABLE rule_profiles DROP COLUMN exclude_global`,
 		fmt.Sprintf(`PRAGMA user_version = %d`, v10b)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)

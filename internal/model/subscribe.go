@@ -64,9 +64,11 @@ func (s Subscriber) UsesServer(id int64) bool {
 
 // RuleProfile is a set of subscription rules.
 type RuleProfile struct {
-	ID            int64         `json:"id"`
-	Name          string        `json:"name"`
-	InheritGlobal bool          `json:"inheritGlobal"`
+	ID            int64  `json:"id"`
+	Name          string `json:"name"`
+	InheritGlobal bool   `json:"inheritGlobal"`
+	// ExcludeGlobal (v0.11): global rule ids this profile skips.
+	ExcludeGlobal []int64       `json:"excludeGlobal"`
 	FinalTarget   string        `json:"finalTarget"` // "" = external MATCH, then proxy
 	Rules         []ProfileRule `json:"rules"`
 	CreatedAt     time.Time     `json:"createdAt"`

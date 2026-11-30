@@ -50,7 +50,7 @@ func testProfile() Profile {
 		{Match: model.RuleMatch{Invert: true, Logical: &model.LogicalMatch{Mode: "or", Rules: []model.RuleMatch{{Domain: []string{"a.com"}}, {Domain: []string{"b.com"}}}}}, Target: OutAuto},
 	}
 	global := []Rule{{Match: model.RuleMatch{IPIsPrivate: true}, Target: OutDirect}}
-	rules, final := Merge(profile, global, []ExtSource{ext}, "")
+	rules, final := Merge(MergeInput{Profile: profile, Post: global, Ext: []ExtSource{ext}})
 	return Profile{Name: "alice", Proxies: own, External: []ExtSource{ext}, Rules: rules, Final: final,
 		RuleSetURL: func(n, f string) string { return "http://sub.local/sub/TOKEN/rules/" + n + "." + f },
 		GeositeURL: "https://example.com/geosite-{name}.srs"}
@@ -72,7 +72,7 @@ func TestMergeOrderExternalLast(t *testing.T) {
 	if p.Final != ExtTarget(7) {
 		t.Fatalf("final = %q, want external MATCH", p.Final)
 	}
-	_, f := Merge(nil, nil, []ExtSource{{ID: 7, Final: OutDirect}}, OutAuto)
+	_, f := Merge(MergeInput{Ext: []ExtSource{{ID: 7, Final: OutDirect}}, Final: OutAuto})
 	if f != OutAuto {
 		t.Fatalf("explicit final must win, got %q", f)
 	}

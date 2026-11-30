@@ -1265,6 +1265,35 @@ domain condition on an IP target (sniff), 「取决于是哪台设备/哪个端�
 target. Server: `POST /api/devices/{id}/explain` and the device checks pass
 `settings.ruleSets` (`compiler.ExplainWithRuleSets`).
 
+### 前置 / 后置 global rules, exclusions, 规则体检 (v0.11)
+
+- `Rule.stage` (global rules only): `"pre"` = 前置, checked before every
+  device / profile rule; `""` = 后置 (default; all existing rules). Effective
+  order: 前置 global (layer `pre`) → device → node → 后置 global (`global`)
+  → external → default. `Index` of `pre` / `global` entries is the position
+  within that stage; labels are 「前置全局规则 #n」/「全局规则 #n」.
+  `InheritGlobalRules` / `inheritGlobal` switch both stages. Unregistered
+  gateway clients get 前置 then 后置.
+- `GET /api/rules/global` returns one list, 前置 first. `PUT` takes the same
+  shape; a rule sent with the `id` of an existing global rule keeps that id
+  (exclusions refer to it), others get a new id; 前置 rules are stored first
+  whatever the input order; an unknown `stage` is a 400.
+- `Device.excludedGlobalRules` / `RuleProfile.excludeGlobal`: global rule ids
+  this device / profile skips (deduped, <= 1000, never null; ids of deleted
+  rules are ignored). `PUT /api/devices/{id}` keeps the list when the field
+  is absent. Effective rules list excluded entries with `excluded: true`
+  and `rule.enabled: false`.
+- Subscriptions: 前置 global → profile → 后置 global → external → final; the
+  warning `layer` gains `pre`; `index` is the stored position in its list.
+- 规则体检: `GET /api/devices/{id}/rule-check`, `GET /api/rules/global/check`
+  (前置 + 后置 as an unregistered client sees them) and
+  `GET /api/rule-profiles/{id}/check` → `{findings: [{kind: duplicate |
+  shadowed | partial, rule: Ref, by: Ref[] (<= 3), sameOutcome, items (<= 8),
+  covered, total}]}` with `Ref = {effective, layer, index, label, out}`.
+  Only plain destination conditions (domain, suffix, keyword, ip_cidr, inline
+  rule sets of those) of an unconditional rule cover later rules; geosite /
+  geoip / online sets / ports / inversion never do.
+
 ### 我的服务器 bookkeeping (v0.11)
 
 `Relay.info` = `{note? (<= 2000 chars), provider?, price? (<= 64 chars, free

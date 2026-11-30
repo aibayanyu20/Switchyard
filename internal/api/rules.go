@@ -134,7 +134,11 @@ func (s *Server) handleSetGlobalRules(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := ctxNoCancel(r)
-	rules := toRules(b.Rules)
+	rules, bad := toGlobalRules(b.Rules)
+	if len(bad) > 0 {
+		writeProblems(w, "规则校验失败", bad)
+		return
+	}
 	problems, err := s.validateLayerCandidate(ctx, rules, globalLayerProbe(), func(in *compiler.Input, forced []model.Rule) {
 		in.GlobalRules = forced
 	})
@@ -152,7 +156,11 @@ func (s *Server) handleSetGlobalRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved = nonNilRuleList(saved)
-	apply := s.applyLocked(ctx, fmt.Sprintf("修改全局规则（%d 条）", len(saved)))
+	reason := fmt.Sprintf("修改全局规则（%d 条）", len(saved))
+	if pre, post := model.SplitGlobal(saved); len(pre) > 0 {
+		reason = fmt.Sprintf("修改全局规则（前置 %d 条，后置 %d 条）", len(pre), len(post))
+	}
+	apply := s.applyLocked(ctx, reason)
 	writeJSON(w, http.StatusOK, map[string]any{"rules": saved, "apply": apply})
 }
 

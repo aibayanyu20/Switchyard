@@ -48,6 +48,8 @@ const (
 const (
 	LayerProfile = "profile"
 	LayerGlobal  = "global"
+	// LayerGlobalPre (v0.11): 前置 global rules, before the profile's own.
+	LayerGlobalPre = "pre"
 )
 
 // ExternalLayer is the layer name of external subscription id.
@@ -155,21 +157,40 @@ type Profile struct {
 	UpdateHours int
 }
 
-// Merge orders the layers: profile, global, then each external source in
-// the given order, and picks the final target: explicit final (non-empty)
-// first, then the first external MATCH, then proxy. It sets Layer/Index.
-func Merge(profile, global []Rule, ext []ExtSource, final string) ([]Rule, string) {
+// MergeInput are the layers of a subscription's rule list.
+type MergeInput struct {
+	Pre     []Rule // 前置 global rules (v0.11)
+	Profile []Rule
+	Post    []Rule // 后置 global rules
+	Ext     []ExtSource
+	Final   string
+	// KeepIndex: the caller filled Rule.Index (the stored position, so
+	// disabled rules do not shift the numbers); otherwise it is the
+	// position in the given list.
+	KeepIndex bool
+}
+
+// Merge orders the layers: 前置 global, profile, 后置 global, then each
+// external source in the given order, and picks the final target: explicit
+// final (non-empty) first, then the first external MATCH, then proxy. It
+// sets Layer (and Index unless KeepIndex).
+func Merge(in MergeInput) ([]Rule, string) {
 	var out []Rule
-	add := func(layer string, rs []Rule) {
+	final, ext := in.Final, in.Ext
+	add := func(layer string, rs []Rule, keep bool) {
 		for i, r := range rs {
-			r.Layer, r.Index = layer, i
+			r.Layer = layer
+			if !keep {
+				r.Index = i
+			}
 			out = append(out, r)
 		}
 	}
-	add(LayerProfile, profile)
-	add(LayerGlobal, global)
+	add(LayerGlobalPre, in.Pre, in.KeepIndex)
+	add(LayerProfile, in.Profile, in.KeepIndex)
+	add(LayerGlobal, in.Post, in.KeepIndex)
 	for _, e := range ext {
-		add(ExternalLayer(e.ID), e.Rules)
+		add(ExternalLayer(e.ID), e.Rules, false)
 	}
 	if final == "" {
 		for _, e := range ext {

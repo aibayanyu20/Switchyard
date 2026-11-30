@@ -174,7 +174,9 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		setLAN(&r)
 		p.rules = append(p.rules, r)
 	} else {
-		for _, gr := range in.GlobalRules {
+		// 未登记设备 get every global rule: 前置 first, then 后置 (v0.11)
+		pre, post := model.SplitGlobal(in.GlobalRules)
+		for _, gr := range append(pre, post...) {
 			if !gr.Enabled {
 				continue
 			}

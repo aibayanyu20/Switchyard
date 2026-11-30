@@ -130,20 +130,17 @@ func RuleSetList(src RuleSetSource, format string) (body []byte, skipped int, er
 		return nil, 0, fmt.Errorf("未知的规则集格式 %q", format)
 	}
 	for _, r := range src.Rules {
-		if r.Type == "logical" || r.Invert || len(r.Port) > 0 {
+		// logical / inverted rules, ports and any condition the lists cannot
+		// carry (process_name, network, source …) would make a plain line
+		// match more than the rule does
+		if r.Type == "logical" || r.Invert || len(r.Port) > 0 || len(r.Other) > 0 {
 			skipped++
 			continue
 		}
-		// a headless rule with several groups (e.g. domain AND ip) cannot
-		// be split safely into list lines
-		groups := 0
-		if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex) > 0 {
-			groups++
-		}
-		if len(r.IPCIDR) > 0 {
-			groups++
-		}
-		if groups != 1 {
+		// domain-ish and ip_cidr entries form ONE OR group in sing-box, so
+		// every entry can become its own line (v0.11: domain + ip rules used
+		// to be skipped as if they were AND-ed)
+		if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex)+len(r.IPCIDR) == 0 {
 			skipped++
 			continue
 		}

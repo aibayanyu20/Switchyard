@@ -145,6 +145,8 @@ export interface Rule {
   match: RuleMatch
   outbound: OutboundRef
   note: string
+  /** v0.11, global rules only: 'pre' = 前置 (before device / profile rules); absent = 后置 */
+  stage?: 'pre' | ''
 }
 
 export interface Device {
@@ -161,6 +163,8 @@ export interface Device {
   inheritNodeRules?: boolean
   /** v0.4: append the global rules after device + node rules (server default true) */
   inheritGlobalRules?: boolean
+  /** v0.11: global rule ids this device skips */
+  excludedGlobalRules?: number[]
   /** v0.5 旁路由 identifiers: "192.168.1.23", "192.168.1.0/28", "fd00::23" (server always sends []) */
   sourceIps?: string[]
   /** v0.5 旁路由 identifiers, lowercase colon form (server always sends []) */
@@ -290,7 +294,8 @@ export interface SimulateResponse {
 // ---- layered rules (docs/API.md v0.4) ----
 
 /** v0.10 'external': rules of the external subscription the device's default node belongs to (after global) */
-export type RuleLayer = 'device' | 'node' | 'global' | 'external'
+/** v0.11 'pre': 前置 global rules (before the device's own); 'global' = 后置 global rules */
+export type RuleLayer = 'pre' | 'device' | 'node' | 'global' | 'external'
 export type ExplainLayer = RuleLayer | 'default' | 'builtin'
 
 export interface RuleSource {
@@ -308,6 +313,8 @@ export interface EffectiveRule {
   rule: Rule
   /** node layer only */
   source: RuleSource
+  /** v0.11: a global rule this device opted out of (rule.enabled is false too) */
+  excluded?: boolean
 }
 
 export interface EffectiveRulesResponse {
@@ -378,6 +385,8 @@ export interface DeviceInput {
   inheritNodeRules?: boolean
   /** v0.4; absent → true on create, keep current on update */
   inheritGlobalRules?: boolean
+  /** v0.11: absent = keep current */
+  excludedGlobalRules?: number[]
   /** v0.5; absent → [] on create, keep current on update */
   sourceIps?: string[]
   /** v0.5; absent → [] on create, keep current on update */
@@ -1252,6 +1261,8 @@ export interface RuleProfile {
   id: number
   name: string
   inheritGlobal: boolean
+  /** v0.11: global rule ids this profile skips */
+  excludeGlobal: number[]
   /** '' = the first external subscription's MATCH, else proxy */
   finalTarget: SubTarget | ''
   rules: ProfileRule[] | null
@@ -1259,7 +1270,32 @@ export interface RuleProfile {
   updatedAt: string
 }
 
-export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[] }
+export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[], excludeGlobal?: number[] }
+
+// ---- v0.11 规则体检 ----
+
+export interface RuleCheckRef {
+  /** position in the checked list (= effective index for devices) */
+  effective: number
+  layer: string
+  index: number
+  /** 「前置全局规则 #2」 */
+  label: string
+  /** outbound / target */
+  out: string
+}
+
+export interface RuleCheckFinding {
+  /** duplicate: same conditions as an earlier rule; shadowed: never applies; partial: some entries never apply */
+  kind: 'duplicate' | 'shadowed' | 'partial'
+  rule: RuleCheckRef
+  by: RuleCheckRef[]
+  /** every covering rule has the same outbound / target */
+  sameOutcome: boolean
+  items: string[] | null
+  covered: number
+  total: number
+}
 
 export interface ExtUserinfo {
   upload: number

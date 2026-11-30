@@ -5,7 +5,9 @@ import {
   deviceHighlightIndex,
   devicesOnNode,
   inheritedCounts,
+  globalCounts,
   inheritedTitle,
+  isGlobalLayer,
   layeredNodeRefs,
   layerHitText,
   MAX_RULES,
@@ -16,6 +18,7 @@ import {
   rulesSnapshot,
   rulesToJson,
   smartInitialOutbound,
+  toggleExcluded,
 } from '../src/utils/layers.ts'
 import { getPack } from '../src/utils/presets.ts'
 
@@ -86,14 +89,34 @@ test('parseRulesJson reports problems with 1-based positions', () => {
 test('inherited counts and texts', () => {
   const nodes = [{ id: 1, rules: [rule('direct'), rule('block', undefined, false)] }, { id: 2, rules: null }]
   const global = [rule('direct'), rule('direct'), rule('direct', undefined, false)]
-  assert.deepEqual(inheritedCounts({ defaultOutbound: 'node:1' }, nodes, global), { node: 1, global: 2 })
-  assert.deepEqual(inheritedCounts({ defaultOutbound: 'node:1', inheritNodeRules: false, inheritGlobalRules: true }, nodes, global), { node: 0, global: 2 })
-  assert.deepEqual(inheritedCounts({ defaultOutbound: 'direct', inheritGlobalRules: false }, nodes, global), { node: 0, global: 0 })
-  assert.deepEqual(inheritedCounts({ defaultOutbound: 'node:7' }, nodes, null), { node: 0, global: 0 })
+  const z = { pre: 0, excluded: 0 }
+  assert.deepEqual(inheritedCounts({ defaultOutbound: 'node:1' }, nodes, global), { ...z, node: 1, global: 2 })
+  assert.deepEqual(inheritedCounts({ defaultOutbound: 'node:1', inheritNodeRules: false, inheritGlobalRules: true }, nodes, global), { ...z, node: 0, global: 2 })
+  assert.deepEqual(inheritedCounts({ defaultOutbound: 'direct', inheritGlobalRules: false }, nodes, global), { ...z, node: 0, global: 0 })
+  assert.deepEqual(inheritedCounts({ defaultOutbound: 'node:7' }, nodes, null), { ...z, node: 0, global: 0 })
   assert.equal(ruleCountWithInherited(3, { node: 2, global: 3 }), '3 条 + 继承 5 条')
   assert.equal(ruleCountWithInherited(3, { node: 0, global: 0 }), '3 条')
   assert.equal(inheritedTitle({ node: 2, global: 3 }), '节点规则 2 条，全局规则 3 条')
   assert.equal(inheritedTitle({ node: 0, global: 1 }), '全局规则 1 条')
+  assert.equal(inheritedTitle({ pre: 1, node: 0, global: 1, excluded: 2 }), '前置全局规则 1 条，全局规则 1 条，已排除 2 条')
+  assert.equal(ruleCountWithInherited(0, { pre: 2, node: 0, global: 1 }), '0 条 + 继承 3 条')
+})
+
+test('v0.11: 前置 / 后置 counts and exclusions', () => {
+  const g = (id: number, stage: Rule['stage'], enabled = true): Rule => ({ ...rule('direct', undefined, enabled), id, stage })
+  const global = [g(1, 'pre'), g(2, 'pre'), g(3, 'pre', false), g(4, ''), g(5, undefined), g(6, '')]
+  assert.deepEqual(globalCounts(global), { pre: 2, global: 3, excluded: 0 })
+  // disabled rules are not counted as excluded; unknown ids are ignored
+  assert.deepEqual(globalCounts(global, [2, 3, 6, 99]), { pre: 1, global: 2, excluded: 2 })
+  assert.deepEqual(globalCounts(null, [1]), { pre: 0, global: 0, excluded: 0 })
+  assert.deepEqual(inheritedCounts({ defaultOutbound: 'direct', excludedGlobalRules: [1, 4] }, [], global), { node: 0, pre: 1, global: 2, excluded: 2 })
+  assert.deepEqual(inheritedCounts({ defaultOutbound: 'direct', inheritGlobalRules: false, excludedGlobalRules: [1] }, [], global), { node: 0, pre: 0, global: 0, excluded: 0 })
+  assert.deepEqual(toggleExcluded([5, 2], 3, true), [2, 3, 5])
+  assert.deepEqual(toggleExcluded([2, 3], 3, true), [2, 3])
+  assert.deepEqual(toggleExcluded([2, 3], 3, false), [2])
+  assert.deepEqual(toggleExcluded(undefined, 7, false), [])
+  assert.ok(isGlobalLayer('pre') && isGlobalLayer('global'))
+  assert.ok(!isGlobalLayer('device') && !isGlobalLayer('external'))
 })
 
 test('devicesOnNode splits by inheritNodeRules', () => {
@@ -112,9 +135,9 @@ test('layeredNodeRefs ignores self references', () => {
   const m = layeredNodeRefs([
     { id: 1, name: '香港-01', rules: [rule('node:1'), rule('node:2'), rule('node:2')] },
     { id: 2, name: '美国', rules: [rule('direct')] },
-  ], [rule('node:2'), rule('node:1')])
+  ], [rule('node:2'), rule('node:1'), { ...rule('node:1'), stage: 'pre' }])
   assert.deepEqual(m.get(2), ['节点 香港-01 的规则', '全局规则'])
-  assert.deepEqual(m.get(1), ['全局规则'])
+  assert.deepEqual(m.get(1), ['全局规则', '前置全局规则'])
   assert.equal(layeredNodeRefs([], null).size, 0)
 })
 
@@ -122,6 +145,8 @@ test('layerHitText and deviceHighlightIndex', () => {
   assert.equal(layerHitText({ layer: 'device', layerIndex: 1, ruleIndex: 1, note: 'AI' }), '命中第 2 条设备规则「AI」')
   assert.equal(layerHitText({ layer: 'node', layerIndex: 0, ruleIndex: -1, source: { nodeId: 3, nodeName: '香港-01' } }), '命中节点「香港-01」的第 1 条规则')
   assert.equal(layerHitText({ layer: 'global', layerIndex: 2, ruleIndex: -1 }), '命中第 3 条全局规则')
+  assert.equal(layerHitText({ layer: 'pre', layerIndex: 0, ruleIndex: -1 }), '命中第 1 条前置全局规则')
+  assert.equal(deviceHighlightIndex({ layer: 'pre', ruleIndex: -1 }), null)
   assert.equal(layerHitText({ layer: 'default', layerIndex: -1, ruleIndex: -1 }), '没有命中任何规则，使用默认出口')
   assert.equal(layerHitText({ layer: 'builtin', layerIndex: -1, ruleIndex: -1 }), '由内置规则决定')
   // pre-v0.4 server

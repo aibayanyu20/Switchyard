@@ -172,6 +172,10 @@ var migrations = []string{
 	migrationV10b,
 	// v0.11: 我的服务器 bookkeeping (note, purchase, expiry, renewal) as JSON.
 	`ALTER TABLE relays ADD COLUMN info TEXT NOT NULL DEFAULT '';`,
+	// v0.11: 前置/后置 global rules and per-rule exclusions (devices, profiles).
+	`ALTER TABLE global_rules ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+	ALTER TABLE devices ADD COLUMN excluded_global TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE rule_profiles ADD COLUMN exclude_global TEXT NOT NULL DEFAULT '[]';`,
 }
 
 const (
@@ -732,7 +736,7 @@ func (s *Store) setNodeLatency(ctx context.Context, id int64, ms int) error {
 // ---------------------------------------------------------------------------
 
 const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at, last_check,
-	inherit_node_rules, inherit_global_rules`
+	inherit_node_rules, inherit_global_rules, excluded_global`
 
 func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	var (
@@ -742,11 +746,13 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 		createdAt, updated string
 		lastCheck          sql.NullString
 		inhNode, inhGlobal int
+		excluded           string
 	)
 	if err := sc.Scan(&d.ID, &d.Name, &d.Note, &access, &d.Username, &d.Password, &defOut,
-		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal); err != nil {
+		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal, &excluded); err != nil {
 		return d, err
 	}
+	d.ExcludedGlobalRules = decodeIDs(excluded)
 	if lastCheck.Valid && lastCheck.String != "" {
 		var c model.DeviceCheck
 		// A corrupt value is treated as "never checked" rather than
@@ -986,10 +992,10 @@ func (s *Store) createDevice(ctx context.Context, d model.Device) (model.Device,
 		t := fmtTime(now())
 		res, err := tx.ExecContext(ctx, `INSERT INTO devices
 			(name, note, access, username, password, default_outbound, enabled, created_at, updated_at,
-			 inherit_node_rules, inherit_global_rules)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			 inherit_node_rules, inherit_global_rules, excluded_global)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
-			b2i(d.Enabled), t, t, b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules))
+			b2i(d.Enabled), t, t, b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules))
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -1013,9 +1019,9 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 	var result model.Device
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE devices SET name=?, note=?, access=?, username=?, password=?,
-			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, updated_at=? WHERE id=?`,
+			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, excluded_global=?, updated_at=? WHERE id=?`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
-			b2i(d.Enabled), b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), fmtTime(now()), d.ID)
+			b2i(d.Enabled), b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules), fmtTime(now()), d.ID)
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -1375,24 +1381,107 @@ func (s *Store) setNodeRules(ctx context.Context, nodeID int64, rules []model.Ru
 	return result, err
 }
 
-const globalRulesQuery = `SELECT id, 0, enabled, match, outbound, note FROM global_rules ORDER BY position, id`
+// globalRulesQuery returns the global rules in evaluation order: every
+// 前置 rule (stage "pre") first, then the 后置 ones, each by position.
+const globalRulesQuery = `SELECT id, enabled, match, outbound, note, stage FROM global_rules
+	ORDER BY CASE stage WHEN 'pre' THEN 0 ELSE 1 END, position, id`
 
-func (s *Store) getGlobalRules(ctx context.Context) ([]model.Rule, error) {
-	return loadRuleList(ctx, s.db, globalRulesQuery)
+func loadGlobalRules(ctx context.Context, q queryer) ([]model.Rule, error) {
+	rows, err := q.QueryContext(ctx, globalRulesQuery)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.Rule{}
+	for rows.Next() {
+		var (
+			r                      model.Rule
+			enabled                int
+			match, outbound, stage string
+		)
+		if err := rows.Scan(&r.ID, &enabled, &match, &outbound, &r.Note, &stage); err != nil {
+			return nil, err
+		}
+		r.Enabled, r.Outbound = enabled != 0, model.OutboundRef(outbound)
+		if stage == model.StagePre {
+			r.Stage = model.StagePre
+		}
+		if err := json.Unmarshal([]byte(match), &r.Match); err != nil {
+			return nil, fmt.Errorf("global rule %d: bad match JSON: %w", r.ID, err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
+func (s *Store) getGlobalRules(ctx context.Context) ([]model.Rule, error) {
+	return loadGlobalRules(ctx, s.db)
+}
+
+// encodeIDs / decodeIDs store id lists (exclusions) as JSON; never nil.
+func encodeIDs(ids []int64) string {
+	if len(ids) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(ids)
+	return string(b)
+}
+
+func decodeIDs(s string) []int64 {
+	out := []int64{}
+	_ = json.Unmarshal([]byte(s), &out)
+	if out == nil {
+		out = []int64{}
+	}
+	return out
+}
+
+// setGlobalRules replaces the global list. v0.11: a rule sent with the id of
+// an existing global rule keeps that id (exclusions refer to it); rules
+// with no or an unknown id get a new one; existing rules not sent are
+// deleted. Position follows the input order (Stage decides 前置 / 后置).
 func (s *Store) setGlobalRules(ctx context.Context, rules []model.Rule) ([]model.Rule, error) {
 	var result []model.Rule
 	err := s.write(ctx, func(tx *sql.Tx) error {
+		old := map[int64]bool{}
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM global_rules`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			old[id] = true
+		}
+		rows.Close()
 		if _, err := tx.ExecContext(ctx, `DELETE FROM global_rules`); err != nil {
 			return err
 		}
-		if err := insertRuleList(ctx, tx, `INSERT INTO global_rules(position, enabled, match, outbound, note)
-			VALUES (?,?,?,?,?)`, nil, rules); err != nil {
-			return err
+		used := map[int64]bool{}
+		for i, r := range rules {
+			m, err := json.Marshal(r.Match)
+			if err != nil {
+				return err
+			}
+			stage := ""
+			if r.Stage == model.StagePre {
+				stage = model.StagePre
+			}
+			args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note, stage}
+			q := `INSERT INTO global_rules(position, enabled, match, outbound, note, stage) VALUES (?,?,?,?,?,?)`
+			if r.ID > 0 && old[r.ID] && !used[r.ID] {
+				used[r.ID] = true
+				q = `INSERT INTO global_rules(id, position, enabled, match, outbound, note, stage) VALUES (?,?,?,?,?,?,?)`
+				args = append([]any{r.ID}, args...)
+			}
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
 		}
-		var err error
-		result, err = loadRuleList(ctx, tx, globalRulesQuery)
+		result, err = loadGlobalRules(ctx, tx)
 		return err
 	})
 	return result, err

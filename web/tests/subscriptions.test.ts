@@ -8,9 +8,11 @@ import {
   compareUsageRows,
   expiryText,
   gbToBytes,
+  globalRuleTarget,
   intervalText,
   isSubTarget,
   quotaPercent,
+  splitGlobalRules,
   subscriberStatus,
   subTargetLabel,
   subTargetOptions,
@@ -88,6 +90,8 @@ test('userinfoSummary / intervalText / warningLayerText / alertRef', () => {
   assert.equal(intervalText(1440), '每 1 天')
   assert.equal(intervalText(90), '每 90 分钟')
   assert.equal(warningLayerText('profile', 2), '规则方案 #3')
+  assert.equal(warningLayerText('pre', 0), '前置全局规则 #1')
+  assert.equal(warningLayerText('global', 1), '全局规则 #2')
   assert.equal(warningLayerText('external:4', 0, () => 'X'), '外部订阅「X」 #1')
   assert.equal(warningLayerText('', -1), '')
   assert.deepEqual(alertRef('server:2/trojan'), { kind: 'server', id: 2 })
@@ -102,4 +106,22 @@ test('compareUsageRows puts nulls last', () => {
   const rows = [row('b', null), row('a', '2026-11-01T00:00:00Z'), row('c', '2026-11-02T00:00:00Z')]
   rows.sort((x, y) => compareUsageRows(x, y, 'lastActive'))
   assert.deepEqual(rows.map(r => r.name), ['a', 'c', 'b'])
+})
+
+test('globalRuleTarget / splitGlobalRules (v0.11)', () => {
+  const nodes: Record<number, { serverId?: number | null, extSubId?: number | null }> = { 1: { serverId: 7 }, 2: { extSubId: 3 }, 3: {} }
+  const node = (id: number) => nodes[id]
+  assert.equal(globalRuleTarget('direct', node), 'direct')
+  assert.equal(globalRuleTarget('block', node), 'block')
+  assert.equal(globalRuleTarget('drop', node), 'drop')
+  assert.equal(globalRuleTarget('node:1', node), 'server:7')
+  assert.equal(globalRuleTarget('node:2', node), 'ext:3')
+  assert.equal(globalRuleTarget('node:3', node), 'proxy')
+  assert.equal(globalRuleTarget('node:9', node), 'proxy')
+  assert.equal(globalRuleTarget('relay:4', node), 'proxy')
+
+  const { pre, post } = splitGlobalRules([{ stage: 'pre' as const }, { stage: '' as const }, {}, { stage: 'pre' as const }])
+  assert.deepEqual(pre.map(x => x.n), [1, 2])
+  assert.deepEqual(post.map(x => x.n), [1, 2])
+  assert.equal(splitGlobalRules([]).pre.length, 0)
 })

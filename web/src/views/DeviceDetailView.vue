@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { DeviceCheckResult, ExplainResult, OutboundRef, Rule } from '@/api/types'
+import type { DeviceCheckResult, ExplainResult, OutboundRef, Rule, RuleCheckFinding, RuleCheckRef } from '@/api/types'
 import { DeleteOutlined } from '@antdv-next/icons'
-import { computed, nextTick, ref, toRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { devicesApi } from '@/api'
 import AccessCard from '@/components/device/AccessCard.vue'
 import ConnectGuide from '@/components/device/ConnectGuide.vue'
 import DeviceCheck from '@/components/device/DeviceCheck.vue'
@@ -16,6 +17,7 @@ import RuleTester from '@/components/device/RuleTester.vue'
 import DeviceEditModal from '@/components/devices/DeviceEditModal.vue'
 import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
 import { deviceWorking } from '@/components/onboarding/onboarding'
+import RuleCheckPanel from '@/components/rules/RuleCheckPanel.vue'
 import DeviceRouteMap from '@/components/topology/DeviceRouteMap.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
@@ -30,7 +32,7 @@ import { useAdvanced, useAdvancedForced } from '@/stores/prefs'
 import { toDeviceCheck } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
-import { deviceHighlightIndex } from '@/utils/layers'
+import { deviceHighlightIndex, inheritedCounts, toggleExcluded } from '@/utils/layers'
 import { RULE_PACKS } from '@/utils/presets'
 
 const props = defineProps<{ id: number }>()
@@ -46,9 +48,20 @@ const editOpen = ref(false)
 // global rules that also route this device (shown under its own 例外, so 0 例外 isn't misleading)
 const globalRules = useGlobalRulesStore()
 void globalRules.ensure()
-const inheritedGlobal = computed(() => device.value && device.value.inheritGlobalRules !== false
-  ? globalRules.rules.filter(r => r.enabled).length
-  : 0)
+/** v0.11: 前置 (before the 例外) / 后置 (after), minus this device's exclusions */
+const inheritedSplit = computed(() => device.value
+  ? inheritedCounts(device.value, [], globalRules.rules)
+  : { pre: 0, global: 0, node: 0, excluded: 0 })
+const inheritedGlobal = computed(() => inheritedSplit.value.pre + inheritedSplit.value.global)
+const inheritedText = computed(() => {
+  const { pre, global } = inheritedSplit.value
+  const parts: string[] = []
+  if (pre)
+    parts.push(`${pre} 条前置（排在例外之前）`)
+  if (global)
+    parts.push(`${global} 条后置（排在例外之后）`)
+  return `另外还有 ${parts.join('、')}全局规则对这台设备生效 →`
+})
 const proxy = computed(() => !!device.value && hasProxyAccess(device.value))
 const viaGateway = computed(() => !!device.value && (device.value.access === 'gateway' || isGatewayIdentified(device.value)))
 /** first plain IPv4 identifier, for the per-OS commands */
@@ -192,10 +205,78 @@ const inheritAction = useAction(async (patch: { inheritNodeRules?: boolean, inhe
   }
 })
 
+// ---- v0.11 这台设备不用某条全局规则 ----
+const excluding = ref<number | null>(null)
+async function setExcluded(ruleId: number, exclude: boolean) {
+  const d = device.value
+  if (!d || excluding.value !== null)
+    return
+  excluding.value = ruleId
+  try {
+    await update({ excludedGlobalRules: toggleExcluded(d.excludedGlobalRules, ruleId, exclude) })
+    explain.value = null
+    feedback.message.success(exclude ? '这台设备不再用这条全局规则' : '已恢复这条全局规则')
+  }
+  catch {}
+  finally {
+    excluding.value = null
+  }
+}
+
+// ---- 规则体检 ----
+const checkFindings = shallowRef<RuleCheckFinding[] | null>(null)
+const checkLoading = ref(false)
+const checkError = ref('')
+let checkSeq = 0
+async function loadRuleCheck() {
+  const id = props.id
+  const seq = ++checkSeq
+  checkLoading.value = true
+  checkError.value = ''
+  try {
+    const res = await devicesApi.ruleCheck(id)
+    if (seq === checkSeq)
+      checkFindings.value = res.findings ?? []
+  }
+  catch {
+    if (seq === checkSeq)
+      checkError.value = '体检失败，请稍后重试'
+  }
+  finally {
+    if (seq === checkSeq)
+      checkLoading.value = false
+  }
+}
+const effectiveCard = useTemplateRef<InstanceType<typeof SectionCard>>('effectiveCard')
+const effectiveRef = useTemplateRef<InstanceType<typeof EffectiveRules>>('effectiveRef')
+/** device-layer refs: highlight that row in the 例外 editor for a few seconds */
+const jumpDevice = ref<number | null>(null)
+let jumpTimer: ReturnType<typeof setTimeout> | undefined
+async function jumpTo(r: RuleCheckRef) {
+  if (r.layer === 'device') {
+    if (tab.value !== 'route')
+      tab.value = 'route'
+    jumpDevice.value = r.index
+    clearTimeout(jumpTimer)
+    jumpTimer = setTimeout(() => (jumpDevice.value = null), 4000)
+    // the tab content mounts on the next render
+    await nextTick()
+    setTimeout(() => {
+      document.querySelectorAll('#rules .sy-rule')[r.index]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 0)
+    return
+  }
+  effectiveCard.value?.open()
+  await nextTick()
+  void effectiveRef.value?.focusRow(r.effective)
+}
+
 // ---- 诊断 ----
 const explain = ref<ExplainResult | null>(null)
 /** device rule editor: only the device layer (or the default outbound) is highlighted */
 const highlight = computed(() => {
+  if (jumpDevice.value !== null)
+    return { matched: jumpDevice.value, uncertain: [] }
   const r = explain.value
   return r ? { matched: deviceHighlightIndex(r), uncertain: r.uncertain ?? [] } : null
 })
@@ -210,7 +291,15 @@ const effectiveHighlight = computed(() => {
   return { matched, uncertain: r.uncertainEffective ?? [] }
 })
 /** reload the merged preview when anything feeding it on this page was saved */
-const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${JSON.stringify(device.value.rules)}` : '')
+const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${(device.value.excludedGlobalRules ?? []).join(',')}|${JSON.stringify(device.value.rules)}` : '')
+// 规则体检 follows every save that changes the merged list (loaded once the 诊断 tab is opened)
+let checkedVersion = ''
+watch(() => [effectiveVersion.value, tab.value === 'diagnose'] as const, ([v, onTab]) => {
+  if (!v || !onTab || v === checkedVersion)
+    return
+  checkedVersion = v
+  void loadRuleCheck()
+}, { immediate: true })
 const ruleCount = computed(() => device.value?.rules?.length ?? 0)
 </script>
 
@@ -286,7 +375,7 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
           @dirty-change="(v: boolean) => (rulesDirty = v)"
         />
         <RouterLink v-if="inheritedGlobal > 0" :to="{ name: 'rules' }" class="sy-dd-inherited text-body-sm">
-          另外还有 {{ inheritedGlobal }} 条全局规则对这台设备生效（排在例外之后）→
+          {{ inheritedText }}
         </RouterLink>
       </div>
 
@@ -294,8 +383,24 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
       <div v-else-if="tab === 'diagnose'" class="sy-stack">
         <RuleTester :device-id="device.id" :dirty="rulesDirty" @result="(r: ExplainResult | null) => (explain = r)" />
         <DeviceRouteMap :device-id="device.id" :version="effectiveVersion" />
-        <SectionCard title="查看完整生效顺序" collapsible :default-open="false" variant="plain">
-          <EffectiveRules :device-id="device.id" :version="effectiveVersion" :highlight="effectiveHighlight" :dirty="rulesDirty" />
+        <RuleCheckPanel
+          :findings="checkFindings"
+          :loading="checkLoading"
+          :error="checkError"
+          description="找出这台设备里被前面规则挡住、永远不会生效的规则（含继承的规则）。只做提示，怎么改由你决定。"
+          @refresh="loadRuleCheck"
+          @jump="jumpTo"
+        />
+        <SectionCard ref="effectiveCard" title="查看完整生效顺序" collapsible :default-open="false" variant="plain">
+          <EffectiveRules
+            ref="effectiveRef"
+            :device-id="device.id"
+            :version="effectiveVersion"
+            :highlight="effectiveHighlight"
+            :dirty="rulesDirty"
+            :excluding="excluding"
+            @exclude="setExcluded"
+          />
         </SectionCard>
       </div>
 

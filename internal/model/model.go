@@ -258,6 +258,10 @@ type Device struct {
 	// existing devices via migration 3). See EffectiveRules.
 	InheritNodeRules   bool `json:"inheritNodeRules"`
 	InheritGlobalRules bool `json:"inheritGlobalRules"`
+	// ExcludedGlobalRules (v0.11): ids of global rules (前置 or 后置) this
+	// device skips although it inherits the global rules. Never nil from
+	// the store; ids of deleted rules are harmless.
+	ExcludedGlobalRules []int64 `json:"excludedGlobalRules"`
 	// SourceIPs / SourceMACs (v0.5 旁路由) identify the device on traffic
 	// captured by the gateway (tun) inbound. Stored canonical (see
 	// NormalizeSourceIP / NormalizeMAC); never nil from the store ([] when
@@ -430,6 +434,28 @@ type Rule struct {
 	Match    RuleMatch   `json:"match"`
 	Outbound OutboundRef `json:"outbound"`
 	Note     string      `json:"note"`
+	// Stage (v0.11, global rules only): StagePre = 前置, checked before
+	// every device / profile rule; "" = 后置 (after them, the default).
+	Stage string `json:"stage,omitempty"`
+}
+
+// Global rule stages (Rule.Stage).
+const (
+	StagePre  = "pre"
+	StagePost = "" // the default: after device / node rules
+)
+
+// SplitGlobal splits the stored global list into its 前置 and 后置 lists
+// (each in stored order).
+func SplitGlobal(global []Rule) (pre, post []Rule) {
+	for _, r := range global {
+		if r.Stage == StagePre {
+			pre = append(pre, r)
+		} else {
+			post = append(post, r)
+		}
+	}
+	return pre, post
 }
 
 type RuleMatch struct {
@@ -482,11 +508,14 @@ const (
 type RuleLayer string
 
 const (
-	LayerDevice   RuleLayer = "device"   // the device's own Rules
-	LayerNode     RuleLayer = "node"     // Rules of the node the device defaults to
-	LayerGlobal   RuleLayer = "global"   // the global rule list
-	LayerExternal RuleLayer = "external" // v0.10: rules of the external subscription the default node belongs to
-	LayerDefault  RuleLayer = "default"  // no rule matched: DefaultOutbound
+	LayerDevice RuleLayer = "device" // the device's own Rules
+	LayerNode   RuleLayer = "node"   // Rules of the node the device defaults to
+	LayerGlobal RuleLayer = "global" // the global rule list (后置: Stage "")
+	// LayerGlobalPre (v0.11): 前置 global rules (Stage "pre"), checked
+	// before the device's own rules.
+	LayerGlobalPre RuleLayer = "pre"
+	LayerExternal  RuleLayer = "external" // v0.10: rules of the external subscription the default node belongs to
+	LayerDefault   RuleLayer = "default"  // no rule matched: DefaultOutbound
 	// LayerBuiltin is used only by explain / check results: the decision was
 	// made before any rule (device disabled, or loopback self-reject).
 	LayerBuiltin RuleLayer = "builtin"
@@ -503,10 +532,14 @@ type RuleSource struct {
 
 // EffectiveRule is one entry of a device's merged rule list.
 type EffectiveRule struct {
-	Layer  RuleLayer  `json:"layer"`  // device | node | global
-	Index  int        `json:"index"`  // 0-based index within that layer's own list
-	Rule   Rule       `json:"rule"`   // as stored (disabled rules included)
+	Layer  RuleLayer  `json:"layer"`  // pre | device | node | global | external
+	Index  int        `json:"index"`  // 0-based index within that layer's own list (pre / global: within that stage)
+	Rule   Rule       `json:"rule"`   // as stored (disabled rules included); Enabled is false when Excluded
 	Source RuleSource `json:"source"` // node layer only; zero otherwise
+	// Excluded (v0.11): a global rule this device opted out of
+	// (Device.ExcludedGlobalRules). Rule.Enabled is cleared too, so every
+	// consumer that skips disabled rules skips it.
+	Excluded bool `json:"excluded,omitempty"`
 }
 
 // GlobalRules is the single global rule list (store.GetGlobalRules /
@@ -518,19 +551,39 @@ type GlobalRules struct {
 // EffectiveRules returns the merged, ordered rule list that routes device d.
 // MERGE ORDER (first enabled match wins across the whole list):
 //
+//  0. 前置 global rules (Stage "pre"), if d.InheritGlobalRules (layer "pre", v0.11)
 //  1. d.Rules                                   (layer "device")
 //  2. node.Rules, where d.DefaultOutbound == "node:<node.ID>" and
 //     d.InheritNodeRules                         (layer "node")
-//  3. global, if d.InheritGlobalRules            (layer "global")
+//  3. 后置 global rules, if d.InheritGlobalRules (layer "global")
 //  4. node.ExtRules of the default node (v0.10: the rules of the external
 //     subscription it belongs to; ALWAYS after our layers)   (layer "external")
 //  5. d.DefaultOutbound                          (layer "default"; not an entry)
 //
-// Disabled rules are included (callers skip them) so indices stay stable.
+// Disabled rules are included (callers skip them) so indices stay stable;
+// global rules listed in d.ExcludedGlobalRules are included with Excluded
+// set and Rule.Enabled cleared.
 // The node layer applies even when that node is disabled or missing from
 // nodes (missing → no node layer). d.Enabled is not consulted.
 func EffectiveRules(d Device, nodes []Node, global []Rule) []EffectiveRule {
 	out := make([]EffectiveRule, 0, len(d.Rules)+len(global))
+	pre, post := SplitGlobal(global)
+	excluded := map[int64]bool{}
+	for _, id := range d.ExcludedGlobalRules {
+		excluded[id] = true
+	}
+	addGlobal := func(layer RuleLayer, list []Rule) {
+		for i, r := range list {
+			er := EffectiveRule{Layer: layer, Index: i, Rule: r}
+			if r.ID != 0 && excluded[r.ID] {
+				er.Excluded, er.Rule.Enabled = true, false
+			}
+			out = append(out, er)
+		}
+	}
+	if d.InheritGlobalRules {
+		addGlobal(LayerGlobalPre, pre)
+	}
 	for i, r := range d.Rules {
 		out = append(out, EffectiveRule{Layer: LayerDevice, Index: i, Rule: r})
 	}
@@ -547,9 +600,7 @@ func EffectiveRules(d Device, nodes []Node, global []Rule) []EffectiveRule {
 		}
 	}
 	if d.InheritGlobalRules {
-		for i, r := range global {
-			out = append(out, EffectiveRule{Layer: LayerGlobal, Index: i, Rule: r})
-		}
+		addGlobal(LayerGlobal, post)
 	}
 	if id, ok := d.DefaultOutbound.NodeID(); ok {
 		for _, n := range nodes {

@@ -62,6 +62,10 @@ type ruleBody struct {
 	Match    apiMatch          `json:"match"` // strict (v0.9): unknown keys are a 400
 	Outbound model.OutboundRef `json:"outbound"`
 	Note     string            `json:"note"`
+	// v0.11, global rules only: id keeps an existing rule's id across saves
+	// (exclusions refer to it); stage "pre" = 前置.
+	ID    int64  `json:"id"`
+	Stage string `json:"stage"`
 }
 
 func (b ruleBody) rule() model.Rule {
@@ -72,12 +76,51 @@ func (b ruleBody) rule() model.Rule {
 	return r
 }
 
+// maxExcludedRules bounds a device / profile exclusion list.
+const maxExcludedRules = 1000
+
+// toRules converts device / node / profile rule bodies (ids and stage are
+// not theirs to set).
 func toRules(in []ruleBody) []model.Rule {
 	out := make([]model.Rule, 0, len(in))
 	for _, b := range in {
 		out = append(out, b.rule())
 	}
 	return out
+}
+
+// toGlobalRules converts global rule bodies: 前置 rules first (stable
+// sort), ids kept, and problems for an unknown stage.
+func toGlobalRules(in []ruleBody) ([]model.Rule, []string) {
+	var pre, post []model.Rule
+	var problems []string
+	for i, b := range in {
+		r := b.rule()
+		r.ID = b.ID
+		switch b.Stage {
+		case model.StagePre:
+			r.Stage = model.StagePre
+			pre = append(pre, r)
+		case "", "post":
+			post = append(post, r)
+		default:
+			problems = append(problems, fmt.Sprintf("全局规则第 %d 条: stage 只能是 pre 或留空", i+1))
+		}
+	}
+	return append(pre, post...), problems
+}
+
+// normIDs dedupes an exclusion list (positive ids only, at most max).
+func normIDs(in []int64, max int) ([]int64, bool) {
+	out := []int64{}
+	seen := map[int64]bool{}
+	for _, id := range in {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out, len(out) <= max
 }
 
 type deviceBody struct {
@@ -92,6 +135,9 @@ type deviceBody struct {
 	// v0.4: nil = true on create, keep current on update.
 	InheritNodeRules   *bool `json:"inheritNodeRules"`
 	InheritGlobalRules *bool `json:"inheritGlobalRules"`
+	// v0.11: global rule ids this device skips; nil = [] on create, keep
+	// current on update.
+	ExcludedGlobalRules *[]int64 `json:"excludedGlobalRules"`
 	// v0.5 旁路由 identifiers: absent/null = [] on create, keep current on
 	// update; present (even []) replaces.
 	SourceIPs  *[]string `json:"sourceIps"`
@@ -241,6 +287,16 @@ func (b deviceBody) apply(d *model.Device) {
 	}
 	if b.InheritGlobalRules != nil {
 		d.InheritGlobalRules = *b.InheritGlobalRules
+	}
+	if b.ExcludedGlobalRules != nil {
+		ids, _ := normIDs(*b.ExcludedGlobalRules, maxExcludedRules)
+		if len(ids) > maxExcludedRules {
+			ids = ids[:maxExcludedRules]
+		}
+		d.ExcludedGlobalRules = ids
+	}
+	if d.ExcludedGlobalRules == nil {
+		d.ExcludedGlobalRules = []int64{}
 	}
 	if b.SourceIPs != nil {
 		d.SourceIPs = *b.SourceIPs
