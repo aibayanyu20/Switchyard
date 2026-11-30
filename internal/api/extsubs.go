@@ -6,6 +6,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"switchyard/internal/compiler"
 	"switchyard/internal/extsub"
 	"switchyard/internal/model"
+	"switchyard/internal/store"
 	"switchyard/internal/subscribe"
 )
 
@@ -68,10 +70,23 @@ type extBody struct {
 	Enabled     *bool   `json:"enabled"`
 	ImportRules *bool   `json:"importRules"`
 	ApplyLocal  *bool   `json:"applyLocal"`
+	// absent = keep, null / 0 = direct, N = that server (parseRelayIDField)
+	FetchServerID json.RawMessage `json:"fetchServerId"`
+	NodesRelayID  json.RawMessage `json:"nodesRelayId"`
 }
 
 func (b extBody) apply(e *model.ExternalSub, s *Server) []string {
 	var p []string
+	if id, set, bad := parseRelayIDField(b.FetchServerID); bad != "" {
+		p = append(p, "fetchServerId 必须是服务器 id 或 null")
+	} else if set {
+		e.FetchServerID = id
+	}
+	if id, set, bad := parseRelayIDField(b.NodesRelayID); bad != "" {
+		p = append(p, "nodesRelayId 必须是中转机 id 或 null")
+	} else if set {
+		e.NodesRelayID = id
+	}
 	if b.Name != nil {
 		n := strings.TrimSpace(*b.Name)
 		if n == "" || utf8.RuneCountInString(n) > 64 || strings.ContainsAny(n, ",=\r\n\t") {
@@ -115,6 +130,48 @@ func (b extBody) apply(e *model.ExternalSub, s *Server) []string {
 	return p
 }
 
+// extViaProblems validates the 下载订阅经由 / 节点经由中转机 choices the
+// request sets (unchanged ones are not re-checked: a server that lost its
+// credentials later must not block renaming the subscription).
+func (s *Server) extViaProblems(ctx context.Context, b extBody, e model.ExternalSub) ([]string, error) {
+	var p []string
+	if b.FetchServerID != nil && e.FetchServerID != nil {
+		_, msg, err := s.fetchServerProblem(ctx, *e.FetchServerID)
+		if err != nil {
+			return nil, err
+		}
+		if msg != "" {
+			p = append(p, msg)
+		}
+	}
+	if b.NodesRelayID != nil && e.NodesRelayID != nil {
+		msg, err := s.nodesRelayProblem(ctx, *e.NodesRelayID)
+		if err != nil {
+			return nil, err
+		}
+		if msg != "" {
+			p = append(p, msg)
+		}
+	}
+	return p, nil
+}
+
+// nodesRelayProblem checks a 节点经由中转机 choice: the server exists and
+// has the relay role ("" = fine).
+func (s *Server) nodesRelayProblem(ctx context.Context, id int64) (string, error) {
+	rl, err := s.st.GetRelay(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Sprintf("节点经由的中转机 %d 不存在", id), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !rl.HasRelayRole() {
+		return fmt.Sprintf("服务器 %s 没有开启「中转」功能，节点不能经由它", rl.Name), nil
+	}
+	return "", nil
+}
+
 func (s *Server) handleListExternalSubs(w http.ResponseWriter, r *http.Request) {
 	l, err := s.st.ListExternalSubs(r.Context())
 	if err != nil {
@@ -152,12 +209,19 @@ func (s *Server) handleCreateExternalSub(w http.ResponseWriter, r *http.Request)
 	if b.Name == nil || e.Name == "" {
 		p = append(p, "请填写名称")
 	}
-	if len(p) > 0 {
+	ctx := ctxNoCancel(r)
+	s.mu.Lock() // checked and saved together (a server delete cannot slip in)
+	vp, err := s.extViaProblems(ctx, b, e)
+	if err != nil {
+		s.mu.Unlock()
+		s.writeStoreErr(w, err)
+		return
+	}
+	if p = append(p, vp...); len(p) > 0 {
+		s.mu.Unlock()
 		writeProblems(w, "外部订阅无效", p)
 		return
 	}
-	ctx := ctxNoCancel(r)
-	s.mu.Lock()
 	saved, err := s.st.SaveExternalSub(ctx, e)
 	s.mu.Unlock()
 	if err != nil {
@@ -192,7 +256,14 @@ func (s *Server) handleUpdateExternalSub(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	e.URLSealed = nil
-	if p := b.apply(&e, s); len(p) > 0 {
+	p := b.apply(&e, s)
+	vp, err := s.extViaProblems(ctx, b, e)
+	if err != nil {
+		s.mu.Unlock()
+		s.writeStoreErr(w, err)
+		return
+	}
+	if p = append(p, vp...); len(p) > 0 {
 		s.mu.Unlock()
 		writeProblems(w, "外部订阅无效", p)
 		return
@@ -342,22 +413,33 @@ const msgProviderHost = "规则集下载地址不能是本机或链路本地地�
 // compiler.PublicRuleSetHost on the dialed IP; a blocked dial is cancelled
 // and never returns a connection, so no request is sent (at most a SYN).
 func fetchProvider(ctx context.Context, u *url.URL, ua string) (string, error) {
+	return fetchProviderVia(ctx, u, ua, fetchVia{})
+}
+
+// fetchProviderVia is fetchProvider connecting with via. Through a server
+// the trace hook does not run (no local dial), so publicOnlyDial checks
+// the locally resolved addresses instead and dials the checked IP.
+func fetchProviderVia(ctx context.Context, u *url.URL, ua string, via fetchVia) (string, error) {
 	fctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var blocked atomic.Bool
-	fctx = httptrace.WithClientTrace(fctx, &httptrace.ClientTrace{
-		ConnectStart: func(_, addr string) {
-			h, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				h = addr
-			}
-			if !compiler.PublicRuleSetHost(h) {
-				blocked.Store(true)
-				cancel() // the dial fails once its context is done
-			}
-		},
-	})
-	b, _, err := fetchSubscription(fctx, u, ua)
+	if via.dial != nil {
+		via.dial = publicOnlyDial(via.dial, &blocked)
+	} else {
+		fctx = httptrace.WithClientTrace(fctx, &httptrace.ClientTrace{
+			ConnectStart: func(_, addr string) {
+				h, _, err := net.SplitHostPort(addr)
+				if err != nil {
+					h = addr
+				}
+				if !compiler.PublicRuleSetHost(h) {
+					blocked.Store(true)
+					cancel() // the dial fails once its context is done
+				}
+			},
+		})
+	}
+	b, _, err := fetchSubscriptionVia(fctx, u, ua, via)
 	if blocked.Load() {
 		return "", errors.New(msgProviderHost)
 	}
@@ -407,7 +489,14 @@ func (s *Server) refreshExternal(ctx context.Context, id int64) (model.ExtRefres
 	if ua == "" {
 		ua = st.SubscriptionUA
 	}
-	body, info, err := fetchSubscription(ctx, u, ua)
+	// 下载订阅经由: one tunnel serves the subscription and its providers;
+	// a broken tunnel fails the refresh (never a silent direct download)
+	via, closer, err := s.openFetchVia(ctx, e.FetchServerID)
+	if err != nil {
+		return fail(err)
+	}
+	defer closer.Close()
+	body, info, err := fetchSubscriptionVia(ctx, u, ua, via)
 	if err != nil {
 		return fail(err)
 	}
@@ -431,7 +520,7 @@ func (s *Server) refreshExternal(ctx context.Context, id int64) (model.ExtRefres
 		if provTotal >= maxProviderTotal {
 			return "", fmt.Errorf("规则集总大小超过 %d MB，未下载", maxProviderTotal>>20)
 		}
-		b, err := fetchProvider(pctx, pu2, ua)
+		b, err := fetchProviderVia(pctx, pu2, ua, via)
 		if err != nil {
 			return "", err
 		}

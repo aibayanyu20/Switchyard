@@ -178,6 +178,11 @@ var migrations = []string{
 	ALTER TABLE rule_profiles ADD COLUMN exclude_global TEXT NOT NULL DEFAULT '[]';`,
 	// v0.13: 出口 DNS of self-hosted exit servers ("" = system resolver).
 	`ALTER TABLE relays ADD COLUMN exit_dns TEXT NOT NULL DEFAULT '';`,
+	// v0.13: external subscriptions — 下载订阅经由 (a server's SSH login) and
+	// 节点经由中转机 (relay of their nodes); NULL = direct. Deleting a
+	// referenced server is refused (relayRefParts).
+	`ALTER TABLE external_subs ADD COLUMN fetch_server_id INTEGER;
+	ALTER TABLE external_subs ADD COLUMN nodes_relay_id INTEGER;`,
 }
 
 const (

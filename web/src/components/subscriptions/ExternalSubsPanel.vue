@@ -10,9 +10,11 @@ import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { useNow } from '@/composables/useNow'
 import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { relativeTime } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
+import { viaChips } from '@/utils/fetchVia'
 import { formatTime } from '@/utils/format'
 import { formatBytes } from '@/utils/gateway'
 import { intervalText, userinfoSummary } from '@/utils/subscriptions'
@@ -23,6 +25,8 @@ import QuotaBar from './QuotaBar.vue'
 /** 外部订阅 tab: provider usage, last refresh, counts; 立即更新 / 编辑 / 删除; drag = priority. */
 const store = useSubscriptionsStore()
 const nodesStore = useNodesStore()
+const relays = useRelaysStore()
+void relays.ensure()
 const route = useRoute()
 const now = useNow()
 const loading = ref(false)
@@ -217,6 +221,7 @@ defineExpose({ add })
           <span class="sy-chip">{{ e.importRules ? `${e.ruleCount} 条规则` : '不导入规则' }}</span>
           <span v-if="e.warnCount" class="sy-chip sy-chip-warn">{{ e.warnCount }} 条提示</span>
           <span v-if="e.importRules && e.applyLocal" class="sy-chip sy-chip-plain">规则也用于本机设备</span>
+          <span v-for="c in viaChips(e, relays.relays)" :key="c" class="sy-chip sy-chip-accent">{{ c }}</span>
           <span v-if="e.userinfo && e.userinfo.total" class="text-caption text-sy-faint ml-auto">已用 {{ formatBytes(e.userinfo.upload + e.userinfo.download) }}</span>
         </div>
         <footer class="flex flex-wrap gap-3">

@@ -184,6 +184,11 @@ http/https only, `User-Agent: Settings.subscriptionUa`, 20 s timeout, ≤ 5
 redirects, body ≤ 5 MB (413 beyond), then parses it exactly like `text`.
 Fetch failures → `502 {"error":"订阅下载失败: …"}`.
 
+**v0.13 `fetchServerId`** (download via 我的服务器): New optional field **`fetchServerId`** (number; 0 or absent = download directly). It applies only with `"url"`: the subscription is downloaded **through that server (我的服务器)** using its saved SSH login, and the server resolves the hostname. It is independent of `relayId`, which still means "every imported node goes through this relay".
+
+- 400: the server does not exist, has no saved SSH credentials (`不能经服务器 X 下载订阅：没有保存 SSH 凭据`), or has no confirmed host key.
+- 502: the SSH connection or the download through it failed (`经服务器 X 下载失败：…`, `订阅下载失败（经服务器 X）: …`). The panel **never** falls back to a direct download.
+
 Both responses then also include
 ```json
 "subscription": { "url": "https://…", "upload": 1, "download": 2, "total": 3, "expire": 1767225600, "bytes": 12345 }
@@ -1572,6 +1577,12 @@ Exit-only records keep a generated ss2022 PSK (NOT NULL `psk`) and
 two modes, coexistence, redeploy, protocol changes, secrets and uninstall
 in Docker.
 
+### Deleting a server used by external subscriptions (v0.13)
+
+`DELETE /api/servers/{id}` (and `/api/relays/{id}`, including `?detach=1`) returns **409 `relay_referenced`** while an external subscription uses the server for 下载订阅经由 or 节点经由中转机. The message names the subscriptions, e.g. `服务器 3 仍被引用：被「外部订阅 机场 的下载订阅经由和节点经由中转机」 使用，请先在「外部订阅」里改成直接下载 / 不经过中转`.
+
+Turning off the relay role (PUT /api/servers/{id}) returns 409 `relay_in_use` while an external subscription's `nodesRelayId` points at the server.
+
 ## v0.10 订阅、用量工作台、外部订阅
 
 Design: `docs/plan-servers-subscriptions.md`. All routes below need the
@@ -1712,6 +1723,21 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
 - `GET /api/external-subs/{id}/rules` → `{rules: [{id, position, raw, match|null, group, warning, target}], groups}`.
 - `PUT /api/external-subs/{id}/groups` body `{targets: {"<their group>": "<target>" | ""}}` (`""` = automatic) → `{groups, apply}`.
   `ExtGroup`: `{name, target, auto, hint}`.
+
+**v0.13 download / node routing.** `ExternalSub` has two new fields:
+
+| field | type | meaning |
+|---|---|---|
+| `fetchServerId` | number \| null | 下载订阅经由: the subscription and its rule providers are downloaded through this server's SSH login; null = directly |
+| `nodesRelayId` | number \| null | 节点经由中转机: every node of the subscription uses this relay (`relay_id`); null = the nodes connect directly |
+
+POST/PUT accept both fields: absent = keep, `null` or `0` = direct, N = that server.
+
+- `fetchServerId` needs a server with saved SSH credentials and a confirmed host key (any role).
+- `nodesRelayId` needs a server with the relay role (`服务器 X 没有开启「中转」功能，节点不能经由它`).
+- Changing `nodesRelayId` moves all of the subscription's nodes at once and clears their latency results. New nodes added by a refresh take it as well.
+- When the tunnel cannot be opened, the refresh fails with `经服务器 X 下载失败：…` (recorded as `lastError` / alert `ext_failed`).
+- Rule providers fetched through a server must resolve, on the panel, only to public addresses. Loopback, link-local, private (RFC1918/ULA) and CGNAT addresses are refused with `规则集下载地址不能是本机或链路本地地址`.
 
 Nodes: `extSubId`, `extSubName`, `extRemoved` (vanished from the subscription
 but still referenced: disabled instead of deleted). External nodes are

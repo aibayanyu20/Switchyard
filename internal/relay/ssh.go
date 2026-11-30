@@ -85,6 +85,57 @@ func mismatchErr(got, want string) *Error {
 }
 
 func (sshDialer) Dial(ctx context.Context, t Target, c Credentials, wantFP string) (Executor, string, error) {
+	cl, seen, err := sshConnect(ctx, t, c, wantFP)
+	if err != nil {
+		return nil, seen, err
+	}
+	ex := &sshExecutor{client: cl, done: make(chan struct{})}
+	go ex.keepalive()
+
+	sudoPW := c.SudoPassword
+	if sudoPW == "" && t.AuthType != model.RelayAuthKey {
+		sudoPW = c.Password
+	}
+	if err := ex.detectPrivilege(ctx, t.User, sudoPW); err != nil {
+		ex.Close()
+		return nil, seen, err
+	}
+	return ex, seen, nil
+}
+
+// Tunnel is an SSH connection used only to open TCP connections from the
+// server (下载订阅经由服务器): no commands run, no privilege check.
+type Tunnel struct {
+	client *ssh.Client
+}
+
+// DialContext opens network/addr from the server side; a host name in addr
+// is resolved by the server. It has the net.Dialer.DialContext signature so
+// it can serve as an http.Transport.DialContext.
+func (t *Tunnel) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return t.client.DialContext(ctx, network, addr)
+}
+
+// Close closes the SSH connection (and every connection opened through it).
+func (t *Tunnel) Close() error { return t.client.Close() }
+
+// DialTunnel logs in to t like Dialer.Dial and returns a Tunnel. wantFP
+// must be the trusted host key ("" is refused: a tunnel never trusts on
+// first use).
+func DialTunnel(ctx context.Context, t Target, c Credentials, wantFP string) (*Tunnel, error) {
+	if wantFP == "" {
+		return nil, newErr(CodeInternal, "还没有确认这台服务器的主机指纹，请先在「我的服务器」里完成连接检查")
+	}
+	cl, _, err := sshConnect(ctx, t, c, wantFP)
+	if err != nil {
+		return nil, err
+	}
+	return &Tunnel{client: cl}, nil
+}
+
+// sshConnect dials t, verifies the host key against wantFP ("" = TOFU) and
+// logs in. It returns the seen fingerprint even on failure when known.
+func sshConnect(ctx context.Context, t Target, c Credentials, wantFP string) (*ssh.Client, string, error) {
 	var auths []ssh.AuthMethod
 	switch t.AuthType {
 	case model.RelayAuthKey:
@@ -147,19 +198,7 @@ func (sshDialer) Dial(ctx context.Context, t Target, c Credentials, wantFP strin
 		return nil, seen, newErr(CodeSSHTimeout, "SSH 握手失败：%s（检查地址和 SSH 端口）", truncate(err.Error(), 200))
 	}
 	_ = conn.SetDeadline(time.Time{})
-	cl := ssh.NewClient(cc, chans, reqs)
-	ex := &sshExecutor{client: cl, done: make(chan struct{})}
-	go ex.keepalive()
-
-	sudoPW := c.SudoPassword
-	if sudoPW == "" && t.AuthType != model.RelayAuthKey {
-		sudoPW = c.Password
-	}
-	if err := ex.detectPrivilege(ctx, t.User, sudoPW); err != nil {
-		ex.Close()
-		return nil, seen, err
-	}
-	return ex, seen, nil
+	return ssh.NewClient(cc, chans, reqs), seen, nil
 }
 
 func isTimeout(err error) bool {

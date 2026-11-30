@@ -9,6 +9,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { feedback } from '@/utils/feedback'
+import { viaChips } from '@/utils/fetchVia'
 import { hostPort } from '@/utils/format'
 import { describeCondition } from '@/utils/rules'
 import { subTargetLabel } from '@/utils/subscriptions'
@@ -106,6 +107,10 @@ async function saveGroups() {
         <template v-if="tab === 'nodes'">
           <div class="text-caption text-sy-faint">
             节点跟着订阅自动更新。这里只能看；改名、停用请到「节点」页。
+          </div>
+          <div v-if="viaChips(sub, relays.relays).length" class="sy-row flex-wrap text-caption">
+            <span v-for="c in viaChips(sub, relays.relays)" :key="c" class="sy-chip sy-chip-accent">{{ c }}</span>
+            <span class="text-sy-faint">在「编辑」里修改</span>
           </div>
           <a-empty v-if="!nodes.length" description="这个订阅还没有导入节点" />
           <ul v-else class="sy-esd-list">

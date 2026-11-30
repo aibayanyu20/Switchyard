@@ -4,9 +4,11 @@ import type { Node, Settings } from '@/api/types'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { ApiError, nodesApi, settingsApi } from '@/api'
 import { http } from '@/api/http'
+import FetchServerSelect from '@/components/relays/FetchServerSelect.vue'
 import RelaySelect from '@/components/relays/RelaySelect.vue'
 import AdvancedSection from '@/components/ui/AdvancedSection.vue'
 import { useRelaysStore } from '@/stores/relays'
+import { NODES_DIRECT_LABEL, VIA_HELP } from '@/utils/fetchVia'
 import ImportPreview from './ImportPreview.vue'
 import { defaultImportSource, detectImportInput, importErrorKind, importKindLabel } from './nodeUtils'
 
@@ -26,8 +28,10 @@ const text = ref('')
 const source = ref('')
 /** the last auto-filled 组名 (the user's own edit stops the auto-fill) */
 let autoSource = ''
-/** v0.7: 0 = 不经过中转 */
+/** v0.7: 节点经由中转机, 0 = 不经过中转 */
 const relayId = ref(0)
+/** 下载订阅经由 (URL only): 0 = 直接下载, else a server whose saved SSH login downloads it */
+const fetchServerId = ref(0)
 const kind = computed(() => detectImportInput(text.value))
 const kindLabel = computed(() => importKindLabel(text.value))
 
@@ -69,9 +73,17 @@ function onPaste() {
   pasted = true
 }
 
-function body(): { url: string } | { text: string } {
-  return kind.value === 'url' ? { url: text.value.trim() } : { text: text.value }
+function body(): { url: string, fetchServerId?: number } | { text: string } {
+  if (kind.value !== 'url')
+    return { text: text.value }
+  return fetchServerId.value ? { url: text.value.trim(), fetchServerId: fetchServerId.value } : { url: text.value.trim() }
 }
+
+// a different download path gives a different answer: preview again
+watch(fetchServerId, () => {
+  if (kind.value === 'url' && text.value.trim())
+    void runPreview()
+})
 
 async function runPreview() {
   if (!text.value.trim())
@@ -111,7 +123,11 @@ const errorText = computed(() => {
     case 'empty':
       return '订阅返回了空内容。有些机场要求特定客户端，可在 高级 → 订阅 UA 改成 clash-verge 再试'
     case 'network':
-      return '下载订阅失败：服务器访问不到这个地址'
+      return fetchServerId.value
+        ? '经服务器下载订阅失败（没有改用直接下载）'
+        : hasRelays.value
+          ? '下载订阅失败：面板访问不到这个地址。可在 高级 → 下载订阅经由 选一台服务器再试'
+          : '下载订阅失败：面板访问不到这个地址。在「我的服务器」添加一台国外服务器后，可以经它下载'
     case 'none':
       return '没有识别到节点链接'
     default:
@@ -175,7 +191,7 @@ async function submit() {
     let ids: number[] = []
     if (picked.length === nodes.value.length) {
       const res = kind.value === 'url'
-        ? await nodesApi.importUrl(text.value.trim(), src, relay)
+        ? await nodesApi.importUrl(text.value.trim(), src, relay, fetchServerId.value || null)
         : await nodesApi.import(text.value, src, relay)
       ids = (res.nodes ?? []).map(n => n.id)
     }
@@ -248,11 +264,19 @@ defineExpose({ count, busy: importing, submit })
       </a-form-item>
     </a-form>
 
-    <AdvancedSection ref="advanced" storage-key="node-paste" :title="hasRelays ? '高级：中转机、订阅 UA' : '高级：订阅 UA'">
+    <AdvancedSection ref="advanced" storage-key="node-paste" :title="hasRelays ? '高级：下载方式、中转机、订阅 UA' : '高级：订阅 UA'">
       <a-form layout="vertical">
-        <a-form-item v-if="hasRelays" label="经由中转机">
-          <RelaySelect v-model:value="relayId" none-label="不经过中转" class="w-full sm:w-[280px]" />
-        </a-form-item>
+        <template v-if="hasRelays">
+          <div class="text-caption text-sy-faint mb-3 sy-break">
+            {{ VIA_HELP }}
+          </div>
+          <a-form-item v-if="kind === 'url'" label="下载订阅经由">
+            <FetchServerSelect v-model:value="fetchServerId" class="w-full sm:w-[280px]" />
+          </a-form-item>
+          <a-form-item label="节点经由中转机">
+            <RelaySelect v-model:value="relayId" :none-label="NODES_DIRECT_LABEL" class="w-full sm:w-[280px]" />
+          </a-form-item>
+        </template>
         <a-form-item label="订阅 UA" class="mb-0!">
           <a-auto-complete
             v-model:value="ua"

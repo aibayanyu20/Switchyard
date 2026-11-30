@@ -13,10 +13,19 @@ export const nodesApi = {
   update: (id: number, input: NodeInput) => http.put<{ node: Node, apply: ApplyResult }>(`/nodes/${id}`, input),
   remove: (id: number) => http.del<{ apply: ApplyResult }>(`/nodes/${id}`),
   /** Fetch a subscription URL server-side and preview it. */
-  parseUrl: (url: string) => http.post<ParseResponse>('/nodes/parse', { url }),
-  /** Fetch a subscription URL server-side and import it (source defaults to the URL host). */
-  importUrl: (url: string, source: string, relayId?: number | null) =>
-    http.post<ParseResponse & { apply: ApplyResult }>('/nodes/import', relayId ? { url, source, relayId } : { url, source }),
+  parseUrl: (url: string, fetchServerId?: number | null) =>
+    http.post<ParseResponse>('/nodes/parse', fetchServerId ? { url, fetchServerId } : { url }),
+  /**
+   * Fetch a subscription URL server-side and import it (source defaults to the URL host).
+   * fetchServerId downloads it through that server (下载订阅经由); relayId is where the nodes go.
+   */
+  importUrl: (url: string, source: string, relayId?: number | null, fetchServerId?: number | null) =>
+    http.post<ParseResponse & { apply: ApplyResult }>('/nodes/import', {
+      url,
+      source,
+      ...(relayId ? { relayId } : {}),
+      ...(fetchServerId ? { fetchServerId } : {}),
+    }),
   /** v0.7: relayId is required for 'setRelay' */
   batch: (ids: number[], action: NodeBatchAction, relayId?: number) =>
     http.post<BatchResponse>('/nodes/batch', relayId !== undefined ? { ids, action, relayId } : { ids, action }),

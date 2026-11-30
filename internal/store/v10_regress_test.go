@@ -97,6 +97,7 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 		`ALTER TABLE relays DROP COLUMN info`, `ALTER TABLE relays DROP COLUMN exit_dns`,
 		`ALTER TABLE global_rules DROP COLUMN stage`, `ALTER TABLE devices DROP COLUMN excluded_global`,
 		`ALTER TABLE rule_profiles DROP COLUMN exclude_global`,
+		`ALTER TABLE external_subs DROP COLUMN fetch_server_id`, `ALTER TABLE external_subs DROP COLUMN nodes_relay_id`,
 		fmt.Sprintf(`PRAGMA user_version = %d`, v10b)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -114,6 +115,10 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 	var guess string
 	if err := s2.db.QueryRowContext(ctx, `SELECT guess FROM ext_sub_groups WHERE ext_id=? AND name='Ads'`, e.ID).Scan(&guess); err != nil || guess != "block" {
 		t.Fatalf("guess not backfilled: %q %v", guess, err)
+	}
+	// rows from before 下载订阅经由 / 节点经由中转机 stay direct
+	if got, err := s2.GetExternalSub(ctx, e.ID); err != nil || got.FetchServerID != nil || got.NodesRelayID != nil {
+		t.Fatalf("migrated external sub: %+v %v", got, err)
 	}
 }
 

@@ -494,12 +494,26 @@ func validSubURL(raw string) (*url.URL, error) {
 // fetchSubscription downloads a subscription. It must not be called with
 // s.mu held.
 func fetchSubscription(ctx context.Context, u *url.URL, ua string) (string, subscriptionInfo, error) {
+	return fetchSubscriptionVia(ctx, u, ua, fetchVia{})
+}
+
+// fetchSubscriptionVia is fetchSubscription connecting with via (direct
+// when via.dial is nil). Failures through a server name it.
+func fetchSubscriptionVia(ctx context.Context, u *url.URL, ua string, via fetchVia) (string, subscriptionInfo, error) {
 	info := subscriptionInfo{URL: u.String()}
+	dial := via.dial
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: subFetchTimeout}).DialContext
+	}
+	failed := "订阅下载失败: "
+	if via.server != "" {
+		failed = "订阅下载失败（经服务器 " + via.server + "）: "
+	}
 	cl := &http.Client{
 		Timeout: subFetchTimeout,
 		Transport: &http.Transport{
 			Proxy:               nil, // fetch directly, ignore environment proxies
-			DialContext:         (&net.Dialer{Timeout: subFetchTimeout}).DialContext,
+			DialContext:         dial,
 			TLSHandshakeTimeout: subFetchTimeout,
 			DisableKeepAlives:   true,
 			ForceAttemptHTTP2:   true,
@@ -526,18 +540,18 @@ func fetchSubscription(ctx context.Context, u *url.URL, ua string) (string, subs
 		if isTimeout(err) {
 			cause = "超时（20 秒）"
 		}
-		return "", info, &fetchError{http.StatusBadGateway, "订阅下载失败: " + cause}
+		return "", info, &fetchError{http.StatusBadGateway, failed + cause}
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return "", info, &fetchError{http.StatusBadGateway, "订阅下载失败: 服务器返回 HTTP " + strconv.Itoa(res.StatusCode)}
+		return "", info, &fetchError{http.StatusBadGateway, failed + "服务器返回 HTTP " + strconv.Itoa(res.StatusCode)}
 	}
 	if res.ContentLength > maxSubBody {
 		return "", info, &fetchError{http.StatusRequestEntityTooLarge, "订阅内容超过 5 MB"}
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxSubBody+1))
 	if err != nil {
-		return "", info, &fetchError{http.StatusBadGateway, "订阅下载失败: " + cleanErr(err)}
+		return "", info, &fetchError{http.StatusBadGateway, failed + cleanErr(err)}
 	}
 	if len(data) > maxSubBody {
 		return "", info, &fetchError{http.StatusRequestEntityTooLarge, "订阅内容超过 5 MB"}

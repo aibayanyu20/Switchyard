@@ -1041,6 +1041,7 @@ func (s *Store) ListAlerts(ctx context.Context, all bool) ([]model.Alert, error)
 
 const extCols = `e.id, e.name, e.url_sealed, e.url_hint, e.ua, e.interval_min, e.enabled, e.position, e.import_rules, e.apply_local,
 	e.final_group, e.last_fetch_at, e.last_ok_at, e.last_error, e.last_result, e.userinfo, e.created_at, e.updated_at,
+	e.fetch_server_id, e.nodes_relay_id,
 	(SELECT COUNT(*) FROM nodes n WHERE n.ext_sub_id = e.id),
 	(SELECT COUNT(*) FROM ext_sub_rules r WHERE r.ext_id = e.id AND r.match IS NOT NULL),
 	(SELECT COUNT(*) FROM ext_sub_rules r WHERE r.ext_id = e.id AND r.warning != '')`
@@ -1051,10 +1052,17 @@ func scanExt(sc interface{ Scan(...any) error }) (model.ExternalSub, error) {
 		en, ir, al    int
 		lf, lo        sql.NullString
 		res, ui, c, u string
+		fs, nr        sql.NullInt64
 	)
 	if err := sc.Scan(&e.ID, &e.Name, &e.URLSealed, &e.URLHint, &e.UA, &e.IntervalMin, &en, &e.Position, &ir, &al,
-		&e.FinalGroup, &lf, &lo, &e.LastError, &res, &ui, &c, &u, &e.NodeCount, &e.RuleCount, &e.WarnCount); err != nil {
+		&e.FinalGroup, &lf, &lo, &e.LastError, &res, &ui, &c, &u, &fs, &nr, &e.NodeCount, &e.RuleCount, &e.WarnCount); err != nil {
 		return e, err
+	}
+	if fs.Valid {
+		e.FetchServerID = &fs.Int64
+	}
+	if nr.Valid {
+		e.NodesRelayID = &nr.Int64
 	}
 	e.Enabled, e.ImportRules, e.ApplyLocal = en != 0, ir != 0, al != 0
 	e.LastFetchAt, e.LastOKAt = nullTime(lf), nullTime(lo)
@@ -1105,16 +1113,25 @@ func (s *Store) SaveExternalSub(ctx context.Context, e model.ExternalSub) (model
 		if e.ID == 0 {
 			var pos int
 			_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), -1) + 1 FROM external_subs`).Scan(&pos)
-			res, err := tx.ExecContext(ctx, `INSERT INTO external_subs (name, url_sealed, url_hint, ua, interval_min, enabled, position, import_rules, apply_local, created_at, updated_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?)`, e.Name, e.URLSealed, e.URLHint, e.UA, e.IntervalMin, b2i(e.Enabled), pos, b2i(e.ImportRules), b2i(e.ApplyLocal), t, t)
+			res, err := tx.ExecContext(ctx, `INSERT INTO external_subs (name, url_sealed, url_hint, ua, interval_min, enabled, position, import_rules, apply_local,
+				fetch_server_id, nodes_relay_id, created_at, updated_at)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.Name, e.URLSealed, e.URLHint, e.UA, e.IntervalMin, b2i(e.Enabled), pos, b2i(e.ImportRules), b2i(e.ApplyLocal),
+				relayArg(e.FetchServerID), relayArg(e.NodesRelayID), t, t)
 			if err != nil {
 				return mapUniqueName(err, "外部订阅", e.Name)
 			}
 			e.ID, _ = res.LastInsertId()
 			return nil
 		}
-		q := `UPDATE external_subs SET name=?, ua=?, interval_min=?, enabled=?, import_rules=?, apply_local=?, updated_at=?`
-		args := []any{e.Name, e.UA, e.IntervalMin, b2i(e.Enabled), b2i(e.ImportRules), b2i(e.ApplyLocal), t}
+		var prevRelay sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT nodes_relay_id FROM external_subs WHERE id=?`, e.ID).Scan(&prevRelay); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: external subscription %d", ErrNotFound, e.ID)
+			}
+			return err
+		}
+		q := `UPDATE external_subs SET name=?, ua=?, interval_min=?, enabled=?, import_rules=?, apply_local=?, fetch_server_id=?, nodes_relay_id=?, updated_at=?`
+		args := []any{e.Name, e.UA, e.IntervalMin, b2i(e.Enabled), b2i(e.ImportRules), b2i(e.ApplyLocal), relayArg(e.FetchServerID), relayArg(e.NodesRelayID), t}
 		if e.URLSealed != nil {
 			q += `, url_sealed=?, url_hint=?`
 			args = append(args, e.URLSealed, e.URLHint)
@@ -1130,6 +1147,16 @@ func (s *Store) SaveExternalSub(ctx context.Context, e model.ExternalSub) (model
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET source=? WHERE ext_sub_id=?`, e.Name, e.ID); err != nil {
 			return err
+		}
+		// 节点经由中转机 changed: all its nodes follow (a new path makes the
+		// old delay result meaningless)
+		if prevRelay.Valid != (e.NodesRelayID != nil) || (prevRelay.Valid && prevRelay.Int64 != *e.NodesRelayID) {
+			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=?1,
+				latency_ms=CASE WHEN relay_id IS ?1 THEN latency_ms ELSE NULL END,
+				latency_at=CASE WHEN relay_id IS ?1 THEN latency_at ELSE NULL END
+				WHERE ext_sub_id=?2`, relayArg(e.NodesRelayID), e.ID); err != nil {
+				return mapRelayFK(err, e.NodesRelayID)
+			}
 		}
 		return nil
 	})
@@ -1227,7 +1254,8 @@ func (s *Store) ApplyExtRefresh(ctx context.Context, id int64, r model.ExtRefres
 	var out model.ExtRefreshResult
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		var name string
-		if err := tx.QueryRowContext(ctx, `SELECT name FROM external_subs WHERE id=?`, id).Scan(&name); err != nil {
+		var nodesRelay sql.NullInt64 // new nodes take 节点经由中转机
+		if err := tx.QueryRowContext(ctx, `SELECT name, nodes_relay_id FROM external_subs WHERE id=?`, id).Scan(&name, &nodesRelay); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("%w: external subscription %d", ErrNotFound, id)
 			}
@@ -1287,9 +1315,12 @@ func (s *Store) ApplyExtRefresh(ctx context.Context, id int64, r model.ExtRefres
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO nodes (name, source, protocol, server, port, transport, security, outbound, share_link,
-				enabled, created_at, updated_at, ext_sub_id, ext_key, ext_name) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?,?)`,
+				enabled, created_at, updated_at, ext_sub_id, ext_key, ext_name, relay_id) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`,
 				n.Name, name, node.Protocol, node.Server, node.Port, node.Transport, node.Security, string(node.Outbound), n.ShareLink,
-				t, t, id, n.Key, n.Name); err != nil {
+				t, t, id, n.Key, n.Name, nodesRelay); err != nil {
+				if nodesRelay.Valid {
+					return mapRelayFK(err, &nodesRelay.Int64)
+				}
 				return err
 			}
 			out.Added++

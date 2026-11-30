@@ -1343,6 +1343,10 @@ export interface ExternalSub {
   warnCount: number
   createdAt: string
   updatedAt: string
+  /** 下载订阅经由: server whose SSH login downloads it; null = directly */
+  fetchServerId?: number | null
+  /** 节点经由中转机: relay every node of it uses; null = nodes connect directly */
+  nodesRelayId?: number | null
 }
 
 export interface ExternalSubInput {
@@ -1353,6 +1357,10 @@ export interface ExternalSubInput {
   enabled?: boolean
   importRules?: boolean
   applyLocal?: boolean
+  /** absent = keep, null = directly */
+  fetchServerId?: number | null
+  /** absent = keep, null = nodes connect directly */
+  nodesRelayId?: number | null
 }
 
 export interface ExtGroup {

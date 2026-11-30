@@ -2,10 +2,14 @@
 import type { ExternalSub, ExternalSubInput } from '@/api/types'
 import { computed, reactive, ref, watch } from 'vue'
 import { externalSubsApi } from '@/api'
+import FetchServerSelect from '@/components/relays/FetchServerSelect.vue'
+import RelaySelect from '@/components/relays/RelaySelect.vue'
 import ResponsiveDialog from '@/components/ui/ResponsiveDialog.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { feedback } from '@/utils/feedback'
+import { NODES_DIRECT_LABEL, VIA_HELP, viaChoiceOf, viaPatch } from '@/utils/fetchVia'
 import { INTERVAL_OPTIONS } from '@/utils/subscriptions'
 
 /** 添加 / 编辑外部订阅 (机场订阅): name, URL, UA, interval, 导入规则, 规则也用于本机设备. */
@@ -15,7 +19,13 @@ const emit = defineEmits<{ saved: [s: ExternalSub] }>()
 const store = useSubscriptionsStore()
 const nodesStore = useNodesStore()
 
+const relaysStore = useRelaysStore()
+void relaysStore.ensure()
+const hasServers = computed(() => relaysStore.relays.length > 0)
+
 const draft = reactive({ name: '', url: '', ua: '', intervalMin: 720, importRules: true, applyLocal: true, enabled: true })
+/** 下载订阅经由 / 节点经由中转机; 0 = direct */
+const via = reactive(viaChoiceOf(null))
 const saving = ref(false)
 const submitted = ref(false)
 
@@ -23,6 +33,7 @@ watch(open, (v) => {
   if (!v)
     return
   const s = props.sub
+  Object.assign(via, viaChoiceOf(s))
   draft.name = s?.name ?? ''
   draft.url = ''
   draft.ua = s?.ua ?? ''
@@ -61,6 +72,7 @@ async function submit() {
     importRules: draft.importRules,
     applyLocal: draft.applyLocal,
     enabled: draft.enabled,
+    ...viaPatch({ ...via }, props.sub ? viaChoiceOf(props.sub) : null),
   }
   if (draft.url.trim())
     body.url = draft.url.trim()
@@ -112,6 +124,19 @@ async function submit() {
           <a-input v-model:value="draft.ua" class="mono" placeholder="例如 clash.meta" />
         </a-form-item>
       </div>
+      <template v-if="hasServers">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
+          <a-form-item label="下载订阅经由">
+            <FetchServerSelect v-if="open" v-model:value="via.fetchServerId" />
+          </a-form-item>
+          <a-form-item label="节点经由中转机">
+            <RelaySelect v-model:value="via.nodesRelayId" class="w-full" :none-label="NODES_DIRECT_LABEL" />
+          </a-form-item>
+        </div>
+        <div class="text-caption text-sy-faint -mt-2 mb-4 sy-break">
+          {{ VIA_HELP }}
+        </div>
+      </template>
       <a-form-item class="mb-2!">
         <label class="sy-row cursor-pointer">
           <a-switch v-model:checked="draft.importRules" size="small" />

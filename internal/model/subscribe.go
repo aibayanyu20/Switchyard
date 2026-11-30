@@ -115,6 +115,14 @@ type ExternalSub struct {
 	WarnCount   int             `json:"warnCount"`
 	CreatedAt   time.Time       `json:"createdAt"`
 	UpdatedAt   time.Time       `json:"updatedAt"`
+
+	// FetchServerID (下载订阅经由): download the subscription and its rule
+	// providers through this server's SSH login (nil = directly).
+	FetchServerID *int64 `json:"fetchServerId"`
+	// NodesRelayID (节点经由中转机): every node of the subscription uses
+	// this relay (nodes.relay_id; nil = the nodes connect directly).
+	NodesRelayID *int64 `json:"nodesRelayId"`
+
 	// server-side only
 	URLSealed []byte `json:"-"`
 }

@@ -788,6 +788,11 @@ func relayDeleteConflict(w http.ResponseWriter, in snapshotLike, id int64, detac
 		writeCode(w, http.StatusConflict, "relay_referenced", msg, nil)
 		return true
 	}
+	if parts := extSubsUsing(in.extSubs, id, true, true); len(parts) > 0 {
+		writeCode(w, http.StatusConflict, "relay_referenced",
+			fmt.Sprintf("服务器 %d 仍被引用：被%s 使用，请先在「外部订阅」里改成直接下载 / 不经过中转", id, strings.Join(parts, "、")), nil)
+		return true
+	}
 	if refs := generatedNodeRefs(in, id, nil); len(refs) > 0 {
 		writeCode(w, http.StatusConflict, "inbound_in_use",
 			"这台服务器生成的节点还在被使用："+strings.Join(refs, "；")+"。请先修改这些出口", map[string]any{"refs": refs})
@@ -817,11 +822,36 @@ type snapshotLike struct {
 	global   []model.Rule
 	settings model.Settings
 	relays   []model.Relay
+	extSubs  []model.ExternalSub
 }
 
 func (s *Server) refSnapshot(ctx context.Context) (snapshotLike, error) {
 	in, err := s.snapshot(ctx)
-	return snapshotLike{devices: in.Devices, nodes: in.Nodes, global: in.GlobalRules, settings: in.Settings, relays: in.Relays}, err
+	if err != nil {
+		return snapshotLike{}, err
+	}
+	ext, err := s.st.ListExternalSubs(ctx)
+	return snapshotLike{devices: in.Devices, nodes: in.Nodes, global: in.GlobalRules, settings: in.Settings, relays: in.Relays, extSubs: ext}, err
+}
+
+// extSubsUsing names the external subscriptions that download through
+// server id (fetch) and / or send their nodes via it (nodes), as
+// 「外部订阅 X 的下载订阅经由」 parts.
+func extSubsUsing(subs []model.ExternalSub, id int64, fetch, nodes bool) []string {
+	var parts []string
+	for _, e := range subs {
+		var how []string
+		if fetch && e.FetchServerID != nil && *e.FetchServerID == id {
+			how = append(how, "下载订阅经由")
+		}
+		if nodes && e.NodesRelayID != nil && *e.NodesRelayID == id {
+			how = append(how, "节点经由中转机")
+		}
+		if len(how) > 0 {
+			parts = append(parts, "「外部订阅 "+e.Name+" 的"+strings.Join(how, "和")+"」")
+		}
+	}
+	return parts
 }
 
 func (s *Server) handleDeleteRelay(w http.ResponseWriter, r *http.Request) {

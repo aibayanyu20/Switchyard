@@ -414,6 +414,24 @@ func relayRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) 
 	if err := vrows.Err(); err != nil {
 		return nil, err
 	}
+	erows, err := tx.QueryContext(ctx, `SELECT name, fetch_server_id IS ?1, nodes_relay_id IS ?1 FROM external_subs
+		WHERE fetch_server_id=?1 OR nodes_relay_id=?1 ORDER BY position, id`, id)
+	if err != nil {
+		return nil, err
+	}
+	for erows.Next() {
+		var nm string
+		var fetch, nodes bool
+		if err := erows.Scan(&nm, &fetch, &nodes); err != nil {
+			erows.Close()
+			return nil, err
+		}
+		parts = append(parts, extSubRefPart(nm, fetch, nodes))
+	}
+	erows.Close()
+	if err := erows.Err(); err != nil {
+		return nil, err
+	}
 	st, err := getSettingsQ(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -425,6 +443,19 @@ func relayRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) 
 		parts = append(parts, "旁路由设置「未知设备默认出口」")
 	}
 	return parts, nil
+}
+
+// extSubRefPart names how external subscription name uses a server
+// (下载订阅经由 / 节点经由中转机), in the relayRefParts style.
+func extSubRefPart(name string, fetch, nodes bool) string {
+	var how []string
+	if fetch {
+		how = append(how, "下载订阅经由")
+	}
+	if nodes {
+		how = append(how, "节点经由中转机")
+	}
+	return "「外部订阅 " + name + " 的" + strings.Join(how, "和") + "」"
 }
 
 func (s *Store) deleteRelay(ctx context.Context, id int64, detach bool) error {

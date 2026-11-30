@@ -47,6 +47,9 @@ type importBody struct {
 	Source string `json:"source"`
 	// RelayID (v0.7): every imported node goes through this relay.
 	RelayID *int64 `json:"relayId"`
+	// FetchServerID: download the "url" through this server's SSH login
+	// (下载订阅经由; 0 / absent = directly). It does not touch RelayID.
+	FetchServerID *int64 `json:"fetchServerId"`
 }
 
 // importInput is a decoded parse/import request with the text to parse.
@@ -108,7 +111,24 @@ func (s *Server) decodeImport(w http.ResponseWriter, r *http.Request) (importInp
 	if ua == "" {
 		ua = model.DefaultSettings().SubscriptionUA
 	}
-	text, info, err := fetchSubscription(r.Context(), u, ua)
+	if b.FetchServerID != nil && *b.FetchServerID > 0 {
+		_, msg, err := s.fetchServerProblem(r.Context(), *b.FetchServerID)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return in, false
+		}
+		if msg != "" {
+			writeProblems(w, msg, nil)
+			return in, false
+		}
+	}
+	via, closer, err := s.openFetchVia(r.Context(), b.FetchServerID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return in, false
+	}
+	defer closer.Close()
+	text, info, err := fetchSubscriptionVia(r.Context(), u, ua, via)
 	if err != nil {
 		var fe *fetchError
 		if errors.As(err, &fe) {

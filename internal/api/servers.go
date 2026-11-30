@@ -306,6 +306,9 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 		if names := viaRelayUsers(snap.relays, prev.ID); len(names) > 0 {
 			parts = append(parts, "服务器 "+strings.Join(names, ", ")+" 经过它中转")
 		}
+		if ext := extSubsUsing(snap.extSubs, prev.ID, false, true); len(ext) > 0 {
+			parts = append(parts, strings.Join(ext, "、")+"选了它")
+		}
 		if len(parts) > 0 {
 			writeCode(w, http.StatusConflict, "relay_in_use", "不能关闭中转功能："+strings.Join(parts, "；"), nil)
 			return true

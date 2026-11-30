@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"switchyard/internal/model"
 	"switchyard/internal/relay"
 	"switchyard/internal/runtime"
 	"switchyard/internal/store"
@@ -80,6 +81,9 @@ type Server struct {
 	sealer      *relay.Sealer
 	bin         *relay.Cache
 	relayHealth time.Duration // health-check interval (tests shorten it)
+	// serverTunnel opens a TCP tunnel through a server's saved SSH login
+	// for 下载订阅经由 (default sshServerTunnel; tests replace it).
+	serverTunnel func(ctx context.Context, rl model.Relay) (dialFunc, io.Closer, error)
 
 	// mu serialises every mutation together with the apply that follows it.
 	mu sync.Mutex
@@ -128,7 +132,7 @@ func New(opts Options) *Server {
 	} else if d, err := os.MkdirTemp("", "switchyard-relay-bin-*"); err == nil {
 		binDir = d
 	}
-	return &Server{
+	srv := &Server{
 		jobs:          relay.NewJobStore(),
 		dialer:        relay.NewSSHDialer(),
 		sealer:        sealer,
@@ -152,6 +156,8 @@ func New(opts Options) *Server {
 		subPort:       opts.SubPort,
 		usageEvery:    usagePullInterval,
 	}
+	srv.serverTunnel = srv.sshServerTunnel
+	return srv
 }
 
 // Handler returns the root handler (API + static UI).
