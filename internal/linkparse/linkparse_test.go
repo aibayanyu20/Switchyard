@@ -173,6 +173,30 @@ func TestVMess(t *testing.T) {
 		{name: "h2 url base64", input: "vmess://" + b64url(`{"v":"2","ps":"h2","add":"h.example.com","port":"443","id":"`+testUUID+`","net":"h2","host":"h.example.com","path":"/p","tls":"tls"}`),
 			want: []want{{"h2", "vmess", "h.example.com", 443, "http", "tls", nil}}},
 		{name: "bad base64", input: "vmess://!!!notbase64", errs: []int{1}},
+		// Shadowrocket / Kitsunebi: base64("cipher:uuid@host:port") + query
+		{name: "shadowrocket tcp", input: "vmess://" + b64url("auto:"+testUUID+"@nat-us.example.top:21952") + "?path=/&remarks=%E8%BF%9E%E9%80%9A%E6%B5%8B%E8%AF%95&udp=1&alterId=0",
+			want: []want{{"连通测试", "vmess", "nat-us.example.top", 21952, "", "", map[string]any{"uuid": testUUID, "security": "auto", "alter_id": nil, "transport": nil, "tls": nil}}}},
+		{name: "shadowrocket ws tls", input: "vmess://" + b64("aes-128-gcm:"+testUUID+"@vm.example.com:443") + "?remarks=WS&obfs=websocket&obfsParam=cdn.example.com&path=/ws&tls=1&peer=sni.example.com&alterId=0&allowInsecure=1",
+			want: []want{{"WS", "vmess", "vm.example.com", 443, "ws", "tls", map[string]any{"security": "aes-128-gcm", "transport.path": "/ws", "transport.headers.Host": "cdn.example.com", "tls.server_name": "sni.example.com", "tls.insecure": true}}}},
+		{name: "shadowrocket obfsParam json", input: "vmess://" + b64("auto:"+testUUID+"@vm.example.com:80") + "?obfs=websocket&obfsParam=%7B%22Host%22%3A%22h.example.com%22%7D&path=/x#frag-name",
+			want: []want{{"frag-name", "vmess", "vm.example.com", 80, "ws", "", map[string]any{"transport.headers.Host": "h.example.com"}}}},
+		{name: "kitsunebi grpc no cipher", input: "vmess://" + b64(testUUID+"@[2001:db8::1]:8443") + "?network=grpc&path=svc&tls=1&remark=g",
+			want: []want{{"g", "vmess", "2001:db8::1", 8443, "grpc", "tls", map[string]any{"transport.service_name": "svc"}}}},
+		{name: "v2rayN json with trailing query", input: vmessLink(map[string]any{"v": "2", "add": "j.example.com", "port": "443", "id": testUUID, "aid": "0", "net": "tcp"}) + "?remarks=JQ",
+			want: []want{{"JQ", "vmess", "j.example.com", 443, "", "", nil}}},
+		{name: "shadowrocket bad port", input: "vmess://" + b64("auto:"+testUUID+"@h.example.com:0") + "?remarks=x", errs: []int{1}},
+		{name: "decoded neither json nor uri", input: "vmess://" + b64("hello world"), errs: []int{1}},
+		{name: "kitsunebi wsPath wsHost", input: "vmess://" + b64("auto:"+testUUID+"@h.example.com:443") + "?network=ws&wspath=/w&wsHost=w.example.com&tls=1&aid=0&remark=k",
+			want: []want{{"k", "vmess", "h.example.com", 443, "ws", "tls", map[string]any{"transport.path": "/w", "transport.headers.Host": "w.example.com", "tls.server_name": "w.example.com"}}}},
+		// vmess://BASE64/?… for every unpadded length (len%4 = 2, 3, 0)
+		{name: "slash before query len2", input: "vmess://" + b64url("auto:"+testUUID+"@h.example:443") + "/?remarks=a",
+			want: []want{{"a", "vmess", "h.example", 443, "", "", nil}}},
+		{name: "slash before query len3", input: "vmess://" + b64url("auto:"+testUUID+"@h.example:4430") + "/?remarks=b",
+			want: []want{{"b", "vmess", "h.example", 4430, "", "", nil}}},
+		{name: "slash before query len0", input: "vmess://" + b64url("auto:"+testUUID+"@h.example:44300") + "/?remarks=c",
+			want: []want{{"c", "vmess", "h.example", 44300, "", "", nil}}},
+		{name: "json slash before query", input: "vmess://" + b64url(`{"v":"2","ps":"js","add":"j.example.com","port":"443","id":"`+testUUID+`","net":"tcp"}`) + "/?remarks=x",
+			want: []want{{"js", "vmess", "j.example.com", 443, "", "", nil}}},
 	})
 }
 

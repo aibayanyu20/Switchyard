@@ -360,7 +360,9 @@ func anytlsSpec(l *rawLink) (*spec, error) {
 }
 
 // ---------------------------------------------------------------------------
-// vmess (v2rayN base64 JSON)
+// vmess: v2rayN (base64 JSON) and Shadowrocket / Kitsunebi
+// (base64 "cipher:uuid@host:port" + query, e.g.
+// vmess://YXV0bzp1dWlkQGhvc3Q6NDQz?remarks=x&obfs=websocket&path=/&tls=1)
 // ---------------------------------------------------------------------------
 
 func parseVMess(line string) (model.Node, error) {
@@ -369,9 +371,28 @@ func parseVMess(line string) (model.Node, error) {
 	if i := strings.Index(body, "#"); i >= 0 {
 		body, frag = body[:i], unescape(body[i+1:])
 	}
+	// the base64 alphabets have no '?': anything after it is a query
+	var q query
+	if i := strings.Index(body, "?"); i >= 0 {
+		body, q = body[:i], parseQuery(body[i+1:])
+	}
 	b, err := decodeB64(body)
+	if trimmed := strings.TrimSuffix(body, "/"); trimmed != body {
+		// vmess://BASE64/?…: '/' is also a base64 character, and lenient
+		// decoding turns it into a junk trailing byte instead of an error,
+		// so decode both and keep the one whose content makes sense
+		if tb, terr := decodeB64(trimmed); terr == nil && (err != nil || !vmessPayloadOK(b) && vmessPayloadOK(tb)) {
+			b, err = tb, nil
+		}
+	}
 	if err != nil {
 		return model.Node{}, errors.New("vmess 链接不是有效的 base64")
+	}
+	if dec := strings.TrimSpace(string(b)); !strings.HasPrefix(dec, "{") {
+		return parseVMessURI(dec, q, frag, line)
+	}
+	if frag == "" {
+		frag = q.get("remarks", "remark")
 	}
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil {
@@ -413,6 +434,93 @@ func parseVMess(line string) (model.Node, error) {
 		s.ALPN = splitList(g("alpn"))
 		s.FP = g("fp")
 		s.Insecure = anyBool(m["allowInsecure"]) || anyBool(m["skip-cert-verify"])
+	}
+	return s.node(line)
+}
+
+// vmessPayloadOK reports whether a decoded vmess body is a JSON object or a
+// "[cipher:]uuid@host:port" with a numeric port.
+func vmessPayloadOK(b []byte) bool {
+	d := strings.TrimSpace(string(b))
+	if strings.HasPrefix(d, "{") {
+		return json.Valid([]byte(d))
+	}
+	at := strings.LastIndex(d, "@")
+	if at < 0 {
+		return false
+	}
+	_, p, err := net.SplitHostPort(d[at+1:])
+	if err != nil {
+		return false
+	}
+	_, err = strconv.Atoi(p)
+	return err == nil
+}
+
+// parseVMessURI parses the Shadowrocket / Kitsunebi vmess form: dec is the
+// decoded "cipher:uuid@host:port" (cipher optional), q the query.
+func parseVMessURI(dec string, q query, frag, line string) (model.Node, error) {
+	at := strings.LastIndex(dec, "@")
+	if at < 0 {
+		return model.Node{}, errors.New("vmess 链接内容既不是 JSON，也不是 加密方式:UUID@地址:端口")
+	}
+	user, hostport := dec[:at], dec[at+1:]
+	cipher, uuid, ok := strings.Cut(user, ":")
+	if !ok {
+		cipher, uuid = "", user
+	}
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(hostport))
+	if err != nil {
+		return model.Node{}, fmt.Errorf("vmess 地址无效: %s", hostport)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return model.Node{}, fmt.Errorf("端口无效: %s", portStr)
+	}
+	s := &spec{Type: "vmess", Name: q.get("remarks", "remark", "name"), Server: host, Port: port,
+		UUID: strings.TrimSpace(uuid), Security: strings.TrimSpace(cipher)}
+	if s.Name == "" {
+		s.Name = frag
+	}
+	if aid := q.get("alterid", "aid"); aid != "" {
+		s.AlterID, _ = strconv.Atoi(aid)
+	}
+	netw := q.get("obfs", "network", "net", "type")
+	n, ok := normNet(netw)
+	if !ok {
+		return model.Node{}, fmt.Errorf("不支持的传输层: %s", netw)
+	}
+	s.Net = n
+	// Shadowrocket obfsParam is the Host header, plain or JSON {"Host": …}
+	hostKeys := []string{"obfsparam", "host", "wshost", "ws.host"} // Kitsunebi: wsHost / wsPath
+	host2 := q.get(hostKeys...)
+	if strings.HasPrefix(strings.TrimSpace(host2), "{") {
+		var hm map[string]any
+		host2 = ""
+		if json.Unmarshal([]byte(q.get(hostKeys...)), &hm) == nil {
+			host2 = anyString(hm["Host"])
+			if host2 == "" {
+				host2 = anyString(hm["host"])
+			}
+		}
+	}
+	switch s.Net {
+	case "": // plain TCP: path / host only matter to a transport
+	case "grpc":
+		s.ServiceName = q.get("servicename", "path")
+	default:
+		s.Path = q.get("path", "wspath", "ws.path")
+		s.Host = splitList(host2)
+	}
+	if q.bool("tls") || strings.EqualFold(q.get("security"), "tls") {
+		s.TLS = true
+		s.SNI = q.get("peer", "sni")
+		if s.SNI == "" && len(s.Host) > 0 {
+			s.SNI = s.Host[0]
+		}
+		s.ALPN = splitList(q.get("alpn"))
+		s.FP = q.get("fp")
+		s.Insecure = q.bool("allowinsecure", "insecure", "skip-cert-verify")
 	}
 	return s.node(line)
 }
