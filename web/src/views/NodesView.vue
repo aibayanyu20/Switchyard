@@ -30,7 +30,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 import { notifyBatch } from '@/utils/batch'
-import { matchNodeFilter, nodeUsage } from '@/utils/cards'
+import { matchNodeFilter, nodeUsage, selectAllState, toggleIds } from '@/utils/cards'
 import { feedback } from '@/utils/feedback'
 import { layeredNodeRefs } from '@/utils/layers'
 import { matchRelayFilter } from '@/utils/relay'
@@ -162,6 +162,11 @@ const filtered = computed(() => {
 })
 const visibleIds = computed(() => filtered.value.map(n => n.id))
 const groups = computed(() => groupNodesBySource(filtered.value))
+// 按分组勾选: per-group checkbox state (a group only holds visible nodes)
+const groupSel = computed(() => new Map(groups.value.map(g => [g.source, selectAllState(g.nodes.map(n => n.id), selected.value)])))
+function selectGroup(list: Node[], on: boolean) {
+  selected.value = toggleIds(selected.value, list.map(n => n.id), on)
+}
 const extraFilters = computed(() => [source.value, protocol.value, relayFilter.value].filter(v => v !== undefined && v !== 'all').length)
 
 // collapsed group headers (by source)
@@ -398,6 +403,13 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
     <template v-else-if="shownView === 'card'">
       <section v-for="g in groups" :key="g.source" class="sy-ng">
         <header class="sy-ng-head">
+          <a-checkbox
+            :checked="groupSel.get(g.source)?.checked"
+            :indeterminate="groupSel.get(g.source)?.indeterminate"
+            :aria-label="`选择分组「${g.label}」的全部 ${g.nodes.length} 个节点`"
+            class="sy-ng-check"
+            @change="(e: any) => selectGroup(g.nodes, !!e.target.checked)"
+          />
           <button
             type="button"
             class="sy-ng-toggle"
@@ -433,6 +445,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
       <NodeTable
         v-model:selected="selected"
         :nodes="filtered"
+        :groups="groups"
         :loading="loading"
         :busy-id="busyId"
         :testing="testing"
@@ -461,6 +474,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
   gap: 8px;
   min-width: 0;
 }
+.sy-ng-check { flex: none; }
 .sy-ng-toggle {
   display: inline-flex;
   align-items: center;

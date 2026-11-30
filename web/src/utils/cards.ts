@@ -238,6 +238,23 @@ export function selectAllState(visible: readonly number[], selected: readonly nu
   return { checked: visible.length > 0 && n === visible.length, indeterminate: n > 0 && n < visible.length }
 }
 
+/** selected with `ids` added (on) or removed (off); keeps the existing order, no duplicates */
+export function toggleIds(selected: readonly number[], ids: readonly number[], on: boolean): number[] {
+  if (!on) {
+    const drop = new Set(ids)
+    return selected.filter(id => !drop.has(id))
+  }
+  const have = new Set(selected)
+  const out = [...selected]
+  for (const id of ids) {
+    if (!have.has(id)) {
+      have.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
 export type ChipTone = 'accent' | 'ok' | 'warn' | 'bad' | 'signal' | 'plain'
 
 /** Chip color per protocol, so a mixed list is easy to scan. */

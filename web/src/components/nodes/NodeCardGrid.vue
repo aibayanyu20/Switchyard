@@ -28,7 +28,7 @@ function setSelected(id: number, on: boolean) {
 </script>
 
 <template>
-  <div class="sy-card-grid">
+  <div class="nt-grid">
     <NodeCard
       v-for="n in nodes"
       :key="n.id"
@@ -39,6 +39,7 @@ function setSelected(id: number, on: boolean) {
       :busy="busyId === n.id"
       :now="now"
       :show-rules="advanced || !!n.rules?.length"
+      :selecting="selected.length > 0"
       @update:selected="v => setSelected(n.id, v)"
       @edit="emit('edit', n)"
       @remove="emit('remove', n)"
@@ -49,3 +50,12 @@ function setSelected(id: number, on: boolean) {
     />
   </div>
 </template>
+
+<style scoped>
+/* compact tiles: 2 columns on a laptop, more on wide screens, 1 on phones */
+.nt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+</style>

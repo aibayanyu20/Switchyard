@@ -140,6 +140,16 @@ test('batchFailures and selectAllState', () => {
   assert.deepEqual(selectAllState([1, 2], [5]), { checked: false, indeterminate: false })
 })
 
+test('toggleIds (select a whole group)', async () => {
+  const { toggleIds } = await import('../src/utils/cards.ts')
+  assert.deepEqual(toggleIds([3, 1], [1, 2, 4], true), [3, 1, 2, 4])
+  assert.deepEqual(toggleIds([3, 1, 2], [1, 2], false), [3])
+  assert.deepEqual(toggleIds([3], [], true), [3])
+  assert.deepEqual(toggleIds([], [5, 5], true), [5])
+  // another group's selection is untouched
+  assert.deepEqual(toggleIds([7, 8], [1, 2], false), [7, 8])
+})
+
 test('protocolTone', async () => {
   const { protocolTone } = await import('../src/utils/cards.ts')
   assert.equal(protocolTone('VLESS'), 'accent')
