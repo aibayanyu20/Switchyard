@@ -297,6 +297,14 @@ func (s *Store) SetNodesRelay(ctx context.Context, ids []int64, relayID *int64) 
 // creating it on first use. It marks relays deployed by this instance.
 func (s *Store) InstanceID(ctx context.Context) (string, error) { return s.instanceID(ctx) }
 
+// ClashSecret returns the sing-box Clash API secret, generated once (48 hex
+// characters) and kept in the database: the same database then compiles to
+// the same config bytes on every start, so a restarted switchyard can adopt
+// the sing-box it left running instead of restarting it.
+func (s *Store) ClashSecret(ctx context.Context) (string, error) {
+	return s.kvGetOrCreate(ctx, kvClashSecret, 24)
+}
+
 // --- 我的服务器 (self-hosted servers, v0.9) ---
 
 // SetServerConfig writes the desired exit configuration of server id (role,

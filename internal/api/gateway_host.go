@@ -299,7 +299,18 @@ func (h *hostEnv) preflight(ctx context.Context, g model.GatewaySettings, sbVers
 		add(model.CheckNftables, "nftables 内核支持", model.PreflightOK, "nf_tables、nfnetlink_queue 可用", "")
 	} else {
 		add(model.CheckNftables, "nftables 内核支持", model.PreflightWarn, "未检测到 "+strings.Join(missing, "、")+"（也可能是编译进内核、无法探测）",
-			"执行：sudo modprobe nf_tables nfnetlink_queue\n不需要安装 nft 命令；sing-box 直接通过 netlink 配置 nftables")
+			"执行：sudo modprobe nf_tables nfnetlink_queue\nsing-box 直接通过 netlink 配置 nftables，旁路由本身不需要 nft 命令；断网保护需要 nft 命令（见「断网保护」一项）")
+	}
+	// 断网保护 installs its table through the nft command (internal/guard).
+	const ksTitle = "断网保护 (nft 命令)"
+	switch _, nftErr := h.lookPath("nft"); {
+	case !g.KillSwitchOn():
+		add(model.CheckKillSwitch, ksTitle, model.PreflightOK, "断网保护已关闭", "")
+	case nftErr != nil:
+		add(model.CheckKillSwitch, ksTitle, model.PreflightWarn, "没有找到 nft 命令：sing-box 停止时局域网设备会直连上网，断网保护无法生效",
+			"断网保护需要 nft 命令：sudo apt install nftables（Alpine：apk add nftables；Fedora/CentOS：sudo dnf install nftables）\n装好后在旁路由页点断网保护旁的「重试」；不需要时可以关闭断网保护")
+	default:
+		add(model.CheckKillSwitch, ksTitle, model.PreflightOK, "nft 可用", "")
 	}
 
 	fw := h.firewall(ctx)

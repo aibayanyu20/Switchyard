@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"switchyard/internal/guard"
 	"switchyard/internal/model"
 	"switchyard/internal/relay"
 	"switchyard/internal/runtime"
@@ -74,6 +75,9 @@ type Server struct {
 	// gw is the in-memory gateway runtime state (v0.5).
 	host *hostEnv
 	gw   gatewayRuntime
+	// guard is the 断网保护 nftables guard (tests replace it), ks its state.
+	guard *guard.Guard
+	ks    killSwitchRuntime
 
 	// Relays (中转机, v0.7): in-memory jobs, the SSH dialer (tests replace
 	// it), the credential sealer and the sing-box tarball cache.
@@ -154,6 +158,7 @@ func New(opts Options) *Server {
 		act:           newActivityTracker(),
 		activityEvery: activityInterval,
 		host:          realHost(),
+		guard:         guard.New(),
 		st:            opts.Store,
 		rt:            opts.Runtime,
 		clash:         opts.ClashAPI,

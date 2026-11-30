@@ -86,7 +86,7 @@ func (s *Server) gatewayState(g model.GatewaySettings) model.GatewayState {
 	active, errMsg, _ := s.gw.get()
 	lan := s.host.detectLAN(g)
 	st := model.GatewayState{Enabled: g.Enabled, Active: active, LANInterface: lan.iface,
-		LANCIDRs: lan.cidrs, ServerIP: lan.serverIP}
+		LANCIDRs: lan.cidrs, ServerIP: lan.serverIP, KillSwitch: s.killSwitchState(g)}
 	if g.Enabled && !active {
 		st.Error = errMsg
 		if st.Error == "" {

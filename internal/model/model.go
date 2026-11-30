@@ -890,7 +890,15 @@ type GatewaySettings struct {
 	// TunAddress: IPv4 /30 (or /29…/24) of the tun interface. "" = default.
 	// Must not overlap LANCIDRs or any device SourceIPs.
 	TunAddress string `json:"tunAddress"`
+	// KillSwitch (断网保护): while gateway mode is enabled, LAN clients get
+	// no internet instead of going out directly whenever sing-box is down
+	// (restart, upgrade, crash). nil (absent in stored JSON / in a PUT) =
+	// on; filled to true/false on read. Use KillSwitchOn.
+	KillSwitch *bool `json:"killSwitch"`
 }
+
+// KillSwitchOn reports the effective 断网保护 switch (nil = on).
+func (g GatewaySettings) KillSwitchOn() bool { return g.KillSwitch == nil || *g.KillSwitch }
 
 // DefaultGatewaySettings returns the per-field defaults.
 func DefaultGatewaySettings() GatewaySettings {
@@ -902,6 +910,7 @@ func DefaultGatewaySettings() GatewaySettings {
 		UnknownOutbound: OutboundDirect,
 		RemoteDNS:       GatewayDefaultRemoteNS,
 		TunAddress:      GatewayDefaultTunAddr,
+		KillSwitch:      new(true),
 	}
 }
 
@@ -924,6 +933,9 @@ func FillGatewayDefaults(g *GatewaySettings) {
 	if g.TunAddress == "" {
 		g.TunAddress = def.TunAddress
 	}
+	if g.KillSwitch == nil {
+		g.KillSwitch = def.KillSwitch
+	}
 }
 
 // PreflightStatus of one host check.
@@ -943,6 +955,7 @@ const (
 	CheckIPForward     = "ip_forward"     // fail: /proc/sys/net/ipv4/ip_forward != 1
 	CheckIPv6Forward   = "ipv6_forward"   // ok (informational): IPv6 forwarding is not needed (v0.5 captures IPv4 only) and turning it on disables kernel RA/SLAAC
 	CheckNftables      = "nftables"       // warn: nf_tables / nfnetlink_queue not visible in /sys/module or /proc/modules
+	CheckKillSwitch    = "kill_switch"    // warn: 断网保护 on but the nft command is missing (the guard cannot be installed); ok when off or nft found
 	CheckForwardPolicy = "forward_policy" // warn: FORWARD policy DROP (iptables/nft/ufw/docker) without an ACCEPT for sy-tun0; warn "无法检测" if no tool
 	CheckInputPolicy   = "input_policy"   // warn: INPUT policy DROP (ufw/firewalld/nft) without accepting DNAT'ed (auto_redirect) connections; captured TCP would time out
 	CheckSingbox       = "singbox"        // fail: sing-box missing or version < 1.14.0
@@ -978,6 +991,20 @@ type GatewayState struct {
 	LANInterface string   `json:"lanInterface"` // resolved
 	LANCIDRs     []string `json:"lanCidrs"`     // resolved
 	ServerIP     string   `json:"serverIp"`     // resolved
+	// KillSwitch is the 断网保护 state (v0.14).
+	KillSwitch KillSwitchState `json:"killSwitch"`
+}
+
+// KillSwitchState reports the 断网保护 nftables guard.
+type KillSwitchState struct {
+	// Wanted: gateway mode enabled and the switch on.
+	Wanted bool `json:"wanted"`
+	// Active: the guard table was installed by the last apply.
+	Active bool `json:"active"`
+	// Error: why Wanted && !Active (Chinese); "" otherwise.
+	Error string `json:"error"`
+	// LANCIDRs: the client networks the guard protects ([] if none).
+	LANCIDRs []string `json:"lanCidrs"`
 }
 
 // DiscoveredClient is a LAN source seen on captured traffic that belongs to

@@ -42,6 +42,37 @@ func (m *Manager) Start(ctx context.Context) error { return m.start(ctx) }
 // Stop stops the child process (SIGTERM, then SIGKILL after 5s).
 func (m *Manager) Stop() error { return m.stop() }
 
+// Adopt (boot, before the first Apply) takes over a sing-box left running
+// by the previous switchyard instead of killing it: only when the pidfile
+// names a live sing-box run of WorkDir/config.json, started from the same
+// binary file (Linux /proc/<pid>/exe; never on other systems), whose Clash
+// API answers with Options.Secret. An adopted process is watched like a
+// child (auto-restart when it dies) and Stop terminates it. A following
+// Apply of byte-identical config is then a no-op; anything else restarts
+// it as usual. why explains a refusal ("" when there was nothing to adopt).
+func (m *Manager) Adopt() (adopted bool, why string) { return m.adopt() }
+
+// Detach forgets the running sing-box without stopping it and keeps the
+// pidfile, so the next switchyard can Adopt it (handover on upgrade). When
+// a sing-box was running it also writes WorkDir/detached (for Reap) and
+// WorkDir/sing-box.log.off (where Adopt resumes forwarding its output).
+func (m *Manager) Detach() { m.detach() }
+
+// HandoverRequested reports whether WorkDir/handover exists and was written
+// (by install.sh, content `date +%s`) within HandoverMaxAge of now.
+func (m *Manager) HandoverRequested(now time.Time) bool { return m.handoverRequested(now) }
+
+// ClearHandover removes the handover marker.
+func (m *Manager) ClearHandover() { m.clearHandover() }
+
+// Reap is the unit's ExecStopPost ("switchyard reap-sing-box"), run after
+// switchyard ended: a fresh WorkDir/detached marker (written by Detach)
+// is consumed and sing-box left running; otherwise the pidfile's sing-box
+// (only a live process running WorkDir/config.json) gets SIGTERM, then
+// SIGKILL after grace, and Reap waits until it is gone. It returns what it
+// did, for the journal. Only Options.WorkDir is used.
+func (m *Manager) Reap(grace time.Duration) string { return m.reap(time.Now(), grace) }
+
 type Status struct {
 	Available bool      `json:"available"`
 	Version   string    `json:"version"`

@@ -8,6 +8,7 @@ import type {
   DeviceActivity,
   DeviceInput,
   DiscoveredClient,
+  GatewaySettings,
   GatewayState,
   OutboundRef,
   PreflightCheck,
@@ -622,6 +623,41 @@ export function gatewayStatusText(st: Pick<GatewayState, 'enabled' | 'active' | 
   if (st.active)
     return { tone: 'ok', text: '运行中' }
   return { tone: 'warn', text: st.error ? `已开启但未生效：${st.error}` : '已开启但未生效' }
+}
+
+/** One-line explanation under the 断网保护 switch. */
+export const KILL_SWITCH_HINT = 'Switchyard 重启、升级或异常退出时，局域网设备会断网而不是直接连出去'
+
+/**
+ * Status line of the 断网保护 switch. `settings.killSwitch` absent = on (server default);
+ * `state` is GatewayState.killSwitch (absent on older servers → no status).
+ * Every 'warn' status offers 「重试」 (re-apply): e.g. after installing nftables the
+ * guard is only installed by the next apply.
+ */
+export function killSwitchStatus(
+  settings: Pick<GatewaySettings, 'enabled' | 'killSwitch'> | null | undefined,
+  state: Pick<GatewayState, 'killSwitch'> | null | undefined,
+): { tone: 'ok' | 'warn' | 'off', label: string, detail: string } {
+  const ks = state?.killSwitch
+  const on = settings?.killSwitch !== false
+  if (!on || !settings?.enabled) {
+    // A failed removal leaves LAN clients blocked: say so.
+    if (ks && !ks.wanted && ks.active && ks.error)
+      return { tone: 'warn', label: '没有关闭', detail: ks.error }
+    if (!on)
+      return { tone: 'off', label: '已关闭', detail: 'Switchyard 重启或升级时，局域网设备会直接连出去（不经过代理）' }
+    return { tone: 'off', label: '未生效', detail: '开启旁路由后生效' }
+  }
+  if (!ks)
+    return { tone: 'off', label: '', detail: '' }
+  if (ks.active && !ks.error)
+    return { tone: 'ok', label: '已生效', detail: '' }
+  return { tone: 'warn', label: '没有生效', detail: ks.error || '等待下一次应用配置' }
+}
+
+/** Whether the 断网保护 status line offers 「重试」 (re-apply). */
+export function killSwitchCanRetry(s: Pick<ReturnType<typeof killSwitchStatus>, 'tone'>): boolean {
+  return s.tone === 'warn'
 }
 
 /** Apply banner content for a gateway apply that fell back to proxy-only, or null. */

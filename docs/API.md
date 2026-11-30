@@ -671,6 +671,18 @@ MAC, one global rule `example.org → node-3`, policy allow → direct):
 ```
 (The research prototype's exact file: `/private/tmp/sy-v5-proto/final.json`.)
 
+### 断网保护 / kill switch (v0.14)
+
+`GatewaySettings.killSwitch` (boolean, default `true`; absent in stored data or in a PUT = `true`).
+
+- While gateway mode is `enabled` and `killSwitch` is true, Switchyard keeps an nftables table `inet switchyard_guard` with one forward-hook chain (priority filter - 5): `iifname "sy-tun0" accept; oifname "sy-tun0" accept; ether daddr != { <host MACs> } accept; ip saddr { <sources> } ip daddr != { 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/4, 240/4 } counter drop`.
+  - sources = the resolved LAN CIDRs ∪ every registered device's IPv4 source prefixes (enabled or not); IPv6 is ignored.
+  - host MACs (re-read on every install) exempt frames that were only bridged (br_netfilter hosts), so only traffic routed by this host is dropped.
+- Installed / replaced atomically (`nft -f -`) on every apply, including at boot and while gateway mode is requested but not active; removed only when gateway mode or `killSwitch` is turned off. Stopping, restarting, crashing or upgrading the service never removes it. A rollback to an older version removes it (`install.sh`), and so do `--no-gateway` and uninstall.
+- Needs the `nft` command and CAP_NET_ADMIN; problems never fail the apply.
+- `GET /api/status` → `gateway.killSwitch`: `{wanted, active, error, lanCidrs}` (`lanCidrs` = the protected sources; `error` is Chinese, e.g. 没有找到 nft 命令…).
+- Preflight check `kill_switch` (after `nftables`): warn when 断网保护 is on and `nft` is missing. The `nftables` check notes that sing-box itself does not need the nft command.
+
 ### Apply: preflight gating and fallback
 
 `applyLocked` when `gateway.enabled`:
@@ -1817,3 +1829,13 @@ After the restart all sessions are gone (401): log in again.
 - only in `panel` mode;
 - each version is tried automatically once;
 - versions that failed or were rolled back are never retried automatically.
+
+## sing-box handover on upgrade (v0.14)
+
+- The Clash API secret is generated once and kept in the database (kv `clash_secret`), so the same data compiles to identical config bytes on every start.
+- Before stopping the service for an install / upgrade, `install.sh` writes `<data>/sing-box/handover` (unix time, valid 5 minutes) as the service user. On SIGTERM with a fresh marker switchyard leaves sing-box running (writes `<data>/sing-box/detached` and the log offset `sing-box.log.off`) instead of stopping it.
+- At boot switchyard adopts a running sing-box when the pidfile process runs our `config.json` (Linux: `/proc/<pid>/cmdline`, no `ps` needed), from the same binary file (`/proc/<pid>/exe`, not replaced) and answers the Clash API with our secret. If the compiled config equals the running one, the boot apply is a no-op; otherwise sing-box restarts once.
+- The systemd unit uses `KillMode=process` and `TimeoutStopSec=30`. After every stop it runs `switchyard reap-sing-box -data <data>` (service user): a fresh `detached` marker leaves sing-box for the next start; otherwise a leftover sing-box running our config (after a crash, OOM or stop timeout) is stopped. The 旁路由 cleanup hook `gateway-forward.sh cleanup <data>` keeps `table inet sing-box` while our sing-box still runs.
+- sing-box output goes to `<data>/sing-box/sing-box.log` (truncated beyond 8 MB) and is forwarded to switchyard's log.
+- `switchyard reap-sing-box -data DIR` prints one line and exits 0. The server now rejects unknown positional arguments.
+

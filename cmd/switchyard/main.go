@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,6 +32,8 @@ func main() {
 			os.Exit(adminPasswordCmd(os.Args[2:], os.Stdin, os.Stderr))
 		case "setup-link":
 			os.Exit(setupLinkCmd(os.Args[2:], os.Stdout, os.Stderr))
+		case "reap-sing-box":
+			os.Exit(reapSingBoxCmd(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 	if err := run(); err != nil {
@@ -56,6 +56,7 @@ func run() error {
   %[1]s [flags]                                      run the server
   %[1]s setup-link [-data DIR] [-new] [-token-only]  print the first-run setup link
   %[1]s admin-password [-data DIR] [-username NAME]  reset the admin password (prompts, or first line of stdin)
+  %[1]s reap-sing-box -data DIR                      stop a sing-box left running after switchyard ended (unit ExecStopPost)
 
 The subcommands find the data dir from -data, $SWITCHYARD_DATA_DIR,
 /var/lib/switchyard, /data or ./data (first one holding switchyard.db).
@@ -69,6 +70,11 @@ Flags:
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	// An unknown subcommand must not start a server (the unit runs
+	// "switchyard reap-sing-box" after a stop).
+	if flag.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q (see -h)", flag.Arg(0))
+	}
 	if *showVersion {
 		fmt.Println(version)
 		return nil
@@ -119,11 +125,13 @@ Flags:
 		log.Warn("未完成初始化：用浏览器打开设置链接", "url", url)
 	}
 
-	secretBytes := make([]byte, 24)
-	if _, err := rand.Read(secretBytes); err != nil {
-		return err
+	// Kept in the database (not random per boot): the same database then
+	// compiles to the same config, so a restart can adopt the running
+	// sing-box without interrupting traffic.
+	secret, err := st.ClashSecret(ctx)
+	if err != nil {
+		return fmt.Errorf("clash secret: %w", err)
 	}
-	secret := hex.EncodeToString(secretBytes)
 
 	rt := runtime.New(runtime.Options{
 		Binary:    *singBox,
@@ -132,15 +140,19 @@ Flags:
 		Secret:    secret,
 		LogWriter: os.Stderr,
 	})
-	defer func() {
-		if err := rt.Stop(); err != nil {
-			log.Warn("stop sing-box", "err", err)
-		}
-	}()
+	defer shutdownSingBox(rt, log)
 	if ok, ver := rt.Available(); ok {
 		log.Info("sing-box found", "version", ver)
 	} else {
 		log.Warn("sing-box binary not found; configs will be generated but not applied")
+	}
+	// A marker from an earlier run that no stop consumed must not make a
+	// later plain stop leave sing-box running.
+	rt.ClearHandover()
+	if ok, why := rt.Adopt(); ok {
+		log.Info("adopted the running sing-box (handover): it keeps serving without a restart", "pid", rt.Status().PID)
+	} else if why != "" {
+		log.Info("not adopting the running sing-box; it will be restarted", "reason", why)
 	}
 
 	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox, Version: version,
@@ -160,7 +172,7 @@ Flags:
 	case "applied", "skipped":
 	default:
 		// Keep devices online with the last good config.json if possible
-		// (latency tests will not work: its Clash secret is stale).
+		// (a no-op when the adopted sing-box already runs it).
 		log.Warn("boot apply failed; starting previous config", "status", res.Status, "error", res.Error)
 		if err := rt.Start(ctx); err != nil && !errors.Is(err, runtime.ErrUnavailable) {
 			log.Error("start previous config", "err", err)
@@ -224,6 +236,23 @@ Flags:
 		_ = subSrv.Shutdown(sctx)
 	}
 	return nil
+}
+
+// shutdownSingBox stops sing-box when switchyard exits — unless install.sh
+// asked for a handover (fresh <data>/sing-box/handover, written just before
+// it stops / restarts the service for an install or upgrade): then sing-box
+// keeps running and the next switchyard adopts it, so LAN clients see no
+// interruption.
+func shutdownSingBox(rt *runtime.Manager, log *slog.Logger) {
+	if rt.HandoverRequested(time.Now()) {
+		rt.ClearHandover()
+		rt.Detach()
+		log.Info("handover: leaving sing-box running for the next switchyard")
+		return
+	}
+	if err := rt.Stop(); err != nil {
+		log.Warn("stop sing-box", "err", err)
+	}
 }
 
 // portOf returns the port of host:port (0 when absent or invalid).

@@ -24,7 +24,7 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 import { feedback } from '@/utils/feedback'
-import { parseLanCidrs } from '@/utils/gateway'
+import { KILL_SWITCH_HINT, killSwitchCanRetry, killSwitchStatus, parseLanCidrs } from '@/utils/gateway'
 
 const gateway = useGatewayStore()
 const { settings, preflight, checking, status, serverIp, unsupportedOs, supported } = storeToRefs(gateway)
@@ -63,6 +63,24 @@ async function toggle(v: boolean) {
   }
 }
 
+// ---- 断网保护 (kill switch) ----
+const killSwitchOn = computed(() => settings.value?.killSwitch !== false)
+const ksStatus = computed(() => killSwitchStatus(settings.value, status.value))
+const ksSaving = ref(false)
+async function setKillSwitch(v: boolean) {
+  if (!settings.value)
+    return
+  ksSaving.value = true
+  try {
+    await gateway.save({ ...settings.value, killSwitch: v })
+    feedback.message.success(v ? '断网保护已开启' : '断网保护已关闭')
+  }
+  catch {}
+  finally {
+    ksSaving.value = false
+  }
+}
+
 /** enabled but not active: re-apply (no off/on dance) */
 async function retryApply() {
   try {
@@ -72,6 +90,18 @@ async function retryApply() {
   await Promise.all([statusStore.load(), gateway.runPreflight()])
   if (statusStore.status?.gateway?.active)
     feedback.message.success('旁路由已生效')
+}
+
+/** 断网保护 wanted but not active (e.g. nftables installed since): re-apply */
+async function retryKillSwitch() {
+  try {
+    await applyStore.reapply()
+  }
+  catch {}
+  await Promise.all([statusStore.load(), gateway.runPreflight()])
+  const ks = statusStore.status?.gateway?.killSwitch
+  if (ks?.active && !ks.error)
+    feedback.message.success('断网保护已生效')
 }
 
 // ---- steps ----
@@ -211,6 +241,38 @@ function onAdded(d: Device) {
                 </a-button>
               </template>
             </a-alert>
+            <div class="sy-gw-ks">
+              <div class="sy-gw-ks-head">
+                <div class="min-w-0">
+                  <div class="font-500">
+                    断网保护（推荐）
+                  </div>
+                  <div class="text-caption sy-faint">
+                    {{ KILL_SWITCH_HINT }}
+                  </div>
+                </div>
+                <a-switch
+                  :checked="killSwitchOn"
+                  :loading="ksSaving"
+                  :disabled="!settings"
+                  aria-label="断网保护"
+                  @change="(v: unknown) => setKillSwitch(!!v)"
+                />
+              </div>
+              <div v-if="ksStatus.label" class="sy-row flex-wrap mt-2">
+                <StatusBadge :tone="ksStatus.tone === 'off' ? 'neutral' : ksStatus.tone" :label="ksStatus.label" />
+                <span v-if="ksStatus.detail" class="text-caption sy-break" :class="ksStatus.tone === 'warn' ? 'color-ant-warning' : 'sy-faint'">{{ ksStatus.detail }}</span>
+                <a-button
+                  v-if="killSwitchCanRetry(ksStatus)"
+                  size="small"
+                  :loading="applyStore.reapplying"
+                  aria-label="重试断网保护"
+                  @click="retryKillSwitch"
+                >
+                  重试
+                </a-button>
+              </div>
+            </div>
             <div v-if="serverIp" class="sy-gw-ip">
               <CopyField label="服务器 IP" :value="serverIp" />
             </div>
@@ -364,6 +426,17 @@ function onAdded(d: Device) {
 }
 .sy-gw-ip {
   max-width: 420px;
+}
+.sy-gw-ks {
+  padding: 12px;
+  border: 1px solid var(--sy-line);
+  border-radius: 8px;
+}
+.sy-gw-ks-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 .sy-gw-added {
   margin-top: 16px;

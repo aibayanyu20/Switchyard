@@ -100,7 +100,21 @@ func TestPreflightFakeLinux(t *testing.T) {
 	if !pf.OK || pf.LANInterface != "eth0" || pf.ServerIP != "192.168.1.5" || strings.Join(pf.LANCIDRs, ",") != "192.168.1.0/24" {
 		t.Fatalf("healthy preflight = %+v", pf)
 	}
-	wantIDs := []string{"os", "cap_net_admin", "tun_device", "ip_forward", "ipv6_forward", "nftables", "forward_policy", "input_policy", "singbox", "lan", "ipv6_leak"}
+	h2, _, _ := fakeLinuxHost()
+	h2.lookPath = func(n string) (string, error) { return "/usr/sbin/" + n, nil }
+	h2.run = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
+	if c := checkByID(h2.preflight(context.Background(), model.DefaultGatewaySettings(), "sing-box version 1.14.6", true, now), "kill_switch"); c.Status != model.PreflightOK || c.Detail != "nft 可用" {
+		t.Fatalf("kill_switch with nft = %+v", c)
+	}
+	// DefaultGatewaySettings has 断网保护 on and this host has no nft: the
+	// only warn of an otherwise healthy host.
+	if c := checkByID(pf, "kill_switch"); c.Status != model.PreflightWarn || !strings.Contains(c.Fix, "sudo apt install nftables") {
+		t.Fatalf("kill_switch without nft = %+v", c)
+	}
+	off := model.DefaultGatewaySettings()
+	off.KillSwitch = new(false)
+	pf = h.preflight(context.Background(), off, "sing-box version 1.14.6", true, now)
+	wantIDs := []string{"os", "cap_net_admin", "tun_device", "ip_forward", "ipv6_forward", "nftables", "kill_switch", "forward_policy", "input_policy", "singbox", "lan", "ipv6_leak"}
 	if len(pf.Checks) != len(wantIDs) {
 		t.Fatalf("checks = %+v", pf.Checks)
 	}

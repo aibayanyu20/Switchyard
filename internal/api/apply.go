@@ -77,6 +77,9 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 	if g.Enabled {
 		pf := s.runPreflight(ctx, g)
 		serverIP = pf.ServerIP
+		// 断网保护 goes in BEFORE sing-box is (re)started, so a failed or
+		// slow start never forwards LAN traffic directly.
+		s.syncKillSwitch(ctx, g, killSwitchSources(pf.LANCIDRs, in.Devices))
 		if pf.OK {
 			in.Gateway = compiler.GatewayInput{Active: true, LANCIDRs: pf.LANCIDRs}
 		} else {
@@ -113,6 +116,11 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 			return r2
 		}
 		return s.compileAndApply(ctx, in, why)
+	}
+	if !g.Enabled {
+		// Removed only when the user turned gateway mode off (or at boot
+		// with it off), never on shutdown.
+		defer s.syncKillSwitch(ctx, g, nil)
 	}
 	var res ApplyResult
 	keptPrevious := false
@@ -157,7 +165,11 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 		}
 		msg := gwErr
 		if !active && in.Gateway.DNSFallback != "" {
-			msg += "。本机 " + in.Gateway.DNSFallback + ":53 仍在提供 DNS，网关和 DNS 指向本机的设备可以上网，但流量不再按规则分流（直接转发）"
+			if s.killSwitchProtecting(g) {
+				msg += "。断网保护已开启：网关指向本机的设备暂时不能上网（不会绕过代理直接连出去）"
+			} else {
+				msg += "。本机 " + in.Gateway.DNSFallback + ":53 仍在提供 DNS，网关和 DNS 指向本机的设备可以上网，但流量不再按规则分流（直接转发）"
+			}
 		}
 		s.gw.set(active, msg, lan)
 	} else if g.Enabled && !keptPrevious {

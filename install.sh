@@ -234,6 +234,7 @@ case "$NO_SERVICE" in '') ;; 1 | true | yes) NO_SERVICE=1 ;; *) NO_SERVICE=0 ;; 
 case "$ASSUME_YES" in 1 | true | yes) ASSUME_YES=1 ;; *) ASSUME_YES=0 ;; esac
 case "$FORCE_DATA" in 1 | true | yes) FORCE_DATA=1 ;; *) FORCE_DATA=0 ;; esac
 case "$GATEWAY" in '') ;; 1 | true | yes) GATEWAY=1 ;; *) GATEWAY=0 ;; esac
+GATEWAY_ARG="$GATEWAY" # as given (--gateway / --no-gateway / env); "" = not given
 if [ -n "$PASSWORD" ] && [ -n "$PASSWORD_FILE" ]; then
 	die "--password 和 --password-file 只能用一个"
 fi
@@ -675,6 +676,62 @@ install_bin() {
 	mv -f "$2.new" "$2"
 }
 
+# install_if_changed MODE SRC DEST — like install_bin, but an identical DEST
+# is left alone: a running sing-box whose binary file was replaced cannot be
+# adopted by the new switchyard (it would be restarted once).
+install_if_changed() {
+	if [ -f "$3" ] && cmp -s "$2" "$3"; then
+		chmod "$1" "$3"
+		return 0
+	fi
+	install -m "$1" "$2" "$3.new"
+	mv -f "$3.new" "$3"
+}
+
+# request_handover — the next stop of the service is for an install /
+# upgrade: switchyard leaves sing-box running (LAN clients keep their
+# connections) and the new process adopts it. Written as the service user;
+# switchyard only honours a marker younger than 5 minutes, and versions
+# without the feature ignore it (they restart sing-box once).
+request_handover() {
+	[ -d "${DATA_DIR}/sing-box" ] || return 0
+	systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null || return 0
+	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
+	(run_as_service_user sh -c 'date +%s >"$1/handover.tmp" && mv -f "$1/handover.tmp" "$1/handover"' _ "${DATA_DIR}/sing-box") >/dev/null 2>&1 || true
+}
+
+# stop_leftover_sing_box — a sing-box still running from our data dir after
+# the service stopped (a handover nobody picked up, or a switchyard killed by
+# systemd: the unit has KillMode=process). Uninstall only.
+stop_leftover_sing_box() {
+	local pidf="${DATA_DIR}/sing-box/sing-box.pid" pid
+	[ -f "$pidf" ] || return 0
+	pid="$(head -n 1 "$pidf" 2>/dev/null || true)"
+	case "$pid" in '' | *[!0-9]*) return 0 ;; esac
+	[ -r "/proc/${pid}/cmdline" ] || return 0
+	tr '\0' ' ' <"/proc/${pid}/cmdline" | grep -qF "${DATA_DIR}/sing-box/config.json" || return 0
+	kill -TERM "$pid" 2>/dev/null || return 0
+	for _ in $(seq 1 25); do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.2
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		kill -KILL "$pid" 2>/dev/null || true
+		sleep 0.2
+	fi
+	# a killed sing-box leaves its auto_redirect table behind
+	remove_singbox_table
+}
+
+# remove_singbox_table — delete sing-box's auto_redirect nftables table (left
+# by a sing-box that was killed; it blackholes LAN clients). Uninstall only:
+# never on upgrade / restart, where a handed-over sing-box still uses it.
+# Best effort: nft may be missing.
+remove_singbox_table() {
+	command -v nft >/dev/null 2>&1 || return 0
+	nft delete table inet sing-box >/dev/null 2>&1 || true
+}
+
 # keep_prev — before an upgrade: keep the running binaries as *.prev for
 # rollback_upgrade (and for a manual rollback).
 keep_prev() {
@@ -692,6 +749,9 @@ restore_prev() {
 	local f
 	for f in switchyard sing-box libcronet.so; do
 		if [ -f "${INSTALL_DIR}/${f}.prev" ]; then
+			# identical (e.g. sing-box unchanged by the upgrade): keep the
+			# file a running sing-box was started from
+			cmp -s "${INSTALL_DIR}/${f}.prev" "${INSTALL_DIR}/${f}" && continue
 			cp -p "${INSTALL_DIR}/${f}.prev" "${INSTALL_DIR}/${f}.new"
 			mv -f "${INSTALL_DIR}/${f}.new" "${INSTALL_DIR}/${f}"
 		elif [ "$f" = libcronet.so ]; then
@@ -737,11 +797,22 @@ rollback_upgrade() {
 	if have journalctl; then
 		journalctl -u "$SERVICE_NAME" -n 20 --no-pager 2>/dev/null || true
 	fi
+	request_handover
 	systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
 	restore_prev
+	# The restored version may not know 断网保护 (it would never remove the
+	# table and LAN clients would stay blocked); one that does installs it
+	# again on its boot apply before it starts sing-box.
+	remove_lan_guard
+	# An older binary has no reap-sing-box: rewrite the unit without it.
+	if ! grep -qF reap-sing-box "${INSTALL_DIR}/switchyard" 2>/dev/null && [ -f "$UNIT_FILE" ] &&
+		grep -qF reap-sing-box "$UNIT_FILE"; then
+		write_unit
+	fi
 	if [ "$PREV_DB" = 1 ] && ! restore_prev_db; then
 		warn "数据库没能恢复到升级前的样子（${DATA_DIR}/switchyard.db.prev 还在）"
 	fi
+	request_handover
 	if systemctl restart "$SERVICE_NAME" && wait_ready 60; then
 		ok "已回滚到 ${prev}"
 		msg="新版本 ${VERSION} 没有正常启动，已自动回滚到 ${prev}"
@@ -823,19 +894,34 @@ remove_upgrade_units() {
 	ok "已移除面板升级服务（${UPGRADE_UNIT}）"
 }
 
+# unit_reaper — the unit's ExecStopPost that stops a sing-box switchyard left
+# behind (crash, OOM, SIGKILL after TimeoutStopSec: the unit has
+# KillMode=process); after a handover it leaves it running. Runs as the
+# service user and must come before the gateway cleanup hook. Only when the
+# installed binary has the subcommand: an older one (rollback_upgrade)
+# would treat "reap-sing-box" as a plain start.
+unit_reaper() {
+	grep -qF reap-sing-box "${INSTALL_DIR}/switchyard" 2>/dev/null || return 0
+	printf 'ExecStopPost=-%s/switchyard reap-sing-box -data %s\n' "$INSTALL_DIR" "$DATA_DIR"
+}
+
 write_unit() {
-	local tmp="${UNIT_FILE}.tmp" devices tunables gw_hooks=""
+	local tmp="${UNIT_FILE}.tmp" devices tunables gw_hooks="" reaper
+	reaper="$(unit_reaper)"
 	# 旁路由 needs /dev/net/tun (PrivateDevices hides it) and sing-box's
 	# auto_route may tune per-interface sysctls (ProtectKernelTunables makes
 	# /proc/sys read-only). The FORWARD accept rules are (re)added before
 	# every start with full privileges ("+"); after a stop a leftover
-	# "table inet sing-box" (only left by a crash) is removed.
+	# "table inet sing-box" (only left by a crash) is removed — unless
+	# sing-box still runs (handover to the next switchyard, see below). The
+	# reaper (unit_reaper) runs before it, so a sing-box it stopped counts
+	# as gone.
 	if [ "$GATEWAY" = 1 ]; then
 		devices="DevicePolicy=closed
 DeviceAllow=/dev/net/tun rw"
 		tunables="# ProtectKernelTunables is off for 旁路由 (--gateway)"
 		gw_hooks="ExecStartPre=+${INSTALL_DIR}/${FORWARD_HELPER_NAME} add
-ExecStopPost=+${INSTALL_DIR}/${FORWARD_HELPER_NAME} cleanup"
+ExecStopPost=+${INSTALL_DIR}/${FORWARD_HELPER_NAME} cleanup ${DATA_DIR}"
 	else
 		devices="PrivateDevices=true"
 		tunables="ProtectKernelTunables=true"
@@ -853,9 +939,17 @@ Type=simple
 User=${SERVICE_USER}
 Group=${SERVICE_USER}
 ExecStart=${INSTALL_DIR}/switchyard -listen ${LISTEN_ADDR} -sub-listen=${SUB_ADDR} -data ${DATA_DIR} -sing-box ${INSTALL_DIR}/sing-box
+${reaper}
 ${gw_hooks}
 Restart=on-failure
 RestartSec=3
+# switchyard stops its sing-box child itself on a normal stop; on an install
+# / upgrade (handover marker written by this script) it leaves it running
+# and the next switchyard adopts it, so LAN traffic is not interrupted.
+# systemd therefore only signals the main process; when switchyard could not
+# stop sing-box (crash, OOM, killed) "reap-sing-box" above stops it.
+KillMode=process
+TimeoutStopSec=30
 LimitNOFILE=1048576
 # Bind privileged ports and manage networking (旁路由 tun + nftables);
 # ambient, so the sing-box child process inherits them.
@@ -895,7 +989,7 @@ write_forward_helper() {
 	local helper="${INSTALL_DIR}/${FORWARD_HELPER_NAME}"
 	cat >"${helper}.new" <<'EOF'
 #!/bin/sh
-# Managed by Switchyard install.sh (--gateway). Usage: gateway-forward.sh add|remove|cleanup
+# Managed by Switchyard install.sh (--gateway). Usage: gateway-forward.sh add|remove|cleanup [DATA_DIR]
 IFACE=sy-tun0
 TAG=switchyard
 ipt_rule() { # ipt_rule add|remove CHAIN RULE...
@@ -954,7 +1048,8 @@ forward() {
 	command -v nft >/dev/null 2>&1 || return 0
 	nft_chains | while read -r fam tbl ch hook pol; do
 		case "$fam" in ip6 | arp | bridge | netdev) continue ;; esac
-		[ "$tbl" = sing-box ] && continue
+		# sing-box's own table and Switchyard's kill switch are never touched.
+		case "$tbl" in sing-box | switchyard_guard) continue ;; esac
 		if [ "$ipt" = 1 ] && [ "$fam" = ip ]; then
 			# xtables-managed chain (iptables-nft): handled above.
 			case "$ch" in *[a-z]*) ;; *) continue ;; esac
@@ -973,12 +1068,25 @@ forward() {
 	done
 	return 0
 }
+# singbox_running DATA_DIR — the sing-box named by the pidfile is alive and
+# runs DATA_DIR/sing-box/config.json.
+singbox_running() {
+	pid=$(head -n 1 "$1/sing-box/sing-box.pid" 2>/dev/null) || return 1
+	case "$pid" in '' | *[!0-9]*) return 1 ;; esac
+	[ -r "/proc/$pid/cmdline" ] || return 1
+	grep -q '^State:[[:space:]]*[ZX]' "/proc/$pid/status" 2>/dev/null && return 1
+	tr '\0' ' ' <"/proc/$pid/cmdline" | grep -qF "$1/sing-box/config.json"
+}
 case "${1:-add}" in
 add) forward add ;;
 remove) forward remove ;;
 cleanup)
 	# Only a crashed sing-box leaves its nftables table behind (LAN clients
-	# are then blackholed); after a clean stop this is a no-op.
+	# are then blackholed); after a clean stop this is a no-op. While our
+	# sing-box still runs (handed over to the next switchyard, or switchyard
+	# was killed) the table is in use and stays. "table inet
+	# switchyard_guard" (kill switch) is never deleted here.
+	if [ -n "${2:-}" ] && singbox_running "$2"; then exit 0; fi
 	if command -v nft >/dev/null 2>&1; then nft delete table inet sing-box 2>/dev/null; fi
 	;;
 *)
@@ -1022,6 +1130,13 @@ EOF
 	else
 		warn "/dev/net/tun 不存在（内核没有 tun 模块？容器需 --device /dev/net/tun）"
 	fi
+	# 断网保护 (on by default) installs its nftables table through the nft
+	# command; sing-box itself does not need it.
+	if have nft || [ -x /usr/sbin/nft ] || [ -x /sbin/nft ]; then
+		ok "nft 命令可用（断网保护）"
+	else
+		warn "没有找到 nft 命令：断网保护无法生效（sing-box 停止时局域网设备会直连）。请安装：sudo apt install nftables（Alpine：apk add nftables；Fedora/CentOS：dnf install nftables），然后在旁路由页点断网保护旁的「重试」"
+	fi
 	write_forward_helper
 	if "${INSTALL_DIR}/${FORWARD_HELPER_NAME}" add; then
 		ok "已放行 ${TUN_IFACE} 的转发（FORWARD）和被重定向的入站连接（INPUT，ctstate DNAT）"
@@ -1033,6 +1148,18 @@ EOF
 		ufw route allow out on "$TUN_IFACE" >/dev/null 2>&1 || true
 		ok "ufw: 已放行 ${TUN_IFACE} 的转发"
 	fi
+}
+
+# remove_lan_guard — delete the 断网保护 nftables table the service keeps
+# installed while 旁路由 is enabled (it is never removed on stop, on purpose).
+# Best effort: nft may be missing.
+remove_lan_guard() {
+	command -v nft >/dev/null 2>&1 || return 0
+	if nft list table inet switchyard_guard >/dev/null 2>&1; then
+		nft delete table inet switchyard_guard 2>/dev/null || true
+		info "已删除断网保护（nftables 表 inet switchyard_guard）"
+	fi
+	return 0
 }
 
 # undo_gateway — revert --gateway (on --no-gateway and on uninstall).
@@ -1052,21 +1179,31 @@ undo_gateway() {
 		ufw route delete allow in on "$TUN_IFACE" >/dev/null 2>&1 || true
 		ufw route delete allow out on "$TUN_IFACE" >/dev/null 2>&1 || true
 	fi
+	# Only on an explicit --no-gateway or when there was a --gateway setup
+	# to undo: a plain upgrade of an install without --gateway also runs
+	# undo_gateway and must not open a direct-forwarding window while the
+	# service restarts. (If 旁路由 is still enabled in the panel the service
+	# installs it again when it starts.)
+	if [ "$changed" = 1 ] || [ "$GATEWAY_ARG" = 0 ]; then
+		remove_lan_guard
+	fi
 	if [ "$changed" = 1 ]; then
 		ok "已撤销旁路由（--gateway）的系统改动"
 	fi
 	return 0
 }
 
-# wait_ready [SECONDS] — the panel answers within SECONDS (default 20).
+# wait_ready [SECONDS] — the panel answers within SECONDS (default 20);
+# polled 5 times a second so an upgrade finishes as soon as it is up.
 wait_ready() {
-	local url="http://${HEALTH_HOST}:${PORT}/api/auth/state" i limit="${1:-20}"
-	for i in $(seq 1 "$limit"); do
+	local url="http://${HEALTH_HOST}:${PORT}/api/auth/state" limit="${1:-20}" start=$SECONDS
+	while :; do
 		if fetch "$url" >/dev/null 2>&1; then
-			ok "服务已就绪（${i}s）"
+			ok "服务已就绪（$((SECONDS - start))s）"
 			return 0
 		fi
-		sleep 1
+		[ $((SECONDS - start)) -lt "$limit" ] || break
+		sleep 0.2 2>/dev/null || sleep 1
 	done
 	warn "${limit} 秒内 ${url} 无响应；查看日志: journalctl -u ${SERVICE_NAME} -e"
 	return 1
@@ -1352,10 +1489,9 @@ do_install() {
 		rollback=1
 	fi
 	install_bin "${PKG_DIR}/switchyard" "${INSTALL_DIR}/switchyard"
-	install_bin "${PKG_DIR}/sing-box" "${INSTALL_DIR}/sing-box"
+	install_if_changed 0755 "${PKG_DIR}/sing-box" "${INSTALL_DIR}/sing-box"
 	if [ -f "${PKG_DIR}/libcronet.so" ]; then
-		install -m 0644 "${PKG_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so.new"
-		mv -f "${INSTALL_DIR}/libcronet.so.new" "${INSTALL_DIR}/libcronet.so"
+		install_if_changed 0644 "${PKG_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so"
 	fi
 	if [ -f "${PKG_DIR}/install.sh" ]; then
 		install_bin "${PKG_DIR}/install.sh" "${INSTALL_DIR}/install.sh"
@@ -1397,6 +1533,7 @@ do_install() {
 			# keep the database as the old version knows it (the new one
 			# migrates it on start); stopped first so the copy is consistent
 			if [ -f "${DATA_DIR}/switchyard.db" ]; then
+				request_handover
 				systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
 				if keep_prev_db; then
 					PREV_DB=1
@@ -1404,10 +1541,12 @@ do_install() {
 					warn "没能备份数据库；新版本起不来时只回滚程序"
 				fi
 			fi
+			request_handover
 			if ! systemctl restart "$SERVICE_NAME" || ! wait_ready 60; then
 				rollback_upgrade
 			fi
 		else
+			request_handover
 			systemctl restart "$SERVICE_NAME" || die "systemctl restart ${SERVICE_NAME} 失败；查看日志: journalctl -u ${SERVICE_NAME} -e"
 			wait_ready || true
 		fi
@@ -1527,6 +1666,7 @@ do_uninstall() {
 		if has_systemd; then
 			systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
 		fi
+		stop_leftover_sing_box
 		rm -f "$UNIT_FILE"
 		if has_systemd; then
 			systemctl daemon-reload
@@ -1536,6 +1676,8 @@ do_uninstall() {
 	fi
 	remove_upgrade_units
 	undo_gateway
+	remove_lan_guard
+	remove_singbox_table
 	remove_bin_link
 	rm -f "${INSTALL_DIR}/switchyard" "${INSTALL_DIR}/sing-box" "${INSTALL_DIR}/install.sh" \
 		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new" "${INSTALL_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so.new" \

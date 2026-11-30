@@ -518,13 +518,18 @@ export interface GatewaySettings {
   remoteDns: string
   /** IPv4 prefix of the tun interface, default "198.18.0.1/30" */
   tunAddress: string
+  /**
+   * 断网保护: while gateway mode is enabled, LAN clients get no internet instead of going out
+   * directly when sing-box is down (restart / upgrade / crash). Absent = on (older servers lack it).
+   */
+  killSwitch?: boolean
 }
 
 export type PreflightStatus = 'ok' | 'warn' | 'fail'
 
 export type PreflightCheckId =
   | 'os' | 'cap_net_admin' | 'tun_device' | 'ip_forward' | 'ipv6_forward'
-  | 'nftables' | 'forward_policy' | 'input_policy' | 'singbox' | 'lan' | 'ipv6_leak'
+  | 'nftables' | 'kill_switch' | 'forward_policy' | 'input_policy' | 'singbox' | 'lan' | 'ipv6_leak'
 
 export interface PreflightCheck {
   id: PreflightCheckId | string
@@ -554,6 +559,20 @@ export interface GatewayState {
   lanInterface: string
   lanCidrs: string[]
   serverIp: string
+  /** 断网保护 state; absent on servers before it existed */
+  killSwitch?: KillSwitchState
+}
+
+/** 断网保护 (gateway kill switch) state, GatewayState.killSwitch */
+export interface KillSwitchState {
+  /** gateway enabled and the switch on */
+  wanted: boolean
+  /** the nftables guard table was installed by the last apply */
+  active: boolean
+  /** Chinese reason when wanted && !active, or a failed install/remove; "" otherwise */
+  error: string
+  /** client networks protected: LAN CIDRs plus registered devices' IPv4 source prefixes */
+  lanCidrs: string[]
 }
 
 export interface GatewayApplyInfo {

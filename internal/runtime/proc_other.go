@@ -17,3 +17,6 @@ func signalKill(cmd *exec.Cmd) error { return cmd.Process.Kill() }
 // check still prevents a foreign process from being mistaken for our child.
 func processMatches(int, string) bool { return false }
 func killPID(int, time.Duration)      {}
+func pidAlive(int) bool               { return false }
+
+func fileIdentity(os.FileInfo) (dev, ino uint64, ok bool) { return 0, 0, false }

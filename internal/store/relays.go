@@ -18,7 +18,10 @@ import (
 	"switchyard/internal/model"
 )
 
-const kvInstanceID = "instance_id"
+const (
+	kvInstanceID  = "instance_id"
+	kvClashSecret = "clash_secret"
+)
 
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
@@ -547,22 +550,28 @@ func (s *Store) setNodesRelay(ctx context.Context, ids []int64, relayID *int64) 
 }
 
 func (s *Store) instanceID(ctx context.Context) (string, error) {
+	return s.kvGetOrCreate(ctx, kvInstanceID, 8)
+}
+
+// kvGetOrCreate returns the kv value of key, generating n random bytes
+// (hex) the first time.
+func (s *Store) kvGetOrCreate(ctx context.Context, key string, n int) (string, error) {
 	var id string
 	err := s.write(ctx, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `SELECT value FROM kv WHERE key=?`, kvInstanceID).Scan(&id)
+		err := tx.QueryRowContext(ctx, `SELECT value FROM kv WHERE key=?`, key).Scan(&id)
 		if err == nil && id != "" {
 			return nil
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		b := make([]byte, 8)
+		b := make([]byte, n)
 		if _, err := rand.Read(b); err != nil {
 			return err
 		}
 		id = hex.EncodeToString(b)
 		_, err = tx.ExecContext(ctx, `INSERT INTO kv(key, value) VALUES (?, ?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, kvInstanceID, id)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, id)
 		return err
 	})
 	return id, err

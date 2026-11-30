@@ -66,16 +66,32 @@ type impl struct {
 	// nftCleanup runs after an unexpected exit of a process whose config had
 	// a tun inbound (best effort; overridable in tests).
 	nftCleanup func()
+
+	// exeOf resolves the binary a pid runs (adoption); adoptPoll is how
+	// often an adopted process is checked. Overridable in tests.
+	exeOf     func(pid int) (string, error)
+	adoptPoll time.Duration
+
+	// logMu guards logOff, the part of WorkDir/sing-box.log already
+	// forwarded into log.
+	logMu  sync.Mutex
+	logOff int64
+	// beforeTruncate runs between forwarding and truncating a large
+	// sing-box.log (tests only).
+	beforeTruncate func()
 }
 
 type proc struct {
-	cmd       *exec.Cmd
+	cmd       *exec.Cmd // nil for an adopted process
 	pid       int
 	startedAt time.Time
 	gen       uint64
 	done      chan struct{} // closed when the process has exited
 	expected  bool          // guarded by stMu: exit was requested by us
 	waitErr   error         // valid after done is closed
+	quit      chan struct{} // closed by Detach: stop watching
+	adopted   bool          // started by an earlier switchyard (Adopt)
+	config    []byte        // adopted: the config.json it runs
 }
 
 func newManager(opts Options) *Manager {
@@ -85,6 +101,8 @@ func newManager(opts Options) *Manager {
 	m.readyTimeout = readyTimeout
 	m.tunSettle = tunSettleDelay
 	m.nftCleanup = deleteSingBoxNftTable
+	m.exeOf = processExe
+	m.adoptPoll = adoptPoll
 	return m
 }
 
@@ -207,6 +225,15 @@ func (m *Manager) apply(ctx context.Context, config []byte) error {
 	if err := os.MkdirAll(m.opts.WorkDir, 0o755); err != nil {
 		return m.fail(err)
 	}
+	// Handover: the adopted sing-box already runs exactly this config.
+	if m.adoptedNoop(config) {
+		m.stMu.Lock()
+		m.stopped = false
+		m.failures = 0
+		m.lastError = ""
+		m.stMu.Unlock()
+		return nil
+	}
 	if err := m.check(ctx, bin, config); err != nil {
 		return m.fail(err)
 	}
@@ -244,6 +271,7 @@ func (m *Manager) apply(ctx context.Context, config []byte) error {
 	}
 
 	// Roll back.
+	m.pumpLog()
 	out := strings.Join(m.log.since(mark, startErrLines), "\n")
 	if out == "" {
 		out = err.Error()
@@ -281,7 +309,15 @@ func (m *Manager) start(ctx context.Context) error {
 		return err
 	}
 	ctx = context.WithoutCancel(ctx)
-	if _, err := os.Stat(m.configPath()); errors.Is(err, os.ErrNotExist) {
+	cur, err := os.ReadFile(m.configPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil && m.adoptedNoop(cur) {
+		m.stMu.Lock()
+		m.stopped = false
+		m.lastError = ""
+		m.stMu.Unlock()
 		return nil
 	}
 	m.stopProcess()
@@ -296,6 +332,7 @@ func (m *Manager) start(ctx context.Context) error {
 	}
 	if err != nil {
 		// Leave the auto-restart watcher to retry if the process died.
+		m.pumpLog()
 		out := strings.Join(m.log.since(mark, startErrLines), "\n")
 		if out != "" {
 			out = err.Error() + "\n" + out
@@ -447,9 +484,16 @@ func (m *Manager) startProcess(bin string) (*proc, error) {
 	if err := m.checkClashPortFree(); err != nil {
 		return nil, err
 	}
+	// Output goes to a file, not a pipe: the process may outlive us
+	// (handover) and would die of SIGPIPE writing to a pipe nobody reads.
+	out, err := m.openChildLog()
+	if err != nil {
+		return nil, fmt.Errorf("open sing-box log: %w", err)
+	}
+	defer out.Close()
 	cmd := exec.Command(bin, "--disable-color", "run", "-c", m.configPath(), "-D", m.opts.WorkDir)
-	cmd.Stdout = m.log
-	cmd.Stderr = m.log
+	cmd.Stdout = out
+	cmd.Stderr = out
 	cmd.WaitDelay = time.Second
 	setProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
@@ -457,10 +501,12 @@ func (m *Manager) startProcess(bin string) (*proc, error) {
 	}
 	m.stMu.Lock()
 	m.gen++
-	p := &proc{cmd: cmd, pid: cmd.Process.Pid, startedAt: time.Now(), gen: m.gen, done: make(chan struct{})}
+	p := &proc{cmd: cmd, pid: cmd.Process.Pid, startedAt: time.Now(), gen: m.gen,
+		done: make(chan struct{}), quit: make(chan struct{})}
 	m.proc = p
 	m.stMu.Unlock()
 	_ = os.WriteFile(m.pidPath(), []byte(strconv.Itoa(p.pid)), 0o600)
+	go m.followLog(p)
 	go m.watch(bin, p)
 	return p, nil
 }
@@ -513,8 +559,11 @@ func (m *Manager) checkClashPortFree() error {
 	return &StartError{Output: fmt.Sprintf("clash api port %s in use (another sing-box or service is listening): %v", m.opts.ClashAPI, err)}
 }
 
-// stopProcess terminates the current child, if any. Caller holds opMu.
+// stopProcess terminates the current child, if any, and forwards the rest
+// of its output, so a log mark taken afterwards only sees what follows.
+// Caller holds opMu.
 func (m *Manager) stopProcess() {
+	defer m.pumpLog()
 	m.stMu.Lock()
 	m.gen++
 	p := m.proc
@@ -523,6 +572,18 @@ func (m *Manager) stopProcess() {
 	}
 	m.stMu.Unlock()
 	if p == nil || isDone(p.done) {
+		return
+	}
+	if p.adopted {
+		// Not our child: signal by pid (only while it still is our
+		// sing-box), the poller notices the exit.
+		if processMatches(p.pid, m.configPath()) {
+			killPID(p.pid, stopGrace)
+		}
+		select {
+		case <-p.done:
+		case <-time.After(2*m.adoptPoll + time.Second):
+		}
 		return
 	}
 	_ = signalTerm(p.cmd)
@@ -536,6 +597,12 @@ func (m *Manager) stopProcess() {
 
 func (m *Manager) watch(bin string, p *proc) {
 	p.waitErr = p.cmd.Wait()
+	m.exited(bin, p)
+}
+
+// exited handles the end of process p (child or adopted): pidfile, done,
+// and the automatic restart after an unexpected exit.
+func (m *Manager) exited(bin string, p *proc) {
 	if m.pidPathMatches(p.pid) {
 		_ = os.Remove(m.pidPath())
 	}

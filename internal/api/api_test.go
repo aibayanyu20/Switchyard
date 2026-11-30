@@ -52,6 +52,7 @@ func newBareEnv(t *testing.T, binary, clash string) *testEnv {
 	rt := runtime.New(runtime.Options{Binary: binary, WorkDir: filepath.Join(dir, "sb"), ClashAPI: clash, Secret: "s3cret"})
 	t.Cleanup(func() { _ = rt.Stop() })
 	srv := New(Options{Store: st, Runtime: rt, ClashAPI: clash, ClashSecret: "s3cret", Logger: slog.New(slog.DiscardHandler), SingBox: binary})
+	srv.guard = newFakeGuard().guard() // never run the real nft in tests
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	jar, _ := cookiejar.New(nil)

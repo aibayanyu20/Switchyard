@@ -215,6 +215,12 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 
 装好后打开面板 →「旁路由」→ 打开开关。主机检查不通过时开关会保存但不生效，代理模式不受影响；tun 启动失败时会自动回退到纯代理配置并在页面上提示原因——这时本机仍会在 `<旁路由 IP>:53` 上提供 DNS，网关指过来的设备还能上网，只是流量不再按规则分流。已经在正常运行的旁路由，如果某次改动后的新配置启动失败，会继续运行上一版配置，不会整网断开。
 
+### 断网保护与不断网升级（v0.14）
+
+- **断网保护（默认开启，「旁路由」页可关闭）**：Switchyard 重启、升级或异常退出时，局域网设备**断网而不是直接连出去**。原理是一张独立于服务进程的 nftables 表 `inet switchyard_guard`：来自局域网网段和已登记设备的 IPv4、目的地不是内网地址、又没有经过 `sy-tun0` 的**转发**流量一律丢弃；局域网内互访、本机自己的流量不受影响。宿主机网卡是网桥（Proxmox、Docker、开启 br_netfilter）时，网桥上其他虚拟机 / 容器经主路由上网的流量只是被桥接，不会被拦截。服务停止、崩溃、升级时这张表都保留；只有在面板关闭旁路由或断网保护、`--no-gateway`、卸载时才删除。需要 `nft` 命令（Debian/Ubuntu：`sudo apt install nftables`），缺少时主机检查会提示，装好后点断网保护旁的「重试」。查看：`sudo nft list table inet switchyard_guard`。只覆盖 IPv4（旁路由本来也只接管 IPv4）。
+- **升级不断网**：用安装脚本升级（命令行 `--upgrade` 或面板一键升级）时，旧版本退出前把正在运行的 sing-box 交给新版本**接管**，不重启它；新版本生成的配置和自带的 sing-box 都没变时，设备完全感觉不到。配置或 sing-box 版本变了会重启一次 sing-box（约 1–2 秒，期间有断网保护兜底）。从没有这个功能的旧版本升上来的那一次仍会重启一次。
+- 普通的 `systemctl stop / restart`、关机照常停止 sing-box；Switchyard 崩溃或卡死后，服务单元的 `switchyard reap-sing-box` 会把留下的 sing-box 一并停掉。
+
 ### 让设备走旁路由
 
 - **单台设备**：在设备的网络设置里改成“手动 / 静态”，网关和 DNS 都填 Switchyard 的 IP（例如 `192.168.1.5`），IP 和子网掩码照旧。
