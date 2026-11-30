@@ -1421,7 +1421,7 @@ do_install() {
 		fetch_setup_token
 	fi
 	print_summary
-	panel_finish done
+	panel_finish "done"
 }
 
 # panel_upgrade — --upgrade-from-panel (switchyard-upgrade.service, root):
