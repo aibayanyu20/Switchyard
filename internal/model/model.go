@@ -735,6 +735,13 @@ type Settings struct {
 	// "https://sub.example.com" or "http://192.168.1.10:8881". "" =
 	// http://<PublicHost>:<sub port>.
 	SubscriptionBaseURL string `json:"subscriptionBaseUrl"`
+	// TrustedProxies (v0.10.2) are the reverse proxies (IPs or CIDR
+	// prefixes, e.g. "127.0.0.1", "192.168.1.0/24") in front of the
+	// subscription port whose X-Forwarded-For names the real client
+	// (subscription rate limit, fetch log). Requests from any other address
+	// use the TCP peer and ignore the header. The panel port never believes
+	// forwarded headers. Empty = trust nobody.
+	TrustedProxies []string `json:"trustedProxies,omitempty"`
 
 	LogLevel string `json:"logLevel"` // sing-box log level, default "warn"
 

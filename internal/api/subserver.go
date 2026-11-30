@@ -143,19 +143,20 @@ func (s *Server) SubHandler() http.Handler {
 	})
 }
 
-// subLookup resolves the token of r (404 written on failure).
-func (s *Server) subLookup(w http.ResponseWriter, r *http.Request) (model.Subscriber, string, bool) {
-	ip := clientIP(r)
+// subLookup resolves the token of r (404 written on failure) and returns
+// the subscriber, the token and the client IP.
+func (s *Server) subLookup(w http.ResponseWriter, r *http.Request) (model.Subscriber, string, string, bool) {
+	ip := s.subClientIP(r)
 	now := s.now()
 	if !s.subLim.allow(ip, now) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
-		return model.Subscriber{}, "", false
+		return model.Subscriber{}, "", "", false
 	}
 	tok := r.PathValue("token")
 	if !reSubToken.MatchString(tok) {
 		s.subLim.failed(ip, now)
 		http.NotFound(w, r)
-		return model.Subscriber{}, "", false
+		return model.Subscriber{}, "", "", false
 	}
 	x, err := s.st.GetSubscriberByTokenHash(r.Context(), tokenHash(tok))
 	if err != nil || !x.Enabled || (x.ExpiresAt != nil && !now.Before(*x.ExpiresAt)) {
@@ -164,9 +165,9 @@ func (s *Server) subLookup(w http.ResponseWriter, r *http.Request) (model.Subscr
 			_ = s.st.RecordFetch(context.WithoutCancel(r.Context()), model.FetchLog{SubscriberID: x.ID, At: now.UTC(), IP: ip, UA: trimUA(r.UserAgent()), Target: "-", Status: 404})
 		}
 		http.NotFound(w, r)
-		return model.Subscriber{}, "", false
+		return model.Subscriber{}, "", "", false
 	}
-	return x, tok, true
+	return x, tok, ip, true
 }
 
 func trimUA(ua string) string {
@@ -182,7 +183,7 @@ func trimUA(ua string) string {
 }
 
 func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
-	x, tok, ok := s.subLookup(w, r)
+	x, tok, ip, ok := s.subLookup(w, r)
 	if !ok {
 		return
 	}
@@ -224,7 +225,7 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		_ = s.st.RecordFetch(context.Background(), model.FetchLog{SubscriberID: x.ID, At: s.now().UTC(), IP: clientIP(r), UA: trimUA(r.UserAgent()), Target: target, Status: 200})
+		_ = s.st.RecordFetch(context.Background(), model.FetchLog{SubscriberID: x.ID, At: s.now().UTC(), IP: ip, UA: trimUA(r.UserAgent()), Target: target, Status: 200})
 	}()
 	h := w.Header()
 	h.Set("Content-Type", ct)
@@ -239,7 +240,7 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
 func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
-	x, tok, ok := s.subLookup(w, r)
+	x, tok, _, ok := s.subLookup(w, r)
 	if !ok {
 		return
 	}

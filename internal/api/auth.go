@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -171,14 +170,6 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 
 // --- throttle ---
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
 // reserveAttempt atomically checks the throttle for ip and, if allowed,
 // reserves a slot for one password check. In-flight checks count towards
 // the limit, so parallel guesses cannot all slip past the check before any
@@ -336,7 +327,7 @@ func (s *Server) handleAuthState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetupCheck(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := peerIP(r)
 	var body struct {
 		Token string `json:"token"`
 	}
@@ -370,7 +361,7 @@ func (s *Server) handleSetupCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := peerIP(r)
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -442,7 +433,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := peerIP(r)
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -548,7 +539,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 // changeAccount checks old and stores username ("" = unchanged) and newPW
 // ("" = unchanged); on success every other session is dropped.
 func (s *Server) changeAccount(w http.ResponseWriter, r *http.Request, old, username, newPW string, wrong401 bool) {
-	ip := clientIP(r)
+	ip := peerIP(r)
 	if ok, wait := s.reserveAttempt(ip); !ok {
 		writeThrottled(w, wait)
 		return

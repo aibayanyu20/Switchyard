@@ -344,6 +344,7 @@ func validateSettingsExtra(st model.Settings) []string {
 			p = append(p, "设置: 订阅地址必须是 http(s):// 开头的网址，例如 https://sub.example.com")
 		}
 	}
+	p = append(p, validateTrustedProxies(st.TrustedProxies)...)
 	if len(st.PublicHost) > 253 || strings.ContainsAny(st.PublicHost, " /@") {
 		p = append(p, "设置: 公网地址无效")
 	}
@@ -410,6 +411,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	fill(&st.ExitCheckURL, def.ExitCheckURL)
 	fill(&st.SubscriptionUA, def.SubscriptionUA)
 	st.GithubMirror = strings.TrimSpace(st.GithubMirror)
+	st.TrustedProxies = normTrustedProxies(st.TrustedProxies)
 	if st.RuleSetDetour == "" {
 		st.RuleSetDetour = def.RuleSetDetour
 	}
@@ -472,6 +474,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	s.setTrustedProxies(saved.TrustedProxies)
 	apply := s.applyLocked(ctx, "修改全局设置")
 	writeJSON(w, http.StatusOK, map[string]any{"settings": saved, "apply": apply})
 }

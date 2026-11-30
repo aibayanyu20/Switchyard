@@ -100,6 +100,34 @@ export function parseIPv6(s: string): string | null {
   }
 }
 
+/**
+ * IP or CIDR prefix for 可信反向代理, matching the server's parseTrustedProxy
+ * (Go netip): no leading zeros, at most 64 chars, no zone, and /0 rejected
+ * (it would trust everybody). An IPv4-mapped IPv6 prefix needs at least /96.
+ */
+export function isIPOrCIDR(raw: string): boolean {
+  const s = raw.trim()
+  if (!s || s.length > 64)
+    return false
+  const [ip = '', bits, ...rest] = s.split('/')
+  if (rest.length)
+    return false
+  const v4 = /^(?:(?:0|[1-9]\d{0,2})\.){3}(?:0|[1-9]\d{0,2})$/.test(ip) && parseIPv4(ip) !== null
+  const v6 = !v4 && parseIPv6(ip) !== null
+  if (!v4 && !v6)
+    return false
+  if (bits === undefined)
+    return true
+  if (!/^(?:[1-9]\d{0,2})$/.test(bits))
+    return false
+  const n = Number(bits)
+  if (v4)
+    return n <= 32
+  // IPv4-mapped by value (URL canonical form ::ffff:a:b), however it was typed
+  const mapped = /^::ffff:[\da-f]{1,4}:[\da-f]{1,4}$/i.test(parseIPv6(ip) ?? '')
+  return n <= 128 && (!mapped || n >= 97)
+}
+
 /** Domain syntax check (after punycode conversion). Requires at least two labels. */
 export function isDomain(s: string): boolean {
   if (s.length > 253)

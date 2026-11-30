@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { FormInstance } from 'antdv-next'
-import { nextTick, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import InfoTip from '@/components/ui/InfoTip.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
 import { feedback } from '@/utils/feedback'
+import { isIPOrCIDR } from '@/utils/smartInput'
 import { flashField, useSettingsDraft } from './settingsModel'
 
 /** 系统设置 · 高级: 下载与更新, 检测, 订阅, DNS, 日志. */
@@ -25,6 +26,16 @@ onMounted(async () => {
     flashField(rootRef.value, props.focus)
 })
 
+const LOOPBACK = ['127.0.0.1', '::1']
+const trustedProxies = computed<string[]>({
+  get: () => draft.value.trustedProxies ?? [],
+  set: v => (draft.value.trustedProxies = v.map(x => x.trim()).filter(Boolean)),
+})
+const hasLoopback = computed(() => LOOPBACK.every(x => trustedProxies.value.includes(x)))
+function addLoopback() {
+  trustedProxies.value = [...new Set([...trustedProxies.value, ...LOOPBACK])]
+}
+
 const logLevels = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'].map(v => ({ label: v, value: v }))
 
 const rules = {
@@ -33,6 +44,10 @@ const rules = {
   geoipUrl: [{ required: true, message: '必填' }, { pattern: /\{name\}/, message: '需包含 {name} 占位符' }],
   latencyTestUrl: [{ required: true, message: '必填' }, { type: 'url' as const, message: '请输入完整网址' }, { pattern: /^https:\/\//i, message: '必须以 https:// 开头' }],
   exitCheckUrl: [{ type: 'url' as const, message: '请输入完整网址，例如 https://www.cloudflare.com/cdn-cgi/trace' }],
+  trustedProxies: [{ validator: (_: unknown, v: string[] | undefined) => {
+    const bad = (v ?? []).filter(x => !isIPOrCIDR(x))
+    return bad.length ? Promise.reject(new Error(`不是有效的 IP 或网段：${bad.join('、')}`)) : Promise.resolve()
+  } }],
   subscriptionBaseUrl: [{ pattern: /^$|^https?:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?$/i, message: '请填 http:// 或 https:// 开头的地址，例如 https://sub.example.com' }],
 }
 
@@ -118,6 +133,30 @@ defineExpose({ dirty, reset })
               <span class="sy-row">下载外部订阅用的 UA <InfoTip text="下载订阅时服务器用的身份。有些机场按它返回不同格式，导入失败或节点为空时可以改成 clash-verge、clash.meta 或 sing-box 再试。" /></span>
             </template>
             <a-input v-model:value="draft.subscriptionUa" class="mono max-w-[360px]" placeholder="例如 clash.meta" />
+          </a-form-item>
+        </div>
+      </SectionCard>
+
+      <SectionCard title="订阅反向代理" description="订阅端口前面挂了 nginx、Caddy 之类的反向代理时才需要填">
+        <div data-focus="trustedProxies">
+          <a-form-item name="trustedProxies" class="mb-0" extra="填反向代理连过来时用的 IP（nginx 和 Switchyard 在同一台机器就填 127.0.0.1 和 ::1）。只有这些地址发来的 X-Forwarded-For 会被相信，代理要用 $proxy_add_x_forwarded_for 追加；不填 = 谁的都不信。">
+            <template #label>
+              <span class="sy-row">可信反向代理 <InfoTip text="经过反向代理后，所有拉订阅的请求看起来都来自代理本身，限速会被所有人共用。填上代理的地址，就能按真实来源 IP 限速、记录拉取 IP。只影响订阅端口，管理面板不受影响。注意：frp tcp、ssh 端口转发这类不加请求头的转发也是从 127.0.0.1 连过来的，用这类转发时不要填 127.0.0.1。" /></span>
+            </template>
+            <div class="sy-row flex-wrap gap-2">
+              <a-select
+                v-model:value="trustedProxies"
+                mode="tags"
+                :open="false"
+                :token-separators="[',', ' ', '，']"
+                class="mono w-full max-w-[420px]"
+                placeholder="例如 127.0.0.1、192.168.1.5，回车添加"
+                aria-label="可信反向代理"
+              />
+              <a-button v-if="!hasLoopback" size="small" @click="addLoopback">
+                nginx 在本机
+              </a-button>
+            </div>
           </a-form-item>
         </div>
       </SectionCard>

@@ -158,6 +158,8 @@ export interface Settings {
   githubMirror?: string
   /** v0.10: public address of the subscription port, e.g. https://sub.example.com ("" = the address the client used) */
   subscriptionBaseUrl?: string
+  /** v0.10.2: reverse proxies (IP / CIDR) in front of the subscription port whose X-Forwarded-For is believed */
+  trustedProxies?: string[]
   /** v0.9: user rule sets. Absent from PUT = keep the stored list. */
   ruleSets?: UserRuleSet[]
   /** v0.5; read-only here: PUT /api/settings ignores it, use gatewayApi.saveSettings */

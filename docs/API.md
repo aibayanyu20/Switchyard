@@ -1568,6 +1568,21 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
 - `Settings.subscriptionBaseUrl` (new, optional): the address put into the UI
   and into rule-set URLs, e.g. `https://sub.example.com`. Empty = the address
   the client used.
+- `Settings.trustedProxies` (v0.10.2, optional): reverse proxies in front of
+  the subscription port (IPs or CIDR prefixes, at most 32; `/0` rejected)
+  whose `X-Forwarded-For` names the client. When the TCP peer is listed,
+  `X-Forwarded-For` is read right to left (at most 32 entries) past further
+  listed proxies, and the first unlisted address is the client used by the
+  subscription rate limit and the fetch log; a malformed entry stops the walk
+  at the last genuine address. `X-Real-IP` is never read (a proxy that sets
+  only `X-Real-IP` passes the client's own `X-Forwarded-For` through), so the
+  proxy must append (`$proxy_add_x_forwarded_for`) or overwrite it. Requests
+  from unlisted peers ignore the header. The panel port never believes
+  forwarded headers (login / setup throttle use the TCP peer). Empty
+  (default) = trust nobody. Saved changes apply immediately; changes made
+  outside `PUT /api/settings` (restore) within 5 s. Do not list `127.0.0.1`
+  when the port is reached through a plain TCP tunnel (frp `tcp`, ssh -L):
+  those connect from loopback without adding the header.
 
 ### External subscriptions
 

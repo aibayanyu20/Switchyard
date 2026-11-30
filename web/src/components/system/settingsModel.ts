@@ -21,6 +21,7 @@ export const EMPTY_SETTINGS: Settings = {
   logLevel: 'warn',
   githubMirror: '',
   subscriptionBaseUrl: '',
+  trustedProxies: [],
 }
 
 /** settings fields → the 系统设置 tab that holds them (?focus=<field>) */
@@ -39,6 +40,7 @@ export const FIELD_TAB: Readonly<Record<string, 'general' | 'advanced' | 'accoun
   exitCheckUrl: 'advanced',
   subscriptionUa: 'advanced',
   subscriptionBaseUrl: 'advanced',
+  trustedProxies: 'advanced',
   logLevel: 'advanced',
   username: 'account',
   password: 'account',

@@ -249,7 +249,16 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 把「我的服务器」分享给手机、电脑或家人用：
 
 - **订阅用户**：「订阅」页 → 新建用户。每个人在每台服务器上有**自己的密码**，停用一个人只影响他自己；改动后 Switchyard 会自动重新部署保存了 SSH 凭据的服务器（没保存凭据的会显示「立即部署」）。Shadowsocks 和 Snell 入站不支持多用户，不会进订阅。
-- **订阅链接**由本机的订阅端口（默认 `8881`）提供：`http://<地址>:8881/sub/<token>` 按客户端自动给出格式，也可以直接用 `/clash`、`/shadowrocket`（规则配置，节点另用 `/sub/<token>` 订阅）、`/quanx`、`/singbox`、`/links`。在外面也要更新订阅的话，需要公网 IP 加端口映射、DDNS、反向代理或内网穿透，并在「设置 → 订阅地址」里填对外地址。
+- **订阅链接**由本机的订阅端口（默认 `8881`）提供：`http://<地址>:8881/sub/<token>` 按客户端自动给出格式，也可以直接用 `/clash`、`/shadowrocket`（规则配置，节点另用 `/sub/<token>` 订阅）、`/quanx`、`/singbox`、`/links`。在外面也要更新订阅的话，需要公网 IP 加端口映射、DDNS、反向代理或内网穿透，并在「设置 → 订阅地址」里填对外地址。用 nginx 反向代理时只转发订阅端口的 `/sub/` 路径（不要把 8880 面板暴露出去），并在「设置 → 高级 → 可信反向代理」里填 nginx 的地址（同一台机器就是 `127.0.0.1` 和 `::1`），这样订阅限速和拉取记录按真实来源 IP 计算。只认 `X-Forwarded-For`（必须像下面这样追加），只影响订阅端口；用 frp tcp、ssh 端口转发这类不加请求头的转发时不要填 `127.0.0.1`：
+
+  ```nginx
+  location /sub/ {
+      proxy_pass http://127.0.0.1:8881;
+      proxy_set_header Host $host;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  }
+  ```
 - **规则方案**：规则只写一份，自动转换成 Clash / Shadowrocket / Quantumult X / sing-box 的写法；转换不了的条件会整条跳过并在预览里提示。geosite 和自定义规则集由本机转换成各家格式。
 - **推荐给手机的协议**：「Trojan · 自己的域名」——域名解析到服务器后自动申请正式证书，非 Trojan 的访问会看到一个普通网页（nginx 伪装站）。
 - **用量工作台**：每台服务器上部署一个很小的采集程序 `sy-agent`（不开放任何端口），Switchyard 每 15 分钟通过 SSH 同步一次（需要保存 SSH 凭据）。按用户 / 服务器看趋势，设置每月额度和到期时间：超额或到期会自动暂停，客户端里能看到已用 / 剩余流量。提醒包括：流量快用完、快到期、疑似共享、VPS 月流量快超、采集中断、证书快过期、外部订阅异常。数字是近似值（极短的连接可能漏记）。

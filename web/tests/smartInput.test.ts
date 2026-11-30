@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { classify, classifyToken, itemsToMatch, mixWarning, splitTokens } from '../src/utils/smartInput.ts'
+import { classify, classifyToken, isIPOrCIDR, itemsToMatch, mixWarning, splitTokens } from '../src/utils/smartInput.ts'
 
 type Pair = [string, string]
 const pairs = (input: string): Pair[] | string => {
@@ -135,4 +135,11 @@ test('classify accepts bracketed IPv6 with port', () => {
     assert.deepEqual(r.items.map(i => i.value), [ip, port], s)
   }
   assert.deepEqual(classify('[::1]').items.map(i => i.value), ['::1/128'])
+})
+
+test('isIPOrCIDR: trusted proxy entries', () => {
+  for (const ok of ['127.0.0.1', '::1', '192.168.1.0/24', ' 10.0.0.5 ', 'fd00::/64', '::ffff:10.1.2.3', '::ffff:10.1.2.0/120', '0.0.0.0/1', '::ffff:0:1:2/64', '::ffff:1:2:3:4/64'])
+    assert.equal(isIPOrCIDR(ok), true, ok)
+  for (const bad of ['', 'x', '256.1.1.1', '1.2.3.4/33', '0.0.0.0/0', '::/0', '1.2.3.4/24/1', 'localhost', '1.2.3.4:80', 'fe80::1%eth0', '010.0.0.1', '10.0.0.0/08', '::ffff:1.2.3.4/90', '0:0:0:0:0:ffff:1.2.3.4/64', '0:0:0:0:0:ffff:1.2.3.4/96', `1::${'0:'.repeat(30)}1`])
+    assert.equal(isIPOrCIDR(bad), false, bad)
 })

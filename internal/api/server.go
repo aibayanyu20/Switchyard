@@ -97,6 +97,7 @@ type Server struct {
 	dataDir    string
 	subPort    int
 	subLim     subLimiter
+	tp         trustedProxyCache // Settings.TrustedProxies (v0.10.2)
 	rsMu       sync.Mutex
 	usageMu    sync.Mutex // one usage pull round at a time
 	extMu      sync.Mutex // one external refresh at a time
