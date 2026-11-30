@@ -1770,3 +1770,49 @@ be missed). Subscriber key `0` = 本机 (Switchyard's own nodes).
   Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low`;
   `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`.
 - `POST /api/alerts/{id}/resolve` → 204.
+
+## 检查版本 / 一键升级 (v0.13)
+
+All routes need a login.
+
+`GET /api/system/version` — the last release check (cached; checked again when older than 6 hours).
+```json
+{
+  "current": "v0.12.0", "latest": "v0.13.0", "newer": true, "comparable": true,
+  "notes": "…", "url": "https://git.lingyu.org.cn/yanyu/proxy-router/releases/tag/v0.13.0",
+  "publishedAt": "2026-11-01T10:00:00Z", "checkedAt": "2026-11-30T03:00:00Z", "assetOk": true,
+  "mode": "panel", "command": "", "autoUpgrade": false, "error": ""
+}
+```
+- `comparable` is false for `dev`, `-dirty` and git describe builds (`v0.12.0-3-gabc1234`); `newer` is then false, and `latest` is still reported.
+- `assetOk`: the release has `switchyard_<tag>_linux_<arch>.tar.gz` and `checksums.txt`.
+- `mode`:
+  - `panel`: the one-click upgrade works (install.sh set up `switchyard-upgrade.path`).
+  - `docker`: running in a container.
+  - `systemd-legacy`: installed by install.sh before the upgrade helper existed.
+  - `manual`: anything else.
+- `command`: what to run on the server when `mode` is not `panel`.
+- `error`: the error of the last check (`""` when it worked); the other fields may be older.
+
+`POST /api/system/version/check` — check now. Same body as above; `502 {code: "version_check_failed"}` when the release server cannot be reached.
+
+`POST /api/system/upgrade` `{ "version": "v0.13.0" }` (optional; default: the latest checked tag, otherwise `"latest"`) → `202 {version, status}`. The service writes `<data>/upgrade/request`; the root helper (`install.sh --upgrade-from-panel`) installs the release and restarts Switchyard. Errors:
+- `409 upgrade_unsupported` with `{mode, command}`:
+  - docker: `docker compose pull && docker compose up -d`
+  - otherwise: `curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.sh | sudo bash -s -- --upgrade`
+- `409 upgrade_busy`: already requested or running.
+- `409 upgrade_no_package`: the release has no package for this server.
+- `400`: invalid version.
+
+`GET /api/system/upgrade` — `{state, from, to, error, at, pending, requested?, stuck?, log, mode, current}`.
+- `stuck`: the pending request has not been picked up for 2 minutes (the upgrade service on the server is not running); it no longer blocks a new request.
+- `state`: `""`, `running`, `done`, `failed` or `rolled_back`.
+- `log`: the last 4 KiB of `upgrade.log`.
+- `current`: the version of the answering process.
+
+After the restart all sessions are gone (401): log in again.
+
+`PUT /api/system/upgrade/settings` `{ "autoUpgrade": true }` → `{upgrade: {autoUpgrade}, mode}`. Stored in `Settings.upgrade`, which `GET /api/settings` returns but `PUT /api/settings` ignores (like `gateway`). With auto-upgrade on, Switchyard upgrades itself to a newer release between 03:00 and 05:00 server time:
+- only in `panel` mode;
+- each version is tried automatically once;
+- versions that failed or were rolled back are never retried automatically.

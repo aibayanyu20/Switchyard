@@ -174,6 +174,8 @@ Flags:
 	// v0.10: usage pulls from servers, external subscription refreshes.
 	go srv.RunUsagePuller(ctx)
 	go srv.RunExternalRefresh(ctx)
+	// 检查版本 every 6 hours; optional auto-upgrade between 03:00 and 05:00.
+	go srv.RunUpgradeCheck(ctx)
 
 	hs := &http.Server{
 		Addr:              *listen,

@@ -64,6 +64,9 @@ router.beforeEach(async (to) => {
     ui.setOffline(false)
   }
   catch {
+    // 一键升级 restarts the server: stay put, the upgrade dialog waits for it
+    if (ui.upgrading)
+      return false
     ui.setOffline(true)
     return { name: 'offline', query: { redirect: to.fullPath } }
   }

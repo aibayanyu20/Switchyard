@@ -427,6 +427,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	// PUT /api/settings never changes the gateway settings (v0.5): only
 	// PUT /api/gateway/settings does.
 	st.Gateway = in.Settings.Gateway
+	// … nor the auto-upgrade switch (PUT /api/system/upgrade/settings).
+	st.Upgrade = in.Settings.Upgrade
 	if body.RuleSets == nil {
 		st.RuleSets = in.Settings.RuleSets
 	} else {

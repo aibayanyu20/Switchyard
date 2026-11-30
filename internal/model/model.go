@@ -815,6 +815,19 @@ type Settings struct {
 	// by GET /api/settings but PUT /api/settings IGNORES it (keeps the stored
 	// value); it is changed only by PUT /api/gateway/settings.
 	Gateway GatewaySettings `json:"gateway"`
+
+	// Upgrade (检查版本 / 一键升级) is returned by GET /api/settings but, like
+	// Gateway, PUT /api/settings IGNORES it; it is changed only by
+	// PUT /api/system/upgrade/settings.
+	Upgrade UpgradeSettings `json:"upgrade"`
+}
+
+// UpgradeSettings configures automatic upgrades.
+type UpgradeSettings struct {
+	// AutoUpgrade: install a newer release by itself between 03:00 and 05:00
+	// (server local time). Only works on one-click (systemd) installs that
+	// have the panel upgrade helper. Default false.
+	AutoUpgrade bool `json:"autoUpgrade"`
 }
 
 // ---------------------------------------------------------------------------

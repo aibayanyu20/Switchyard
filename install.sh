@@ -25,6 +25,14 @@ FORWARD_HELPER_NAME="gateway-forward.sh"
 # Non-secret settings of the last install, used by --upgrade / re-runs
 # (also when installed with --no-service, where there is no unit to read).
 CONF_FILE="/etc/switchyard/install.conf"
+# 面板一键升级: the service (unprivileged, ProtectSystem=strict) writes
+# ${DATA_DIR}/upgrade/request; the .path unit then runs
+# "install.sh --upgrade-from-panel" as root (systemd installs only).
+UPGRADE_UNIT="${SERVICE_NAME}-upgrade"
+UPGRADE_PATH_FILE="/etc/systemd/system/${UPGRADE_UNIT}.path"
+UPGRADE_SERVICE_FILE="/etc/systemd/system/${UPGRADE_UNIT}.service"
+UPGRADE_LOCK="/run/${UPGRADE_UNIT}.lock"
+PANEL_TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'
 RELEASES_API="${SWITCHYARD_RELEASES_API:-https://git.lingyu.org.cn/api/v1/repos/yanyu/proxy-router/releases}"
 SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.6}"
 DEFAULT_PROXY_PORT=1080
@@ -49,7 +57,7 @@ BASE_URL="${SWITCHYARD_BASE_URL:-${REPO_HOST}/${REPO_PATH}/releases/download}"
 GITHUB_MIRROR="${SWITCHYARD_GITHUB_MIRROR:-}"
 NO_SERVICE="${SWITCHYARD_NO_SERVICE:-}" # empty = reuse install.conf, else 0
 FORCE_DATA="${SWITCHYARD_FORCE_DATA:-0}"
-ACTION="install" # install | upgrade | uninstall
+ACTION="install" # install | upgrade | uninstall | panel-upgrade
 PURGE=0
 ASSUME_YES="${SWITCHYARD_YES:-0}"
 GATEWAY="${SWITCHYARD_GATEWAY:-}" # empty = reuse install.conf, else 0
@@ -71,7 +79,56 @@ ok() { printf '%s ok%s %s\n' "$C_GREEN" "$C_RESET" "$*"; }
 warn() { printf '%s警告%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
 die() {
 	printf '%s错误%s %s\n' "$C_RED" "$C_RESET" "$*" >&2
+	if [ -n "$PANEL_ERR_FILE" ]; then
+		printf '%s' "$*" >"$PANEL_ERR_FILE" || true
+	fi
+	# in a $(…) subshell the main shell reports it (cleanup reads PANEL_ERR_FILE)
+	if [ "${BASH_SUBSHELL:-0}" = 0 ]; then
+		panel_finish failed "$*"
+	fi
 	exit 1
+}
+
+# ---- 面板一键升级 status (--upgrade-from-panel) ---------------------------------
+# Set by panel_upgrade(); empty for every other run. PANEL_ERR_FILE (root-only
+# mktemp) keeps the last die message.
+PANEL_DIR="" PANEL_FROM="" PANEL_TO="" PANEL_FINAL=0 PANEL_TEE_PID="" PANEL_ERR_FILE=""
+
+json_esc() {
+	local v="$1"
+	v="${v//\\/\\\\}"
+	v="${v//\"/\\\"}"
+	v="${v//$'\n'/ }"
+	v="${v//$'\r'/}"
+	v="${v//$'\t'/ }"
+	printf '%s' "$v"
+}
+
+# panel_status STATE [ERROR] — write ${DATA_DIR}/upgrade/status.json. Written
+# as the service user (tmp + rename): root never writes into the directory
+# the service controls.
+panel_status() {
+	[ -n "$PANEL_DIR" ] || return 0
+	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
+	printf '{"state":"%s","from":"%s","to":"%s","error":"%s","at":"%s"}\n' "$1" \
+		"$(json_esc "$PANEL_FROM")" "$(json_esc "$PANEL_TO")" "$(json_esc "${2:-}")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |
+		run_as_service_user sh -c 'cat >"$1.tmp" && mv -f "$1.tmp" "$1"' _ "${PANEL_DIR}/status.json" ||
+		printf '警告 无法写入 %s/status.json\n' "$PANEL_DIR" >&2
+}
+
+# panel_finish STATE [ERROR] — the final status of a panel upgrade (once):
+# flush upgrade.log first so the panel sees the whole log with it.
+panel_finish() {
+	if [ -z "$PANEL_DIR" ] || [ "$PANEL_FINAL" != 0 ]; then
+		return 0
+	fi
+	PANEL_FINAL=1
+	if [ -n "$PANEL_TEE_PID" ]; then
+		exec 1>&8 2>&8
+		wait "$PANEL_TEE_PID" 2>/dev/null || true
+		PANEL_TEE_PID=""
+	fi
+	panel_status "$@"
 }
 
 usage() {
@@ -109,6 +166,8 @@ Switchyard 一键安装脚本
   --no-gateway         撤销 --gateway 的系统改动                (SWITCHYARD_GATEWAY=0)
   --force-data         数据目录非空且没有 switchyard.db 时仍然使用它 (SWITCHYARD_FORCE_DATA=1)
   --upgrade            升级：保留数据和账号，沿用现有端口 / 目录
+                       新版本没能启动时自动回滚到旧版本
+  --upgrade-from-panel 面板「检查版本 → 立即升级」用的（由 ${SERVICE_NAME}-upgrade 服务调用，不用手动运行）
   --uninstall          卸载程序和服务，默认保留数据
   --purge              与 --uninstall 一起使用：同时删除数据目录和 switchyard 用户
   -y, --yes            不询问，直接执行                    (SWITCHYARD_YES=1)
@@ -157,6 +216,7 @@ while [ "$#" -gt 0 ]; do
 	--gateway) GATEWAY=1; shift ;;
 	--no-gateway) GATEWAY=0; shift ;;
 	--upgrade) ACTION="upgrade"; shift ;;
+	--upgrade-from-panel) ACTION="panel-upgrade"; shift ;;
 	--uninstall) ACTION="uninstall"; shift ;;
 	--purge) PURGE=1; shift ;;
 	-y | --yes) ASSUME_YES=1; shift ;;
@@ -193,8 +253,18 @@ USER_SUB_PORT="$SUB_PORT" USER_PORT="$PORT" USER_LISTEN="$LISTEN" USER_DIR="$INS
 # ---- helpers -----------------------------------------------------------------
 TMP_DIR=""
 cleanup() {
+	local rc=$?
 	if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
 		rm -rf "$TMP_DIR"
+	fi
+	# a panel upgrade that stopped without die (set -e, or die in a subshell)
+	if [ -n "$PANEL_ERR_FILE" ]; then
+		local msg=""
+		if [ "$rc" != 0 ]; then
+			msg="$(cat "$PANEL_ERR_FILE" 2>/dev/null || true)"
+			panel_finish failed "${msg:-升级意外中断（退出码 ${rc}），详见升级日志}"
+		fi
+		rm -f -- "$PANEL_ERR_FILE"
 	fi
 }
 trap cleanup EXIT
@@ -605,6 +675,154 @@ install_bin() {
 	mv -f "$2.new" "$2"
 }
 
+# keep_prev — before an upgrade: keep the running binaries as *.prev for
+# rollback_upgrade (and for a manual rollback).
+keep_prev() {
+	local f
+	for f in switchyard sing-box libcronet.so; do
+		rm -f -- "${INSTALL_DIR}/${f}.prev"
+		if [ -f "${INSTALL_DIR}/${f}" ]; then
+			cp -p "${INSTALL_DIR}/${f}" "${INSTALL_DIR}/${f}.prev"
+		fi
+	done
+}
+
+# restore_prev — put the *.prev binaries back (atomic like install_bin).
+restore_prev() {
+	local f
+	for f in switchyard sing-box libcronet.so; do
+		if [ -f "${INSTALL_DIR}/${f}.prev" ]; then
+			cp -p "${INSTALL_DIR}/${f}.prev" "${INSTALL_DIR}/${f}.new"
+			mv -f "${INSTALL_DIR}/${f}.new" "${INSTALL_DIR}/${f}"
+		elif [ "$f" = libcronet.so ]; then
+			# the old version had none
+			rm -f -- "${INSTALL_DIR:?}/${f}"
+		fi
+	done
+}
+
+# keep_prev_db / restore_prev_db — the new version migrates switchyard.db on
+# its first start and the old binary refuses a newer schema, so a rollback
+# needs the database as it was. Only while the service is stopped; done as
+# the service user (root never writes into the directory the service owns).
+DB_FILES="switchyard.db switchyard.db-wal switchyard.db-shm"
+keep_prev_db() {
+	# shellcheck disable=SC2016 # $1 / $2 are expanded by the inner sh
+	run_as_service_user sh -c 'cd "$1" || exit 1
+for f in $2; do
+	rm -f -- "$f.prev"
+	if [ -f "$f" ]; then cp -p -- "$f" "$f.prev" || exit 1; fi
+done' _ "$DATA_DIR" "$DB_FILES"
+}
+restore_prev_db() {
+	# shellcheck disable=SC2016 # $1 / $2 are expanded by the inner sh
+	run_as_service_user sh -c 'cd "$1" || exit 1
+[ -f switchyard.db.prev ] || exit 1
+for f in $2; do
+	rm -f -- "$f"
+	if [ -f "$f.prev" ]; then cp -p -- "$f.prev" "$f" || exit 1; fi
+done' _ "$DATA_DIR" "$DB_FILES"
+}
+
+# rollback_upgrade — the upgraded service did not come up: restore the
+# previous binaries and database, restart, and exit 3 (status rolled_back
+# for the panel; failed when even the old version does not come back).
+rollback_upgrade() {
+	local prev msg
+	[ -f "${INSTALL_DIR}/switchyard.prev" ] ||
+		die "新版本 ${VERSION} 没有正常启动，也没有旧版本可以回滚；查看日志: journalctl -u ${SERVICE_NAME} -e"
+	prev="$("${INSTALL_DIR}/switchyard.prev" -version 2>/dev/null | head -n 1 || true)"
+	prev="${prev:-旧版本}"
+	warn "新版本 ${VERSION} 没有正常启动，回滚到 ${prev}"
+	if have journalctl; then
+		journalctl -u "$SERVICE_NAME" -n 20 --no-pager 2>/dev/null || true
+	fi
+	systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+	restore_prev
+	if [ "$PREV_DB" = 1 ] && ! restore_prev_db; then
+		warn "数据库没能恢复到升级前的样子（${DATA_DIR}/switchyard.db.prev 还在）"
+	fi
+	if systemctl restart "$SERVICE_NAME" && wait_ready 60; then
+		ok "已回滚到 ${prev}"
+		msg="新版本 ${VERSION} 没有正常启动，已自动回滚到 ${prev}"
+		printf '%s错误%s %s\n' "$C_RED" "$C_RESET" "$msg" >&2
+		panel_finish rolled_back "$msg"
+		exit 3
+	fi
+	msg="新版本 ${VERSION} 没有正常启动，回滚到 ${prev} 后服务也没有启动；请在服务器上查看日志: journalctl -u ${SERVICE_NAME} -e"
+	printf '%s错误%s %s\n' "$C_RED" "$C_RESET" "$msg" >&2
+	panel_finish failed "$msg"
+	exit 3
+}
+
+# write_if_changed TMP DEST — move TMP over DEST unless they are identical.
+write_if_changed() {
+	if [ -f "$2" ] && cmp -s "$1" "$2"; then
+		rm -f "$1"
+	else
+		mv -f "$1" "$2"
+		ok "已写入 $2"
+	fi
+}
+
+# write_upgrade_units — the root helper for 面板一键升级: the .path unit
+# watches ${DATA_DIR}/upgrade/request and starts the oneshot service, which
+# runs this script (installed as ${INSTALL_DIR}/install.sh).
+write_upgrade_units() {
+	cat >"${UPGRADE_PATH_FILE}.tmp" <<EOF
+# Managed by Switchyard install.sh — re-run the installer to change it.
+[Unit]
+Description=Switchyard upgrade requests from the web panel
+Documentation=${REPO_HOST}/${REPO_PATH}
+
+[Path]
+PathChanged=${DATA_DIR}/upgrade/request
+Unit=${UPGRADE_UNIT}.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+	write_if_changed "${UPGRADE_PATH_FILE}.tmp" "$UPGRADE_PATH_FILE"
+	cat >"${UPGRADE_SERVICE_FILE}.tmp" <<EOF
+# Managed by Switchyard install.sh — re-run the installer to change it.
+# Runs as root: replaces ${INSTALL_DIR}/switchyard and restarts ${SERVICE_NAME}.
+[Unit]
+Description=Switchyard upgrade from the web panel
+Documentation=${REPO_HOST}/${REPO_PATH}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${INSTALL_DIR}/install.sh --upgrade-from-panel
+TimeoutStartSec=15min
+EOF
+	write_if_changed "${UPGRADE_SERVICE_FILE}.tmp" "$UPGRADE_SERVICE_FILE"
+}
+
+# setup_upgrade_dir — ${DATA_DIR}/upgrade, owned by the service user.
+setup_upgrade_dir() {
+	local d="${DATA_DIR}/upgrade"
+	if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+		rm -f -- "$d"
+	fi
+	install -d -m 0700 -o "$SERVICE_USER" -g "$SERVICE_USER" "$d"
+}
+
+# remove_upgrade_units — undo write_upgrade_units (uninstall, --no-service).
+remove_upgrade_units() {
+	[ -f "$UPGRADE_PATH_FILE" ] || [ -f "$UPGRADE_SERVICE_FILE" ] || return 0
+	if has_systemd; then
+		systemctl disable --now "${UPGRADE_UNIT}.path" >/dev/null 2>&1 || true
+	fi
+	rm -f "$UPGRADE_PATH_FILE" "$UPGRADE_SERVICE_FILE"
+	if has_systemd; then
+		systemctl daemon-reload
+		systemctl reset-failed "${UPGRADE_UNIT}.service" "${UPGRADE_UNIT}.path" >/dev/null 2>&1 || true
+	fi
+	ok "已移除面板升级服务（${UPGRADE_UNIT}）"
+}
+
 write_unit() {
 	local tmp="${UNIT_FILE}.tmp" devices tunables gw_hooks=""
 	# 旁路由 needs /dev/net/tun (PrivateDevices hides it) and sing-box's
@@ -658,11 +876,12 @@ LockPersonality=true
 [Install]
 WantedBy=multi-user.target
 EOF
-	if [ -f "$UNIT_FILE" ] && cmp -s "$tmp" "$UNIT_FILE"; then
-		rm -f "$tmp"
-	else
-		mv -f "$tmp" "$UNIT_FILE"
-		ok "已写入 ${UNIT_FILE}"
+	write_if_changed "$tmp" "$UNIT_FILE"
+	# 面板一键升级 runs this script from the program directory (release
+	# packages ship it, see do_install).
+	if [ -x "${INSTALL_DIR}/install.sh" ]; then
+		setup_upgrade_dir
+		write_upgrade_units
 	fi
 	systemctl daemon-reload
 }
@@ -839,16 +1058,17 @@ undo_gateway() {
 	return 0
 }
 
+# wait_ready [SECONDS] — the panel answers within SECONDS (default 20).
 wait_ready() {
-	local url="http://${HEALTH_HOST}:${PORT}/api/auth/state" i
-	for i in $(seq 1 20); do
+	local url="http://${HEALTH_HOST}:${PORT}/api/auth/state" i limit="${1:-20}"
+	for i in $(seq 1 "$limit"); do
 		if fetch "$url" >/dev/null 2>&1; then
 			ok "服务已就绪（${i}s）"
 			return 0
 		fi
 		sleep 1
 	done
-	warn "20 秒内 ${url} 无响应；查看日志: journalctl -u ${SERVICE_NAME} -e"
+	warn "${limit} 秒内 ${url} 无响应；查看日志: journalctl -u ${SERVICE_NAME} -e"
 	return 1
 }
 
@@ -1096,6 +1316,10 @@ do_install() {
 	fi
 	resolve_version
 	arch="$(detect_arch)"
+	if [ -n "$PANEL_DIR" ]; then
+		PANEL_TO="$VERSION"
+		panel_status running
+	fi
 
 	if [ -x "${INSTALL_DIR}/switchyard" ]; then
 		local cur
@@ -1119,6 +1343,14 @@ do_install() {
 	chown -R "${SERVICE_USER}:${SERVICE_USER}" "$DATA_DIR"
 	chmod 0700 "$DATA_DIR"
 
+	# --upgrade: keep the old binaries; rollback_upgrade restores them when
+	# the new version does not come up.
+	local rollback=0
+	PREV_DB=0
+	if [ "$ACTION" = "upgrade" ] && [ "$NO_SERVICE" = 0 ]; then
+		keep_prev
+		rollback=1
+	fi
 	install_bin "${PKG_DIR}/switchyard" "${INSTALL_DIR}/switchyard"
 	install_bin "${PKG_DIR}/sing-box" "${INSTALL_DIR}/sing-box"
 	if [ -f "${PKG_DIR}/libcronet.so" ]; then
@@ -1157,8 +1389,30 @@ do_install() {
 	if [ "$NO_SERVICE" = 0 ]; then
 		write_unit
 		systemctl enable "$SERVICE_NAME" >/dev/null || die "systemctl enable ${SERVICE_NAME} 失败"
-		systemctl restart "$SERVICE_NAME" || die "systemctl restart ${SERVICE_NAME} 失败；查看日志: journalctl -u ${SERVICE_NAME} -e"
-		wait_ready || true
+		if [ -f "$UPGRADE_PATH_FILE" ]; then
+			systemctl enable --now "${UPGRADE_UNIT}.path" >/dev/null 2>&1 ||
+				warn "systemctl enable ${UPGRADE_UNIT}.path 失败；面板里的一键升级不可用"
+		fi
+		if [ "$rollback" = 1 ]; then
+			# keep the database as the old version knows it (the new one
+			# migrates it on start); stopped first so the copy is consistent
+			if [ -f "${DATA_DIR}/switchyard.db" ]; then
+				systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+				if keep_prev_db; then
+					PREV_DB=1
+				else
+					warn "没能备份数据库；新版本起不来时只回滚程序"
+				fi
+			fi
+			if ! systemctl restart "$SERVICE_NAME" || ! wait_ready 60; then
+				rollback_upgrade
+			fi
+		else
+			systemctl restart "$SERVICE_NAME" || die "systemctl restart ${SERVICE_NAME} 失败；查看日志: journalctl -u ${SERVICE_NAME} -e"
+			wait_ready || true
+		fi
+	else
+		remove_upgrade_units
 	fi
 	# No account set by this run: claimed already ("保持不变") or show the
 	# first-run setup link (after the service is up, so the server and the
@@ -1167,6 +1421,71 @@ do_install() {
 		fetch_setup_token
 	fi
 	print_summary
+	panel_finish done
+}
+
+# panel_upgrade — --upgrade-from-panel (switchyard-upgrade.service, root):
+# take the version from ${DATA_DIR}/upgrade/request and run a normal
+# non-interactive --upgrade, logging to upgrade.log and reporting through
+# status.json for the panel. Files in ${DATA_DIR}/upgrade belong to the
+# service user and are only read / written as that user.
+panel_upgrade() {
+	[ "$(uname -s)" = "Linux" ] || die "仅支持 Linux（当前: $(uname -s)）"
+	[ "$(id -u)" -eq 0 ] || die "请用 root 运行"
+	DATA_DIR="${USER_DATA:-$(unit_arg -data)}"
+	DATA_DIR="${DATA_DIR:-$(conf_get DATA_DIR)}"
+	DATA_DIR="${DATA_DIR:-/var/lib/switchyard}"
+	DATA_DIR="${DATA_DIR%/}"
+	check_path "--data" "$DATA_DIR"
+	local dir="${DATA_DIR}/upgrade" req="" cur_dir
+	if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+		die "${dir} 不存在；重新运行一次安装脚本 --upgrade"
+	fi
+	if have flock; then
+		exec 9>"$UPGRADE_LOCK"
+		if ! flock -n 9; then
+			info "已有一个升级在进行，忽略这次请求"
+			exit 0
+		fi
+	fi
+	req="$(run_as_service_user head -n 1 "${dir}/request" 2>/dev/null || true)"
+	req="${req%$'\r'}"
+	# the .path unit also fires when the request file is removed
+	if [ -z "$req" ]; then
+		run_as_service_user rm -f "${dir}/request" || true
+		info "没有升级请求"
+		exit 0
+	fi
+
+	cur_dir="${USER_DIR:-$(unit_bin_dir)}"
+	cur_dir="${cur_dir:-$(conf_get INSTALL_DIR)}"
+	PANEL_FROM="$("${cur_dir:-/opt/switchyard}/switchyard" -version 2>/dev/null | head -n 1 || true)"
+	PANEL_TO="$req"
+	PANEL_DIR="$dir"
+	PANEL_ERR_FILE="$(mktemp)"
+	# "running" before the request disappears: the panel never sees a gap in
+	# which a new request could be written (and missed by the .path unit)
+	panel_status running
+	run_as_service_user rm -f "${dir}/request" || true
+	# upgrade.log is written by the service user as well (tee); the journal
+	# keeps a copy.
+	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
+	run_as_service_user sh -c ': >"$1"' _ "${dir}/upgrade.log" || true
+	exec 8>&1
+	exec > >(run_as_service_user tee -a "${dir}/upgrade.log") 2>&1
+	PANEL_TEE_PID=$!
+	info "面板请求升级到 ${req}（$(date '+%Y-%m-%d %H:%M:%S')）"
+	if [ "$req" != "latest" ] && ! [[ "$req" =~ $PANEL_TAG_RE ]]; then
+		die "升级请求里的版本号无效"
+	fi
+	panel_status running
+
+	ACTION="upgrade"
+	ASSUME_YES=1
+	VERSION=""
+	[ "$req" = "latest" ] || VERSION="$req"
+	preflight
+	do_install
 }
 
 do_uninstall() {
@@ -1215,10 +1534,12 @@ do_uninstall() {
 		fi
 		ok "已移除 systemd 服务"
 	fi
+	remove_upgrade_units
 	undo_gateway
 	remove_bin_link
 	rm -f "${INSTALL_DIR}/switchyard" "${INSTALL_DIR}/sing-box" "${INSTALL_DIR}/install.sh" \
-		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new" "${INSTALL_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so.new"
+		"${INSTALL_DIR}/switchyard.new" "${INSTALL_DIR}/sing-box.new" "${INSTALL_DIR}/libcronet.so" "${INSTALL_DIR}/libcronet.so.new" \
+		"${INSTALL_DIR}/switchyard.prev" "${INSTALL_DIR}/sing-box.prev" "${INSTALL_DIR}/libcronet.so.prev"
 	rmdir "$INSTALL_DIR" 2>/dev/null || true
 	ok "已删除程序文件（${INSTALL_DIR}）"
 
@@ -1244,6 +1565,10 @@ do_uninstall() {
 }
 
 main() {
+	if [ "$ACTION" = "panel-upgrade" ]; then
+		panel_upgrade
+		return
+	fi
 	preflight
 	case "$ACTION" in
 	uninstall) do_uninstall ;;

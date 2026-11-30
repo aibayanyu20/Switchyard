@@ -20,6 +20,7 @@ import (
 	"switchyard/internal/relay"
 	"switchyard/internal/runtime"
 	"switchyard/internal/store"
+	"switchyard/internal/upgrade"
 )
 
 const (
@@ -81,6 +82,7 @@ type Server struct {
 	sealer      *relay.Sealer
 	bin         *relay.Cache
 	relayHealth time.Duration // health-check interval (tests shorten it)
+
 	// serverTunnel opens a TCP tunnel through a server's saved SSH login
 	// for 下载订阅经由 (default sshServerTunnel; tests replace it).
 	serverTunnel func(ctx context.Context, rl model.Relay) (dialFunc, io.Closer, error)
@@ -109,6 +111,16 @@ type Server struct {
 	usageMu     sync.Mutex // one usage pull round at a time
 	extMu       sync.Mutex // one external refresh at a time
 	usageEvery  time.Duration
+
+	// 检查版本 / 一键升级: release API, its client, the files that tell how
+	// this install upgrades (tests point them elsewhere), the cached check
+	// and the RunUpgradeCheck interval.
+	upAPI   string
+	upHTTP  *http.Client
+	upPaths upgrade.Paths
+	upMu    sync.Mutex
+	upCache versionCache
+	upEvery time.Duration
 }
 
 // New creates a Server.
@@ -155,6 +167,11 @@ func New(opts Options) *Server {
 		dataDir:       opts.DataDir,
 		subPort:       opts.SubPort,
 		usageEvery:    usagePullInterval,
+		upAPI:         upgrade.DefaultAPIURL,
+		upHTTP:        &http.Client{Timeout: versionCheckTimeout},
+		upPaths:       upgrade.DefaultPaths,
+		upCache:       versionCache{checkMu: make(sync1, 1)},
+		upEvery:       upgradeTickInterval,
 	}
 	srv.serverTunnel = srv.sshServerTunnel
 	return srv
@@ -176,6 +193,11 @@ func (s *Server) Handler() http.Handler {
 
 	priv("GET /api/status", s.handleStatus)
 	priv("GET /api/system/addresses", s.handleAddresses)
+	priv("GET /api/system/version", s.handleSystemVersion)
+	priv("POST /api/system/version/check", s.handleCheckVersion)
+	priv("GET /api/system/upgrade", s.handleUpgradeStatus)
+	priv("POST /api/system/upgrade", s.handleStartUpgrade)
+	priv("PUT /api/system/upgrade/settings", s.handlePutUpgradeSettings)
 
 	priv("GET /api/nodes", s.handleListNodes)
 	priv("POST /api/nodes/parse", s.handleParseNodes)

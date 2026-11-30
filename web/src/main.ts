@@ -26,6 +26,9 @@ app.use(router)
 
 configureHttp({
   onUnauthorized: () => {
+    // 一键升级: the restart ended the session; the upgrade dialog reloads into /login itself
+    if (useUiStore(pinia).upgrading)
+      return
     useAuthStore(pinia).markLoggedOut()
     const cur = router.currentRoute.value
     if (cur.name !== 'login')
@@ -47,7 +50,7 @@ configureHttp({
       feedback.message.error(err.message)
     }
   },
-  isOffline: () => useUiStore(pinia).offline,
+  isOffline: () => useUiStore(pinia).offline || useUiStore(pinia).upgrading,
   onApply: (a, opts) => {
     useApplyStore(pinia).report(a, { toast: !opts.quietApply })
     void useStatusStore(pinia).load()

@@ -197,6 +197,8 @@ export interface Settings {
   ruleSets?: UserRuleSet[]
   /** v0.5; read-only here: PUT /api/settings ignores it, use gatewayApi.saveSettings */
   gateway?: GatewaySettings
+  /** 自动升级; read-only here: PUT /api/settings ignores it, use upgradeApi.saveSettings */
+  upgrade?: UpgradeSettings
 }
 
 export type ConfigStatus = 'applied' | 'check_failed' | 'start_failed' | 'skipped'
@@ -1551,4 +1553,61 @@ export interface AdoptResponse {
   /** apply: names of the created 旧客户端 subscribers */
   created?: string[]
   inboundKey?: string
+}
+
+// ---------------------------------------------------------------------------
+// 检查版本 / 一键升级
+// ---------------------------------------------------------------------------
+
+export interface UpgradeSettings {
+  /** upgrade by itself between 03:00 and 05:00 (server time); panel-capable installs only */
+  autoUpgrade: boolean
+}
+
+/** how this installation upgrades: panel = 一键升级 works */
+export type UpgradeMode = 'panel' | 'docker' | 'systemd-legacy' | 'manual'
+
+/** GET /api/system/version, POST /api/system/version/check */
+export interface VersionInfo {
+  current: string
+  /** "" when the release server was never reached */
+  latest: string
+  newer: boolean
+  /** false for dev / git-describe builds (newer is then always false) */
+  comparable: boolean
+  /** release notes (plain text / markdown source) */
+  notes: string
+  url: string
+  publishedAt?: string
+  checkedAt: string
+  /** the release has this server's package + checksums.txt */
+  assetOk: boolean
+  mode: UpgradeMode
+  /** what to run on the server when mode is not panel ("" for panel) */
+  command: string
+  autoUpgrade: boolean
+  /** error of the last check ("" = ok; the other fields may be older) */
+  error: string
+}
+
+export type UpgradeState = '' | 'running' | 'done' | 'failed' | 'rolled_back'
+
+/** GET /api/system/upgrade */
+export interface UpgradeStatus {
+  state: UpgradeState
+  from: string
+  to: string
+  error: string
+  /** RFC 3339, set by the upgrade helper */
+  at: string
+  /** a request waits for the helper */
+  pending: boolean
+  requested?: string
+  /** the pending request was not picked up for minutes (upgrade service not running) */
+  stuck?: boolean
+  /** last 4 KiB of upgrade.log */
+  log: string
+  mode: UpgradeMode
+  /** version of the answering process */
+  current: string
 }

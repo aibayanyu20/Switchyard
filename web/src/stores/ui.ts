@@ -56,5 +56,15 @@ export const useUiStore = defineStore('ui', () => {
     offline.value = v
   }
 
-  return { addDevice, addNode, offline, pageTitle, pageBack, lastCreatedDevice, lastImport, deviceCreated, nodesImported, openAddDevice, closeAddDevice, openAddNode, closeAddNode, setOffline }
+  /**
+   * 一键升级 in progress: Switchyard restarts and every session ends. While set, the
+   * offline screen, the /login redirect on 401 and global error toasts stay away
+   * (the upgrade dialog shows 「正在重启…」 and handles the restart itself).
+   */
+  const upgrading = ref(false)
+  function setUpgrading(v: boolean) {
+    upgrading.value = v
+  }
+
+  return { addDevice, addNode, offline, upgrading, pageTitle, pageBack, lastCreatedDevice, lastImport, deviceCreated, nodesImported, openAddDevice, closeAddDevice, openAddNode, closeAddNode, setOffline, setUpgrading }
 })

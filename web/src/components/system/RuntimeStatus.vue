@@ -1,13 +1,18 @@
 <script setup lang="ts">
+import type { VersionInfo } from '@/api/types'
 import { ReloadOutlined } from '@antdv-next/icons'
-import { computed, onBeforeUnmount } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { upgradeApi } from '@/api'
+import UpgradeDialog from '@/components/system/UpgradeDialog.vue'
 import ApplyResultInline from '@/components/ui/ApplyResultInline.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { useApplyStore } from '@/stores/apply'
 import { useStatusStore } from '@/stores/status'
+import { feedback } from '@/utils/feedback'
 import { formatTime } from '@/utils/format'
 import { applyTone } from '@/utils/status'
+import { checkOutcome, modeLabel } from '@/utils/upgrade'
 
 /** 运行状态: sing-box process, version, last config (ported from overview/SingboxCard). */
 const statusStore = useStatusStore()
@@ -27,6 +32,69 @@ const runState = computed(() => {
 const lv = computed(() => st.value?.lastVersion ?? null)
 const lvTone = computed(() => applyTone(lv.value))
 const lvFailed = computed(() => !!lv.value && lv.value.status !== 'applied' && lv.value.status !== 'skipped')
+
+// 检查版本 / 一键升级
+const ver = ref<VersionInfo | null>(null)
+const checking = ref(false)
+const savingAuto = ref(false)
+const dialogOpen = ref(false)
+const dialogView = ref<'confirm' | 'command'>('confirm')
+const newer = computed(() => ver.value?.newer ? ver.value.latest : '')
+
+onMounted(() => {
+  // cached on the server (re-checked when older than 6 h); fills the badge and the switch
+  upgradeApi.version({ silent: true }).then(v => (ver.value = v)).catch(() => {})
+})
+
+function openFor(v: VersionInfo): boolean {
+  const o = checkOutcome(v)
+  if (o.kind === 'upgrade' || o.kind === 'command') {
+    dialogView.value = o.kind === 'upgrade' ? 'confirm' : 'command'
+    dialogOpen.value = true
+    return true
+  }
+  return false
+}
+
+async function checkNow() {
+  checking.value = true
+  try {
+    const v = await upgradeApi.check({ silent: true })
+    ver.value = v
+    if (openFor(v))
+      return
+    switch (checkOutcome(v).kind) {
+      case 'latest':
+        feedback.message.success(`已是最新版本（${v.current}）`)
+        break
+      case 'no-package':
+        feedback.message.warning(`新版本 ${v.latest} 还没有这台服务器的安装包，请稍后再试`)
+        break
+      default:
+        feedback.message.info(`当前是开发版本（${v.current}），没法比较；最新正式版是 ${v.latest}`)
+    }
+  }
+  catch (e) {
+    feedback.message.error(e instanceof Error ? e.message : String(e))
+  }
+  finally {
+    checking.value = false
+  }
+}
+
+async function setAuto(on: boolean) {
+  savingAuto.value = true
+  try {
+    await upgradeApi.saveSettings(on)
+    if (ver.value)
+      ver.value = { ...ver.value, autoUpgrade: on }
+    feedback.message.success(on ? '已开启自动升级' : '已关闭自动升级')
+  }
+  catch {}
+  finally {
+    savingAuto.value = false
+  }
+}
 
 async function reapply() {
   try {
@@ -54,8 +122,14 @@ async function reapply() {
       </div>
       <div>
         <dt>Switchyard 版本</dt>
-        <dd class="mono">
-          {{ st?.version || '—' }}
+        <dd class="sy-row flex-wrap sy-rt-ver">
+          <span class="mono">{{ st?.version || '—' }}</span>
+          <a-tag v-if="newer && ver" color="processing" class="sy-rt-new" role="button" tabindex="0" @click="openFor(ver)" @keydown.enter="openFor(ver)">
+            有新版本 {{ newer }}
+          </a-tag>
+          <a-button size="small" :loading="checking" @click="checkNow">
+            检查版本
+          </a-button>
         </dd>
       </div>
       <div>
@@ -88,6 +162,21 @@ async function reapply() {
         </dd>
       </div>
     </dl>
+    <div class="sy-rt-auto">
+      <a-switch :checked="!!ver?.autoUpgrade" :loading="savingAuto" :disabled="!ver" aria-label="自动升级" @change="(v: unknown) => setAuto(!!v)" />
+      <div>
+        <div class="sy-rt-auto-title">
+          自动升级
+        </div>
+        <div class="text-caption sy-faint">
+          每天凌晨 3–5 点检查到新版本就自动升级，只在一键安装（systemd）的服务器上生效。
+          <template v-if="ver && ver.mode !== 'panel'">
+            这台服务器是「{{ modeLabel(ver.mode) }}」，不会自动升级。
+          </template>
+        </div>
+      </div>
+    </div>
+    <UpgradeDialog v-if="ver" v-model:open="dialogOpen" :info="ver" :view="dialogView" />
     <ApplyResultInline v-if="lvFailed && lv" class="mt-4" :version="lv" :busy="applyStore.reapplying" @retry="reapply" />
     <ApplyResultInline v-else-if="sb?.lastError" class="mt-4" :version="{ status: 'start_failed', error: sb.lastError }" :busy="applyStore.reapplying" @retry="reapply" />
   </SectionCard>
@@ -114,5 +203,25 @@ async function reapply() {
 }
 .sy-faint {
   color: var(--sy-faint);
+}
+.sy-rt-ver {
+  gap: 8px;
+  align-items: center;
+}
+.sy-rt-new {
+  cursor: pointer;
+  margin-inline-end: 0;
+}
+.sy-rt-auto {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--sy-line);
+}
+.sy-rt-auto-title {
+  font-weight: 500;
+  color: var(--sy-fg);
 }
 </style>

@@ -86,6 +86,14 @@ sudo bash /opt/switchyard/install.sh --uninstall
 sudo bash /opt/switchyard/install.sh --uninstall --purge
 ```
 
+**在面板里升级**：系统设置 → 运行状态 → 「检查版本」。用一键安装脚本（systemd）装的服务器可以直接点「立即升级」。面板会下载新版本、校验 sha256、重启服务，完成后需要重新登录。如果新版本没能启动，会自动回滚到原来的版本和升级前的数据库（命令行 `--upgrade` 也一样，旧程序保留为 `/opt/switchyard/*.prev`）。
+
+打开「自动升级」后，每天凌晨 3–5 点检查到新版本就自动升级，只在一键安装（systemd）的服务器上生效。
+
+用旧版本安装脚本装的服务器，先在服务器上运行一次上面的 `--upgrade` 命令，以后就能在面板里一键升级。Docker 部署请在 `docker-compose.yml` 所在目录运行 `docker compose pull && docker compose up -d`。
+
+面板升级由 root 运行的 `switchyard-upgrade.path` / `switchyard-upgrade.service` 完成（服务本身没有权限替换自己）。日志在 `/var/lib/switchyard/upgrade/upgrade.log`，也可以用 `journalctl -u switchyard-upgrade` 查看。卸载时这两个服务会一起删除。
+
 - 安装脚本会把非敏感的安装参数（目录、端口、监听地址、是否 `--no-service`）记在 `/etc/switchyard/install.conf`，升级、重装和卸载时自动读取；普通卸载保留它（和数据一起），`--purge` 才删除。密码从不写入任何文件或命令行。
 - `--purge` 只删除确实是 Switchyard 数据目录（含 `switchyard.db`）或为空的数据目录；否则列出目录内容并拒绝删除。
 - 重复执行安装命令是安全的：已有数据时不会改账号密码（除非显式 `--password`），服务单元没变化就不重写；还没设置账号时会再打印一次设置链接（升级也一样）。
