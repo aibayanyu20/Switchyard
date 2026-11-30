@@ -199,6 +199,7 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/topology", s.handleTopology)
 	priv("POST /api/simulate", s.handleSimulate)
 	priv("GET /api/rule-library", s.handleRuleLibrary)
+	priv("POST /api/rule-sets/import/preview", s.handleImportPreview)
 
 	priv("GET /api/gateway/settings", s.handleGetGatewaySettings)
 	priv("PUT /api/gateway/settings", s.handlePutGatewaySettings)

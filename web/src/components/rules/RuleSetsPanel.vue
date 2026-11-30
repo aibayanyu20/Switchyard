@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { LibraryRuleSet, UserRuleSet } from '@/api/types'
-import { BookOutlined, DatabaseOutlined, EllipsisOutlined, PlusOutlined } from '@antdv-next/icons'
+import { BookOutlined, DatabaseOutlined, EllipsisOutlined, ImportOutlined, PlusOutlined } from '@antdv-next/icons'
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { ApiError, rulesApi } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
@@ -8,8 +8,9 @@ import EmptyState from '@/components/ui/EmptyState.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { feedback } from '@/utils/feedback'
-import { libraryEntryOf, missingLibrarySets, ruleSetSample, SUGGEST_META, toUserRuleSet } from '@/utils/ruleLibrary'
+import { libraryEntryOf, missingLibrarySets, ruleSetSample, ruleSetSections, SUGGEST_META, toUserRuleSet } from '@/utils/ruleLibrary'
 import { describeCondition } from '@/utils/rules'
+import ClashImportModal from './ClashImportModal.vue'
 import RuleSetEditModal from './RuleSetEditModal.vue'
 
 /** 我的规则集: user rule sets (Settings.ruleSets) that rules reference with 「我的规则集」. */
@@ -37,6 +38,21 @@ async function addFromLibrary(sets: LibraryRuleSet[]) {
   const ok = await persist([...store.ruleSets, ...sets.map(toUserRuleSet)], sets.length === 1 ? `已加入「${sets[0]!.label}」` : `已加入 ${sets.length} 个规则集`)
   if (ok)
     void loadLibrary()
+}
+
+// ---- v0.11 我的规则库: import Clash rules as a group ----
+const importOpen = ref(false)
+async function onImport(sets: UserRuleSet[]) {
+  if (await persist([...store.ruleSets, ...sets], `已导入 ${sets.length} 个规则集，在规则里选「我的规则集」即可使用`))
+    importOpen.value = false
+}
+const sections = computed(() => ruleSetSections(store.ruleSets, s => !!libOf(s)))
+async function removeGroup(title: string, sets: UserRuleSet[]) {
+  const ok = await feedback.confirm({ title: `删除规则组「${title}」的 ${sets.length} 个规则集？`, content: '还有规则在用其中的规则集时不能删除。', okText: '删除', danger: true })
+  if (!ok)
+    return
+  const drop = new Set(sets.map(s => s.name))
+  await persist(store.ruleSets.filter(s => !drop.has(s.name)), `已删除规则组「${title}」`)
 }
 
 const editOpen = ref(false)
@@ -107,7 +123,7 @@ const menu = { items: [{ key: 'edit', label: '编辑' }, { type: 'divider' as co
 function summary(s: UserRuleSet): string {
   if (s.kind === 'remote')
     return s.url ?? ''
-  if (libOf(s))
+  if (libOf(s) || s.group)
     return ruleSetSample(s.rules)
   const rules = s.rules ?? []
   if (rules.length === 1)
@@ -126,6 +142,12 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
         </template>
         规则库<span v-if="missing.length" class="ml-1 color-ant-text-tertiary">（{{ missing.length }} 个未加入）</span>
       </a-button>
+      <a-button size="small" :disabled="!store.loaded" @click="importOpen = true">
+        <template #icon>
+          <ImportOutlined />
+        </template>
+        导入 Clash 规则
+      </a-button>
       <a-button type="primary" size="small" :disabled="!store.loaded" @click="openNew">
         <template #icon>
           <PlusOutlined />
@@ -142,54 +164,71 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
       description="订阅一个现成的列表（如广告域名），或者自己写一组网站，然后在规则里选「我的规则集」。"
     >
       <template #action>
-        <a-button type="primary" :disabled="!store.loaded" @click="openNew">
-          添加规则集
-        </a-button>
+        <div class="flex flex-wrap gap-2 justify-center">
+          <a-button :disabled="!store.loaded" @click="importOpen = true">
+            导入 Clash 规则
+          </a-button>
+          <a-button type="primary" :disabled="!store.loaded" @click="openNew">
+            添加规则集
+          </a-button>
+        </div>
       </template>
     </EmptyState>
     <div v-else class="grid gap-2">
-      <a-alert v-if="store.ruleSets.some(x => libOf(x))" type="info" show-icon class="mb-1">
+      <a-alert v-if="store.ruleSets.some(x => libOf(x) || x.group)" type="info" show-icon class="mb-1">
         <template #title>
-          带「规则库」标记的是内置的常用规则集，放在这里不会自动生效。
+          内置规则库和导入的规则组放在这里不会自动生效。
         </template>
         <template #description>
           要用时，在设备规则、全局规则或订阅方案里加一条规则：条件选「我的规则集」，再选它走哪个出口（例如「AI 服务」走专线节点、「国内常用网站」直连）。多个一起用时，按序号从小到大排列。
         </template>
       </a-alert>
-      <div v-for="s in store.ruleSets" :key="s.name" class="sy-rs-row">
-        <div class="sy-rs-body" @dblclick="openEdit(s)">
-          <div class="sy-rs-title">
-            <span class="font-500">{{ s.label || s.name }}</span>
-            <span v-if="s.label" class="mono text-caption color-ant-text-tertiary">{{ s.name }}</span>
-            <template v-if="libOf(s)">
-              <span class="sy-chip sy-chip-signal">规则库 #{{ libOf(s)!.order }}</span>
-              <span class="sy-chip" :class="`sy-chip-${SUGGEST_META[libOf(s)!.suggest].tone}`">{{ SUGGEST_META[libOf(s)!.suggest].text }}</span>
-            </template>
-            <span v-else class="sy-chip" :class="s.kind === 'remote' ? 'sy-chip-accent' : 'sy-chip-ok'">{{ s.kind === 'remote' ? '订阅' : '自己写' }}</span>
-          </div>
-          <div class="text-caption color-ant-text-tertiary sy-rs-sum" :class="{ mono: s.kind === 'remote' }">
-            {{ summary(s) }}
-          </div>
-          <div v-if="s.kind === 'remote'" class="sy-rs-meta text-caption color-ant-text-tertiary">
-            <span>{{ intervalText(s.updateInterval) }}</span>
-            <span>· 下载走</span>
-            <OutboundTag v-if="s.detour" :value="s.detour" />
-            <span v-else>系统设置的线路</span>
-          </div>
-          <div v-if="s.note" class="text-caption color-ant-text-secondary">
-            {{ s.note }}
-          </div>
+      <template v-for="sec in sections" :key="sec.key">
+        <div v-if="sec.title" class="sy-rs-sec">
+          <span class="font-500">{{ sec.title }}</span>
+          <span class="text-caption color-ant-text-tertiary">{{ sec.sets.length }} 个</span>
+          <a v-if="sec.kind === 'group'" class="text-caption ml-auto" role="button" tabindex="0" @click="removeGroup(sec.title, sec.sets)" @keydown.enter.prevent="removeGroup(sec.title, sec.sets)">删除整组</a>
         </div>
-        <a-dropdown :menu="menu" :trigger="['click']" placement="bottomRight" @menu-click="(e: { key: string | number }) => onMenu(s, e.key)">
-          <a-button type="text" size="small" aria-label="更多操作" :loading="saving">
-            <template #icon>
-              <EllipsisOutlined />
-            </template>
-          </a-button>
-        </a-dropdown>
-      </div>
+        <div v-for="s in sec.sets" :key="s.name" class="sy-rs-row">
+          <div class="sy-rs-body" @dblclick="openEdit(s)">
+            <div class="sy-rs-title">
+              <span class="font-500">{{ s.label || s.name }}</span>
+              <span v-if="s.label" class="mono text-caption color-ant-text-tertiary">{{ s.name }}</span>
+              <template v-if="libOf(s)">
+                <span class="sy-chip sy-chip-signal">规则库 #{{ libOf(s)!.order }}</span>
+                <span class="sy-chip" :class="`sy-chip-${SUGGEST_META[libOf(s)!.suggest].tone}`">{{ SUGGEST_META[libOf(s)!.suggest].text }}</span>
+              </template>
+              <template v-else-if="s.group">
+                <span class="sy-chip sy-chip-signal">#{{ s.order }} · {{ s.origin }}</span>
+                <span v-if="s.suggest" class="sy-chip" :class="`sy-chip-${SUGGEST_META[s.suggest].tone}`">{{ SUGGEST_META[s.suggest].text }}</span>
+              </template>
+              <span v-else class="sy-chip" :class="s.kind === 'remote' ? 'sy-chip-accent' : 'sy-chip-ok'">{{ s.kind === 'remote' ? '订阅' : '自己写' }}</span>
+            </div>
+            <div class="text-caption color-ant-text-tertiary sy-rs-sum" :class="{ mono: s.kind === 'remote' }">
+              {{ summary(s) }}
+            </div>
+            <div v-if="s.kind === 'remote'" class="sy-rs-meta text-caption color-ant-text-tertiary">
+              <span>{{ intervalText(s.updateInterval) }}</span>
+              <span>· 下载走</span>
+              <OutboundTag v-if="s.detour" :value="s.detour" />
+              <span v-else>系统设置的线路</span>
+            </div>
+            <div v-if="s.note" class="text-caption color-ant-text-secondary">
+              {{ s.note }}
+            </div>
+          </div>
+          <a-dropdown :menu="menu" :trigger="['click']" placement="bottomRight" @menu-click="(e: { key: string | number }) => onMenu(s, e.key)">
+            <a-button type="text" size="small" aria-label="更多操作" :loading="saving">
+              <template #icon>
+                <EllipsisOutlined />
+              </template>
+            </a-button>
+          </a-dropdown>
+        </div>
+      </template>
     </div>
 
+    <ClashImportModal v-model:open="importOpen" :saving="saving" @import="onImport" />
     <RuleSetEditModal ref="modal" v-model:open="editOpen" :set="editing" :taken="taken" @save="onSave" />
 
     <a-modal v-model:open="libOpen" title="规则库" :footer="null" :width="640">
@@ -241,4 +280,5 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
 .sy-rs-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .sy-rs-sum { overflow-wrap: anywhere; }
 .sy-rs-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.sy-rs-sec { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; padding: 0 2px; }
 </style>

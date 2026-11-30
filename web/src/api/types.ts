@@ -108,6 +108,25 @@ export interface UserRuleSet {
   /** inline: 1..256 rules, headless subset (no ipIsPrivate/ruleSet/geosite/geoip/protocol/client/sourceIpIsPrivate/ipVersion) */
   rules?: RuleMatch[]
   note?: string
+  /** v0.11 我的规则库: sets imported together share a group (display name) */
+  group?: string
+  /** recommended position inside the group (1 = first) */
+  order?: number
+  suggest?: 'direct' | 'proxy' | 'block' | ''
+  /** source policy name, e.g. the Clash proxy group */
+  origin?: string
+}
+
+/** v0.11 POST /api/rule-sets/import/preview */
+export interface ClashImportPreview {
+  group: string
+  prefix: string
+  sets: UserRuleSet[]
+  /** after = sets before this rule (where to add an equivalent rule); -1 = nothing to do */
+  skipped: { line: string, reason: string, after: number }[]
+  stats: { rules: number, imported: number, dead: number, covered: number, final: string }
+  problems: string[] | null
+  warnings: string[] | null
 }
 
 /** v0.11 规则库: a built-in rule set (GET /api/rule-library) */

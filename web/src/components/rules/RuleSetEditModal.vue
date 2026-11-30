@@ -116,6 +116,14 @@ function submit() {
   else {
     base.rules = inline.value.rules
   }
+  // v0.11: keep the 我的规则库 grouping of an edited set
+  const prev = props.set
+  if (prev?.group) {
+    base.group = prev.group
+    base.order = prev.order
+    base.suggest = prev.suggest
+    base.origin = prev.origin
+  }
   emit('save', base)
 }
 defineExpose({ close: () => (open.value = false) })

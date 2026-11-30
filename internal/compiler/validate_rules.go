@@ -19,7 +19,8 @@ const (
 	maxLogicalDepth    = 3
 	maxRuleLeaves      = 64
 	maxRuleItems       = 10000 // list items in one rule, all depths
-	maxUserRuleSets    = 64
+	maxUserRuleSets    = 128   // v0.11: 64 → 128 (规则库 + imported Clash lists)
+	maxRuleSetGroup    = 32
 	maxInlineRules     = 256
 	maxRuleSetURL      = 2048
 	maxRuleSetLabel    = 64
@@ -268,6 +269,17 @@ func (v *validator) validateRuleSets(sets []model.UserRuleSet, nodes map[int64]m
 		if utf8.RuneCountInString(rs.Label) > maxRuleSetLabel {
 			v.add("%s: 显示名最多 %d 个字符", where, maxRuleSetLabel)
 		}
+		if utf8.RuneCountInString(rs.Group) > maxRuleSetGroup || utf8.RuneCountInString(rs.Origin) > maxRuleSetLabel || hasControl(rs.Group) || hasControl(rs.Origin) {
+			v.add("%s: 分组名最多 %d 个字符、来源最多 %d 个字符，且不能含换行", where, maxRuleSetGroup, maxRuleSetLabel)
+		}
+		switch rs.Suggest {
+		case "", "direct", "proxy", "block":
+		default:
+			v.add("%s: 建议出口 %q 无效", where, rs.Suggest)
+		}
+		if rs.Order < 0 || rs.Order > 10000 {
+			v.add("%s: 序号无效", where)
+		}
 		if rs.UpdateInterval != "" && !updateIntervalRe.MatchString(rs.UpdateInterval) {
 			v.add("%s: 更新间隔 %q 无效（例如 1d、12h、1h）", where, rs.UpdateInterval)
 		} else if strings.HasSuffix(rs.UpdateInterval, "m") {
@@ -352,6 +364,14 @@ func publicRuleSetHost(h string) bool {
 // paths (rule providers of external subscriptions).
 func PublicRuleSetHost(h string) bool { return publicRuleSetHost(h) }
 
+// ValidateRuleSets validates user rule sets on their own (names, limits and
+// every inline rule as a headless rule). Used by the Clash import preview.
+func ValidateRuleSets(sets []model.UserRuleSet) []string {
+	v := &validator{}
+	v.validateRuleSets(sets, nil)
+	return v.problems
+}
+
 // ValidateMatch validates one rule match as a node / global layer rule
 // would be (rule sets must be in sets). Used for imported external rules
 // before they can reach a local config.
@@ -362,4 +382,14 @@ func ValidateMatch(m model.RuleMatch, sets []model.UserRuleSet) []string {
 	}
 	v.validateRule("规则", model.Rule{Enabled: true, Match: m, Outbound: model.OutboundDirect}, nil)
 	return v.problems
+}
+
+// hasControl reports a control character (line break, NUL …) in s.
+func hasControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }

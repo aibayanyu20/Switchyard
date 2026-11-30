@@ -656,6 +656,16 @@ type UserRuleSet struct {
 	// sourcePort, sourcePortRange, network (tcp|udp), invert, logical.
 	Rules []RuleMatch `json:"rules,omitempty"`
 	Note  string      `json:"note,omitempty"`
+
+	// 我的规则库 (v0.11): sets imported together share a Group (display
+	// name, <= 32 runes); Order is the recommended position inside it
+	// (1 = first), Suggest the outbound kind (direct | proxy | block) and
+	// Origin the source policy name (e.g. the Clash proxy group). All are
+	// display hints only: a set does nothing until a rule references it.
+	Group   string `json:"group,omitempty"`
+	Order   int    `json:"order,omitempty"`
+	Suggest string `json:"suggest,omitempty"`
+	Origin  string `json:"origin,omitempty"`
 }
 
 // RuleSetByName returns the user rule set with that name.

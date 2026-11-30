@@ -52,3 +52,46 @@ export function toUserRuleSet(s: LibraryRuleSet): UserRuleSet {
   const { since: _s, order: _o, suggest: _g, installed: _i, ...rest } = s
   return rest
 }
+
+/** where to put a skipped rule by hand: after = sets before it in the group */
+export function skipPlace(after: number, total: number): string {
+  if (after < 0)
+    return '不用处理'
+  if (after === 0)
+    return total ? '放在 #1 之前' : '单独添加'
+  if (after >= total)
+    return `放在 #${total} 之后`
+  return `放在 #${after} 和 #${after + 1} 之间`
+}
+
+export interface RuleSetSection {
+  key: string
+  title: string
+  kind: 'library' | 'group' | 'other'
+  sets: UserRuleSet[]
+}
+
+/**
+ * 我的规则集 sections: built-in library sets, then each imported group (in
+ * first-appearance order, sets by their order), then everything else.
+ */
+export function ruleSetSections(sets: readonly UserRuleSet[], isLibrary: (s: UserRuleSet) => boolean): RuleSetSection[] {
+  const lib: UserRuleSet[] = []
+  const other: UserRuleSet[] = []
+  const groups = new Map<string, UserRuleSet[]>()
+  for (const s of sets) {
+    if (isLibrary(s))
+      lib.push(s)
+    else if (s.group)
+      groups.set(s.group, [...(groups.get(s.group) ?? []), s])
+    else other.push(s)
+  }
+  const out: RuleSetSection[] = []
+  if (lib.length)
+    out.push({ key: 'library', title: '内置规则库', kind: 'library', sets: lib })
+  for (const [g, list] of groups)
+    out.push({ key: `group:${g}`, title: g, kind: 'group', sets: [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)) })
+  if (other.length)
+    out.push({ key: 'other', title: out.length ? '其它规则集' : '', kind: 'other', sets: other })
+  return out
+}

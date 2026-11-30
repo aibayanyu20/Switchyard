@@ -184,7 +184,7 @@ const (
 )
 
 // maxSeededRuleSets mirrors the compiler's limit on Settings.RuleSets.
-const maxSeededRuleSets = 64
+const maxSeededRuleSets = 128
 
 // seedRuleLibrary adds the library rule sets newer than the version seeded
 // last time to Settings.RuleSets (skipping names already taken and never

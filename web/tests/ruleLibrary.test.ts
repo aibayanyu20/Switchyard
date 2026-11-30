@@ -20,3 +20,26 @@ test('ruleLibrary helpers', () => {
   const plain = toUserRuleSet(lib('lib-a', 1))
   assert.deepEqual(Object.keys(plain).sort(), ['kind', 'label', 'name', 'rules'])
 })
+
+test('skipPlace / ruleSetSections', async () => {
+  const { ruleSetSections, skipPlace } = await import('../src/utils/ruleLibrary.ts')
+  assert.equal(skipPlace(-1, 3), '不用处理')
+  assert.equal(skipPlace(0, 3), '放在 #1 之前')
+  assert.equal(skipPlace(2, 3), '放在 #2 和 #3 之间')
+  assert.equal(skipPlace(3, 3), '放在 #3 之后')
+  const sets = [
+    { name: 'lib-ai', kind: 'inline' as const },
+    { name: 'c1-02', kind: 'inline' as const, group: 'A', order: 2 },
+    { name: 'mine', kind: 'inline' as const },
+    { name: 'c1-01', kind: 'inline' as const, group: 'A', order: 1 },
+    { name: 'c2-01', kind: 'inline' as const, group: 'B', order: 1 },
+  ]
+  const secs = ruleSetSections(sets, s => s.name.startsWith('lib-'))
+  assert.deepEqual(secs.map(s => [s.kind, s.title, s.sets.map(x => x.name).join(',')]), [
+    ['library', '内置规则库', 'lib-ai'],
+    ['group', 'A', 'c1-01,c1-02'],
+    ['group', 'B', 'c2-01'],
+    ['other', '其它规则集', 'mine'],
+  ])
+  assert.equal(ruleSetSections([{ name: 'x', kind: 'inline' as const }], () => false)[0]!.title, '')
+})
