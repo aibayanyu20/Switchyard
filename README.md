@@ -72,6 +72,26 @@ curl -fsSL https://git.lingyu.org.cn/yanyu/proxy-router/raw/branch/main/install.
 
 每个正式版本都会推送多架构镜像（amd64 / arm64）`git.lingyu.org.cn/yanyu/proxy-router:<版本>`（以及 `<主.次>`、`latest`）。把 `docker-compose.yml` 里的 `image:` 换成它并删掉 `build:` 即可直接使用。容器入口会修正 `/data` 的属主后降权到 uid 10001 运行；要在宿主机网络上绑定 1024 以下端口，设 `SWITCHYARD_RUN_AS_ROOT=1`。
 
+## 备份与迁移（v0.15）
+
+把 Switchyard 整体搬到另一台机器，或者留一份配置备份。
+
+- **导出**：「系统设置 → 备份与迁移 → 导出备份」，输入当前管理员密码，再设一个至少 8 位的备份密码，下载得到一个 `.sybak` 文件。文件里是全部数据（服务器、节点、设备、规则、订阅用户、外部订阅、设置），也包括服务器的 SSH 凭据和节点密钥，所以用备份密码加密。忘了备份密码就无法恢复，文件和密码都请保管好。
+- **在新机器上恢复**：装好 Switchyard 后打开首次设置链接，点「从备份恢复」，选文件、输入备份密码，先「检查备份」看来源和内容，再恢复；恢复后用备份里的管理员账号登录。已经设置好的机器在「系统设置 → 备份与迁移 → 从备份恢复」里操作，还需要输入本机当前的管理员密码。一键安装（systemd）和 Docker 会自动重启完成恢复；手动运行的请自己重启，重启前可以在同一页「取消恢复」。
+- **会保留什么**：默认保留本机的网络设置（监听地址、对外地址、订阅地址、可信代理、旁路由网卡和网段、自动升级）和本机的登录账号，两项都可以关掉。其余全部换成备份里的。
+- **旧数据**：恢复前的数据会移到 `<数据目录>/before-restore-<时间>/`，保留最近 3 份；确认新数据没问题后可以删除，例如 `sudo rm -rf /var/lib/switchyard/before-restore-*`。恢复后的数据打不开时会自动回到原来的数据，并在页面上提示原因；就算恢复过程中断电，原来的数据也不会丢。
+- **不要两台同时管理同一批「我的服务器」**：恢复后如果原来那台还在运行，只让一台去部署这些服务器，否则配置会互相覆盖。
+- **命令行**（服务运行中也可以用）：
+
+  ```bash
+  sudo switchyard backup -data /var/lib/switchyard -out /root/switchyard.sybak
+  sudo switchyard restore -data /var/lib/switchyard [-keep-local=false] [-keep-account=false] /root/switchyard.sybak
+  sudo systemctl restart switchyard     # Docker：docker restart <容器名>
+  ```
+
+  备份密码从环境变量 `SWITCHYARD_BACKUP_PASSWORD` 读取，没有就在终端里输入（`backup` 要输两次）。`restore` 只是准备好，下次启动 Switchyard 时才生效；重启前删除 `<数据目录>/restore-staging` 即可取消。Docker：`docker exec -it <容器名> switchyard backup -data /data -out /data/x.sybak`。
+- **版本**：新版本导出的备份不能恢复到旧版本上，先把这台升级到同版本或更新。
+
 ## 升级与卸载
 
 ```bash
@@ -322,7 +342,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 - **M1（当前）**：节点导入与管理、设备 + 有序规则、单份 sing-box 配置编译 / 校验 / 回滚、配置版本、测速、规则测试器。
 - **M2**：订阅（定时更新、过滤、去重）；节点组（手动选择 / 自动测速 / 故障转移，成员支持正则）；总览页显示每设备实时速率、今日流量、活动连接。
 - **M3**：更多接入方式——透明网关（v0.5 已实现：旁路由，tun + auto_redirect，按 IP / MAC 识别设备）、WireGuard 接入（面板生成 peer 配置和二维码）；规则模板与继承。
-- **M4**：流量历史（按设备、按节点）、配置导入导出与备份；可选 dae 编译后端。
+- **M4**：流量历史（按设备、按节点）；可选 dae 编译后端。（配置备份与迁移已在 v0.15 提供）
 
 ## 发布
 

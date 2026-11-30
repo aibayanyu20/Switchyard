@@ -1632,3 +1632,79 @@ export interface UpgradeStatus {
   /** version of the answering process */
   current: string
 }
+
+// ---------------------------------------------------------------------------
+// 备份与迁移 (POST /api/system/backup/*, /api/auth/setup/{inspect,restore})
+// ---------------------------------------------------------------------------
+
+/** what a backup holds (counted when it was made) */
+export interface BackupCounts {
+  servers: number
+  nodes: number
+  devices: number
+  subscribers: number
+  externalSubs: number
+  globalRules: number
+}
+
+/** the readable header of a .sybak file */
+export interface BackupManifest {
+  format: number
+  /** Switchyard version that made it ("v0.14.0") */
+  appVersion: string
+  /** database schema version */
+  schema: number
+  /** RFC 3339 */
+  createdAt: string
+  hostname: string
+  counts: BackupCounts
+}
+
+/** POST /api/system/backup/inspect, /api/auth/setup/inspect */
+export interface BackupInspectResult {
+  manifest: BackupManifest
+  compatible: boolean
+  /** why it cannot be restored here ("" when compatible) */
+  problem: string
+}
+
+/** 202 from POST /api/system/backup/restore, /api/auth/setup/restore */
+export interface BackupRestoreResult {
+  /** false: nothing supervises the process, the user restarts Switchyard */
+  restarting: boolean
+  mode: UpgradeMode
+  message: string
+}
+
+/** GET /api/system/backup/last: the last restore (shown once after the restart) */
+export interface BackupLastRestore {
+  /** RFC 3339, "" = never restored */
+  restoredAt: string
+  /** hostname of the machine the backup came from */
+  from: string
+  appVersion: string
+  ok: boolean
+  error: string
+  rolledBack: boolean
+  /** a restore is staged and replaces everything on the next start */
+  pending?: boolean
+  /** which one (with pending) */
+  pendingRestore?: BackupPendingRestore
+}
+
+/** a staged restore waiting for the next start */
+export interface BackupPendingRestore {
+  /** RFC 3339: when it was staged */
+  stagedAt: string
+  /** hostname of the machine the backup came from */
+  from: string
+  appVersion: string
+  /** RFC 3339: when the backup was made */
+  createdAt: string
+}
+
+/** GET /api/auth/setup/last-restore (only while no admin exists) */
+export interface SetupLastRestore {
+  ok: boolean
+  error: string
+}

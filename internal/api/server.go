@@ -54,6 +54,10 @@ type Options struct {
 	// used to build subscription URLs when Settings.SubscriptionBaseURL is
 	// empty (0 = 8881).
 	SubPort int
+	// RequestRestart (备份与迁移) makes the process shut down normally and
+	// exit with RestartExitCode so its supervisor starts it again, which
+	// applies a staged restore. nil = the user restarts by hand.
+	RequestRestart func()
 }
 
 // Server holds the API state. Create it with New and mount Handler().
@@ -125,6 +129,13 @@ type Server struct {
 	upMu    sync.Mutex
 	upCache versionCache
 	upEvery time.Duration
+
+	// 备份与迁移: one staging at a time; restart asks main to exit so the
+	// supervisor starts us again; supervised says whether one will (tests
+	// replace it).
+	backupMu   sync.Mutex
+	restart    func()
+	supervised func() bool
 }
 
 // New creates a Server.
@@ -179,6 +190,8 @@ func New(opts Options) *Server {
 		upEvery:       upgradeTickInterval,
 	}
 	srv.serverTunnel = srv.sshServerTunnel
+	srv.restart = opts.RequestRestart
+	srv.supervised = srv.supervisedDefault
 	return srv
 }
 
@@ -191,6 +204,9 @@ func (s *Server) Handler() http.Handler {
 	pub("GET /api/auth/state", s.handleAuthState)
 	pub("POST /api/auth/setup/check", s.handleSetupCheck)
 	pub("POST /api/auth/setup", s.handleSetup)
+	pub("POST /api/auth/setup/inspect", s.handleSetupBackupInspect)
+	pub("POST /api/auth/setup/restore", s.handleSetupBackupRestore)
+	pub("GET /api/auth/setup/last-restore", s.handleSetupLastRestore)
 	pub("POST /api/auth/login", s.handleLogin)
 	pub("POST /api/auth/logout", s.handleLogout)
 	priv("POST /api/auth/account", s.handleAccount)
@@ -203,6 +219,11 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/system/upgrade", s.handleUpgradeStatus)
 	priv("POST /api/system/upgrade", s.handleStartUpgrade)
 	priv("PUT /api/system/upgrade/settings", s.handlePutUpgradeSettings)
+	priv("POST /api/system/backup/export", s.handleBackupExport)
+	priv("POST /api/system/backup/inspect", s.handleBackupInspect)
+	priv("POST /api/system/backup/restore", s.handleBackupRestore)
+	priv("GET /api/system/backup/last", s.handleBackupLast)
+	priv("DELETE /api/system/backup/pending", s.handleCancelPendingRestore)
 
 	priv("GET /api/nodes", s.handleListNodes)
 	priv("POST /api/nodes/parse", s.handleParseNodes)

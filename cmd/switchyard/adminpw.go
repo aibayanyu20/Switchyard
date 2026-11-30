@@ -107,12 +107,19 @@ func adminPasswordCmd(args []string, stdin io.Reader, stderr io.Writer) int {
 // readNewPassword reads the new password: from a terminal it prompts twice
 // (echo off via stty when possible), otherwise it takes the first line.
 func readNewPassword(stdin io.Reader, stderr io.Writer) (string, int) {
+	return readSecret(stdin, stderr, "admin-password", "新密码", "再输入一次：")
+}
+
+// readSecret reads a password: from a terminal it prompts (echo off via
+// stty when possible), asking a second time with confirm unless confirm is
+// ""; otherwise it takes the first line of stdin.
+func readSecret(stdin io.Reader, stderr io.Writer, cmd, prompt, confirm string) (string, int) {
 	rd := bufio.NewReader(stdin)
 	f, isFile := stdin.(*os.File)
 	if !isFile || !isTerminal(f) {
 		line, err := rd.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			fmt.Fprintf(stderr, "admin-password: read stdin: %v\n", err)
+			fmt.Fprintf(stderr, "%s: read stdin: %v\n", cmd, err)
 			return "", exitFailure
 		}
 		return strings.TrimRight(line, "\r\n"), exitOK
@@ -138,29 +145,32 @@ func readNewPassword(stdin io.Reader, stderr io.Writer) (string, int) {
 			close(done)
 			_ = stty(f, "echo")
 		}()
-		fmt.Fprint(stderr, "新密码：")
+		fmt.Fprint(stderr, prompt+"：")
 	} else {
-		fmt.Fprint(stderr, "新密码（注意：输入会显示在屏幕上）：")
+		fmt.Fprint(stderr, prompt+"（注意：输入会显示在屏幕上）：")
 	}
 	first, err := rd.ReadString('\n')
 	if echoOff {
 		fmt.Fprintln(stderr)
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		fmt.Fprintf(stderr, "admin-password: read: %v\n", err)
+		fmt.Fprintf(stderr, "%s: read: %v\n", cmd, err)
 		return "", exitFailure
 	}
-	fmt.Fprint(stderr, "再输入一次：")
+	first = strings.TrimRight(first, "\r\n")
+	if confirm == "" {
+		return first, exitOK
+	}
+	fmt.Fprint(stderr, confirm)
 	second, err := rd.ReadString('\n')
 	if echoOff {
 		fmt.Fprintln(stderr)
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		fmt.Fprintf(stderr, "admin-password: read: %v\n", err)
+		fmt.Fprintf(stderr, "%s: read: %v\n", cmd, err)
 		return "", exitFailure
 	}
-	first, second = strings.TrimRight(first, "\r\n"), strings.TrimRight(second, "\r\n")
-	if first != second {
+	if first != strings.TrimRight(second, "\r\n") {
 		fmt.Fprintln(stderr, "两次输入的密码不一样")
 		return "", exitUsage
 	}

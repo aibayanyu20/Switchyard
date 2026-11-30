@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"switchyard/internal/api"
+	"switchyard/internal/backup"
 	"switchyard/internal/runtime"
 	"switchyard/internal/store"
 )
@@ -34,13 +35,27 @@ func main() {
 			os.Exit(setupLinkCmd(os.Args[2:], os.Stdout, os.Stderr))
 		case "reap-sing-box":
 			os.Exit(reapSingBoxCmd(os.Args[2:], os.Stdout, os.Stderr))
+		case "backup":
+			os.Exit(backupCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case "restore":
+			os.Exit(restoreCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 	}
 	if err := run(); err != nil {
+		if errors.Is(err, errRestart) {
+			// A restore was staged: the supervisor (systemd
+			// Restart=on-failure, Docker restart policy) starts us again
+			// and the next boot applies it.
+			slog.Warn("exiting so the service restarts and applies the restore", "code", api.RestartExitCode)
+			os.Exit(api.RestartExitCode)
+		}
 		slog.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
+
+// errRestart: run ended because a restore asked for a restart.
+var errRestart = errors.New("restart requested")
 
 func run() error {
 	listen := flag.String("listen", "0.0.0.0:8880", "address for the web UI / API")
@@ -57,9 +72,15 @@ func run() error {
   %[1]s setup-link [-data DIR] [-new] [-token-only]  print the first-run setup link
   %[1]s admin-password [-data DIR] [-username NAME]  reset the admin password (prompts, or first line of stdin)
   %[1]s reap-sing-box -data DIR                      stop a sing-box left running after switchyard ended (unit ExecStopPost)
+  %[1]s backup [-data DIR] [-out FILE]               write an encrypted backup (.sybak) of this instance
+  %[1]s restore [-data DIR] [-keep-local=true] [-keep-account=true] FILE
+                                                    stage a backup; it is applied on the next start
 
 The subcommands find the data dir from -data, $SWITCHYARD_DATA_DIR,
 /var/lib/switchyard, /data or ./data (first one holding switchyard.db).
+
+Environment:
+  SWITCHYARD_BACKUP_PASSWORD backup/restore password (otherwise asked on the terminal)
 
 Environment (first start only, when no admin account exists yet):
   SWITCHYARD_ADMIN_USERNAME  admin username (default admin)
@@ -96,6 +117,11 @@ Flags:
 	*dataDir = absData
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return fmt.Errorf("create data dir: %w", err)
+	}
+	// 备份与迁移: a restore staged by the panel or "switchyard restore" is
+	// swapped in now, before the database is opened.
+	if err := applyStagedRestore(*dataDir, log); err != nil {
+		return err
 	}
 	st, err := store.Open(filepath.Join(*dataDir, "switchyard.db"))
 	if err != nil {
@@ -155,8 +181,15 @@ Flags:
 		log.Info("not adopting the running sing-box; it will be restarted", "reason", why)
 	}
 
+	restartc := make(chan struct{}, 1)
 	srv := api.New(api.Options{Store: st, Runtime: rt, ClashAPI: *clashAPI, ClashSecret: secret, Logger: log, SingBox: *singBox, Version: version,
-		DataDir: *dataDir, SubPort: portOf(*subListen)})
+		DataDir: *dataDir, SubPort: portOf(*subListen),
+		RequestRestart: func() {
+			select {
+			case restartc <- struct{}{}:
+			default:
+			}
+		}})
 
 	// Apply the current DB state once so the running config carries this
 	// process's Clash secret.
@@ -219,6 +252,7 @@ Flags:
 		}()
 	}
 
+	var result error
 	select {
 	case err := <-errc:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -226,6 +260,10 @@ Flags:
 		}
 	case <-ctx.Done():
 		log.Info("shutting down")
+	case <-restartc:
+		log.Info("shutting down to apply a restore")
+		stop() // background loops end before sing-box is stopped
+		result = errRestart
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -235,7 +273,7 @@ Flags:
 	if subSrv != nil {
 		_ = subSrv.Shutdown(sctx)
 	}
-	return nil
+	return result
 }
 
 // shutdownSingBox stops sing-box when switchyard exits — unless install.sh
@@ -304,4 +342,34 @@ func seedAdmin(ctx context.Context, st *store.Store, log *slog.Logger) error {
 // "-D" directory, so the runtime WorkDir must never be relative.
 func absDir(dir string) (string, error) {
 	return filepath.Abs(filepath.Clean(dir))
+}
+
+// applyStagedRestore swaps in a restore staged by the panel or "switchyard
+// restore" (before the database is opened). When a failed restore could
+// not be undone it returns an error: opening the store then would create
+// an empty database (a factory-fresh, unclaimed instance) or a new relay
+// key on top of the half-restored data dir, so switchyard must not start.
+// Everything is left as it is; the next start tries the rollback again.
+func applyStagedRestore(dataDir string, log *slog.Logger) error {
+	backup.CleanTemp(dataDir, time.Now())
+	restored, err := backup.ApplyPending(dataDir, log, time.Now())
+	if err != nil {
+		var rb *backup.RollbackError
+		before, staging := filepath.Join(dataDir, backup.BeforePrefix+"*"), filepath.Join(dataDir, backup.StagingDir)
+		if errors.As(err, &rb) {
+			before, staging = rb.BeforeDir, rb.Staging
+		}
+		log.Error("恢复失败，而且没能自动还原之前的数据。Switchyard 不会启动，数据保持原样以便手动恢复",
+			"error", restored.Error, "detail", err, "previousData", before, "restoreFiles", staging)
+		return fmt.Errorf("restore could not be undone; not starting so that no new database is created. "+
+			"Restart to try again, or by hand: move the files in %s back into %s, then delete %s (%w)", before, dataDir, staging, err)
+	}
+	if restored != nil {
+		if restored.OK {
+			log.Info("restore applied", "from", restored.From, "appVersion", restored.AppVersion, "previousData", filepath.Join(dataDir, restored.BackupDir))
+		} else {
+			log.Error("restore failed", "error", restored.Error, "rolledBack", restored.RolledBack)
+		}
+	}
+	return nil
 }

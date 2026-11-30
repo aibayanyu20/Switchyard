@@ -69,10 +69,33 @@ func csrfProblem(r *http.Request) string {
 			return ""
 		}
 	}
+	if err == nil && mt == "multipart/form-data" && isBackupUpload(r) {
+		// 备份与迁移 uploads. multipart/form-data is a "simple" type a
+		// cross-origin <form> can send without a preflight, so the browser's
+		// own proof of origin is required: Origin (checked above) or
+		// Sec-Fetch-Site same-origin. Browsers send at least one of them on
+		// every POST.
+		if r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") != "same-origin" {
+			return "跨站请求被拒绝（缺少 Origin）"
+		}
+		return ""
+	}
 	if err != nil || mt != "application/json" {
 		return "Content-Type 必须为 application/json"
 	}
 	return ""
+}
+
+// isBackupUpload reports whether r is one of the multipart backup uploads.
+func isBackupUpload(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/system/backup/inspect", "/api/system/backup/restore", "/api/auth/setup/inspect", "/api/auth/setup/restore":
+		return true
+	}
+	return false
 }
 
 // isBinaryUpload reports whether r is POST /api/relays/binaries/{arch}.

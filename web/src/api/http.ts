@@ -91,6 +91,62 @@ function isErrorBody(v: unknown): v is ApiErrorBody {
   return typeof v === 'object' && v !== null && typeof (v as ApiErrorBody).error === 'string'
 }
 
+/** the ApiError for a non-2xx response (reported / 401-redirected as the options say) */
+function fail(res: Response, data: unknown, opts: RequestOptions): ApiError {
+  const retryAfter = parseRetryAfter(res.headers.get('Retry-After'))
+  const err = isErrorBody(data)
+    ? new ApiError(res.status, data.error, data.problems ?? [], data as unknown as Record<string, unknown>, retryAfter)
+    : new ApiError(res.status, `请求失败（HTTP ${res.status}）`, [], {}, retryAfter)
+  if (res.status === 401 && !opts.noAuthRedirect)
+    hooks.onUnauthorized()
+  else
+    reportError(err, opts)
+  return err
+}
+
+function parseJson(text: string): unknown {
+  if (!text)
+    return undefined
+  try {
+    return JSON.parse(text)
+  }
+  catch {
+    return undefined
+  }
+}
+
+async function send(path: string, init: RequestInit, opts: RequestOptions): Promise<Response> {
+  try {
+    return await fetch(`/api${path}`, { credentials: 'same-origin', ...init })
+  }
+  catch (e) {
+    const err = new ApiError(0, `网络错误：${e instanceof Error ? e.message : String(e)}`)
+    reportError(err, opts)
+    throw err
+  }
+}
+
+/** POST multipart/form-data (file uploads); the answer is JSON. */
+export async function postForm<T>(path: string, form: FormData, opts: RequestOptions = {}): Promise<T> {
+  const res = await send(path, { method: 'POST', headers: { Accept: 'application/json' }, body: form }, opts)
+  const data = parseJson(res.status === 204 ? '' : await res.text())
+  if (!res.ok)
+    throw fail(res, data, opts)
+  return data as T
+}
+
+/** POST JSON, the answer is a file: its bytes and the Content-Disposition header ("" if none). */
+export async function postForBlob(path: string, body: unknown, opts: RequestOptions = {}): Promise<{ blob: Blob, disposition: string }> {
+  const res = await send(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/octet-stream, application/json' },
+    body: JSON.stringify(body ?? {}),
+  }, opts)
+  if (!res.ok)
+    throw fail(res, parseJson(await res.text()), opts)
+  return { blob: await res.blob(), disposition: res.headers.get('Content-Disposition') ?? '' }
+}
+
 export async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
@@ -123,18 +179,8 @@ export async function request<T>(
     }
   }
 
-  if (!res.ok) {
-    const retryAfter = parseRetryAfter(res.headers.get('Retry-After'))
-    const err = isErrorBody(data)
-      ? new ApiError(res.status, data.error, data.problems ?? [], data as unknown as Record<string, unknown>, retryAfter)
-      : new ApiError(res.status, `请求失败（HTTP ${res.status}）`, [], {}, retryAfter)
-    if (res.status === 401 && !opts.noAuthRedirect) {
-      hooks.onUnauthorized()
-      throw err
-    }
-    reportError(err, opts)
-    throw err
-  }
+  if (!res.ok)
+    throw fail(res, data, opts)
 
   if (data && typeof data === 'object' && 'apply' in data) {
     const apply = (data as { apply: unknown }).apply

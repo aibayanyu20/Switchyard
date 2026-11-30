@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { ApiError } from '@/api'
 import SetupForm from '@/components/auth/SetupForm.vue'
 import SetupLinkHelp from '@/components/auth/SetupLinkHelp.vue'
+import BackupRestore from '@/components/system/BackupRestore.vue'
 import AuthShell from '@/components/ui/AuthShell.vue'
 import { useAuthStore } from '@/stores/auth'
 import { setupViewFromCheck, setupViewFromCheckError, setupViewFromState } from '@/utils/authFlow'
@@ -13,6 +14,7 @@ import { setupViewFromCheck, setupViewFromCheckError, setupViewFromState } from 
 /**
  * First-run setup. A: needs the installer's link (no / invalid token) · B: link expired ·
  * C: the form · D: already set up (409, or a token link opened after setup).
+ * From C, 「从备份恢复」 restores a .sybak instead of creating an account (same token).
  */
 const auth = useAuthStore()
 const router = useRouter()
@@ -20,6 +22,13 @@ const view = ref<SetupView>('checking')
 /** the setup token, kept in memory only (stripped from the address bar) */
 const token = ref('')
 const rechecking = ref(false)
+/** view C: the 从备份恢复 path instead of the account form */
+const restoring = ref(false)
+/**
+ * a restore was staged: the setup link is used up, so creating an account is no longer
+ * possible — only the restart (BackupRestore shows how) finishes it
+ */
+const staged = ref(false)
 
 function readTokenFromUrl(): string {
   const params = new URLSearchParams(window.location.search)
@@ -103,6 +112,9 @@ async function recheck() {
 onMounted(() => void resolve())
 
 function onTokenProblem(code: 'token_invalid' | 'token_expired') {
+  if (staged.value)
+    return // the token was used by the staged restore: keep its restart instructions
+  restoring.value = false
   view.value = code === 'token_expired' ? 'expired' : 'need'
 }
 
@@ -110,7 +122,12 @@ async function onDone() {
   await router.replace({ path: '/', query: { welcome: '1' } })
 }
 
-const steps = computed(() => view.value === 'form' ? ['创建账号', '开始使用'] : undefined)
+const steps = computed(() => view.value === 'form' && !restoring.value ? ['创建账号', '开始使用'] : undefined)
+
+function onClaimed() {
+  restoring.value = false
+  view.value = 'claimed'
+}
 </script>
 
 <template>
@@ -119,13 +136,36 @@ const steps = computed(() => view.value === 'form' ? ['创建账号', '开始使
       <a-spin />
     </div>
 
-    <SetupForm
-      v-else-if="view === 'form'"
-      :token="token || undefined"
-      @done="onDone"
-      @token-problem="onTokenProblem"
-      @already-setup="view = 'claimed'"
-    />
+    <div v-else-if="view === 'form' && restoring" class="sy-setup-restore">
+      <header class="sy-setup-head">
+        <h1 class="text-page sy-setup-title">
+          从备份恢复
+        </h1>
+        <p class="text-body-sm sy-setup-body">
+          从另一台 Switchyard 搬过来？用它导出的 .sybak 备份恢复全部数据，之后用备份里的管理员账号登录。
+        </p>
+      </header>
+      <BackupRestore :setup-token="token" @token-problem="onTokenProblem" @already-setup="onClaimed" @staged="staged = true" />
+      <p v-if="staged" class="text-caption sy-setup-note">
+        设置链接已经用于这次恢复，不能再创建新账号；恢复在 Switchyard 重启后生效。
+      </p>
+      <a v-else class="text-body-sm sy-setup-switch" role="button" tabindex="0" @click="restoring = false" @keydown.enter.prevent="restoring = false">
+        不恢复了，创建新账号
+      </a>
+    </div>
+
+    <template v-else-if="view === 'form'">
+      <SetupForm
+        :token="token || undefined"
+        @done="onDone"
+        @token-problem="onTokenProblem"
+        @already-setup="view = 'claimed'"
+      />
+      <div class="sy-setup-alt">
+        <span class="text-caption sy-setup-note">从另一台 Switchyard 搬过来？</span>
+        <a class="text-body-sm" role="button" tabindex="0" @click="restoring = true" @keydown.enter.prevent="restoring = true">从备份恢复</a>
+      </div>
+    </template>
 
     <div v-else-if="view === 'need' || view === 'expired'" class="sy-setup-state">
       <span class="sy-setup-icon sy-tone-info" aria-hidden="true">
@@ -177,7 +217,7 @@ const steps = computed(() => view.value === 'form' ? ['创建账号', '开始使
       </a-button>
     </div>
 
-    <template v-if="view === 'form'" #footer>
+    <template v-if="view === 'form' && !restoring" #footer>
       忘了密码可以在服务器上运行 switchyard admin-password 重置
     </template>
   </AuthShell>
@@ -217,5 +257,29 @@ const steps = computed(() => view.value === 'form' ? ['创建账号', '开始使
 .sy-setup-note {
   margin: 0;
   color: var(--sy-faint);
+}
+.sy-setup-restore {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.sy-setup-head {
+  text-align: center;
+}
+.sy-setup-head .sy-setup-title {
+  margin-bottom: 4px;
+}
+.sy-setup-switch {
+  align-self: center;
+}
+.sy-setup-alt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--sy-line);
 }
 </style>

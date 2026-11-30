@@ -1841,3 +1841,38 @@ Installer handoff: an upgrade (panel or `--upgrade`) downloads and verifies the 
 - sing-box output goes to `<data>/sing-box/sing-box.log` (truncated beyond 8 MB) and is forwarded to switchyard's log.
 - `switchyard reap-sing-box -data DIR` prints one line and exits 0. The server now rejects unknown positional arguments.
 
+## 备份与迁移 (v0.15)
+
+All `/api/system/backup/*` routes need login. Upload routes take `multipart/form-data` and require the browser's `Origin` header (or `Sec-Fetch-Site: same-origin`). Uploads are limited to 512 MiB and are streamed into a temporary file in the data dir.
+
+**POST /api/system/backup/export** (JSON) `{"adminPassword": "...", "password": "..."}`
+- 200 `application/octet-stream`, `Content-Disposition: attachment; filename="switchyard-backup-<host>-<YYYYMMDD-HHMM>.sybak"`, with an exact `Content-Length`. The file holds a consistent copy of the database (taken while running) and `relay-secret.key`, encrypted with the password (scrypt + AES-256-GCM).
+- 400 `{"code":"weak_password"}` – password shorter than 8 characters.
+- 403 `{"code":"bad_admin_password"}` – wrong admin password (rate limited like login; 429 `throttled`).
+
+**POST /api/system/backup/inspect** fields `file`, `password`
+- 200 `{"manifest":{"format":1,"appVersion":"v…","schema":N,"createdAt":"RFC3339","hostname":"…","counts":{"servers":n,"nodes":n,"devices":n,"subscribers":n,"externalSubs":n,"globalRules":n}},"compatible":true,"problem":""}`. `compatible:false` with a Chinese `problem` when the backup is damaged.
+- 400 `{"code":"bad_password"}` 「密码不对，或者文件已损坏」 – wrong password or a modified/truncated file (cannot be told apart).
+- 400 `{"code":"bad_file"}` – not a Switchyard backup, or no file.
+- 409 `{"code":"too_new"}` 「这个备份来自更新的版本 vX，请先把本机升级到同版本或更新」.
+- 413 `{"code":"too_large"}`.
+
+**POST /api/system/backup/restore** fields `adminPassword` (the current admin password, required, sent before `file`; 403 `bad_admin_password`, rate limited like export), `password`, `keepLocal` ("1" default / "0"), `keepAccount` ("1" default / "0"), `file` (last)
+- Checks the backup like inspect (same errors; also 400 `incompatible`, 409 `busy`) and stages it in `<data>/restore-staging/`. The next start of Switchyard applies it.
+- `keepLocal=1` keeps this machine's proxy listen address, public host, subscription address, trusted proxies, 旁路由 settings, auto-upgrade and web listen address. Everything else (servers, nodes, devices, rules, subscriptions, usage history, other settings) comes from the backup. The Clash API secret of this machine is always kept.
+- `keepAccount=1` keeps this machine's admin username and password.
+- 202 `{"restarting":bool,"mode":"panel"|"docker"|"systemd-legacy"|"manual","message":"…"}`. With `restarting:true`, Switchyard exits shortly after the response (exit code 75) and systemd or Docker starts it again; all browsers have to log in again. With `restarting:false`, the user must restart Switchyard; nothing changes until then.
+
+**DELETE /api/system/backup/pending** cancels a staged restore that has not been applied yet (409 `busy` while staging, 409 `applying` during an apply).
+
+**GET /api/system/backup/last** → `{"restoredAt":"RFC3339"|"","from":"host","appVersion":"v…","ok":bool,"error":"…","rolledBack":bool,"backupDir":"before-restore-…","pending":bool}`. This is the result of the last restore. `pending` means a staged restore waits for the next start; then `pendingRestore: {stagedAt, from, appVersion, createdAt}` describes it.
+
+**POST /api/auth/setup/inspect**, **POST /api/auth/setup/restore** (no login) – the same as inspect/restore, plus the field `token` (the first-run setup token). Only allowed while no admin account exists:
+- 409 `already_setup` once an admin exists.
+- 403 `token_invalid` / `token_expired` for a bad or expired token.
+- Rate limited per client.
+- `token` must come before `file` (400 `token_first` otherwise); a bad token is refused before the upload is stored.
+- `GET /api/auth/setup/last-restore` (no login, only while unclaimed) → `{ok, error}` of the last first-run restore, so the setup page can say why it did not work.
+- On setup/restore the account always comes from the backup, `keepLocal` is optional (default "1"), and the setup link is used up.
+
+Safety: the archive may only contain plain USTAR regular files (`manifest.json`, `switchyard.db` ≤ 512 MiB, `relay-secret.key`). The boot-time apply records which files it moved aside and retires its markers before anything else, so a crash at any point (even during a rollback) never deletes the previous database or key; if a rollback cannot complete, Switchyard refuses to start and logs the paths to recover from instead of starting with an empty database. The systemd unit treats exit 75 as a deliberate restart (`SuccessExitStatus=75`, `RestartForceExitStatus=75`).

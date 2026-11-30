@@ -1005,6 +1005,9 @@ ${reaper}
 ${gw_hooks}
 Restart=on-failure
 RestartSec=3
+# exit 75 = restart on purpose (restoring a backup): not a failure
+SuccessExitStatus=75
+RestartForceExitStatus=75
 # switchyard stops its sing-box child itself on a normal stop; on an install
 # / upgrade (handover marker written by this script) it leaves it running
 # and the next switchyard adopts it, so LAN traffic is not interrupted.

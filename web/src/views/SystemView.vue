@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import AccountForm from '@/components/system/AccountForm.vue'
+import BackupExport from '@/components/system/BackupExport.vue'
+import BackupRestore from '@/components/system/BackupRestore.vue'
 import ConfigViewer from '@/components/system/ConfigViewer.vue'
 import RuntimeStatus from '@/components/system/RuntimeStatus.vue'
 import SettingsAdvanced from '@/components/system/SettingsAdvanced.vue'
@@ -12,11 +14,12 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
 
-type Tab = 'general' | 'status' | 'account' | 'advanced'
+type Tab = 'general' | 'status' | 'account' | 'backup' | 'advanced'
 const TABS: { key: Tab, label: string }[] = [
   { key: 'general', label: '常用' },
   { key: 'status', label: '运行状态' },
   { key: 'account', label: '账号' },
+  { key: 'backup', label: '备份与迁移' },
   { key: 'advanced', label: '高级' },
 ]
 // pre-v0.8 tab keys still work
@@ -60,7 +63,7 @@ function select(k: string | number) {
 
 <template>
   <div class="sy-narrow">
-    <PageHeader title="系统设置" sub="服务器地址、账号和运行状态" />
+    <PageHeader title="系统设置" sub="服务器地址、账号、运行状态和备份" />
     <a-tabs :active-key="tab" :items="TABS" class="sy-sys-tabs" @change="select" />
 
     <div :key="bodyKey" class="sy-stack">
@@ -75,6 +78,12 @@ function select(k: string | number) {
         </SectionCard>
       </template>
       <AccountForm v-else-if="tab === 'account'" :focus="focus" @dirty-change="v => (dirty = v)" />
+      <template v-else-if="tab === 'backup'">
+        <BackupExport />
+        <SectionCard title="从备份恢复" description="把另一台（或这台以前的）Switchyard 导出的备份恢复到这里，用来搬家或找回数据">
+          <BackupRestore />
+        </SectionCard>
+      </template>
       <SettingsAdvanced v-else :focus="focus" @dirty-change="v => (dirty = v)" />
     </div>
   </div>

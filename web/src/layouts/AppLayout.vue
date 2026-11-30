@@ -7,6 +7,7 @@ import MobileTabBar from '@/components/common/MobileTabBar.vue'
 import MobileTopBar from '@/components/common/MobileTopBar.vue'
 import AddDeviceWizard from '@/components/devices/AddDeviceWizard.vue'
 import AddNodeDialog from '@/components/nodes/AddNodeDialog.vue'
+import { useBackupNotice } from '@/composables/useBackupNotice'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useUpgradeNotice } from '@/composables/useUpgradeNotice'
 import { useAlertsStore } from '@/stores/alerts'
@@ -32,6 +33,8 @@ void devicesStore.ensure().catch(() => {})
 void useGatewayStore().runPreflight()
 // 一键升级 ended the last session: confirm the new version
 useUpgradeNotice()
+// 从备份恢复 ended the last session: say how it went (once)
+useBackupNotice()
 
 function onDeviceCreated(d: Device) {
   devicesStore.upsert(d)

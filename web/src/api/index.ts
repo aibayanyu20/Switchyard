@@ -1,4 +1,5 @@
 export * from './auth'
+export * from './backup'
 export * from './devices'
 export * from './gateway'
 export { ApiError, configureHttp } from './http'
