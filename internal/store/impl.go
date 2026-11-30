@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -177,7 +178,58 @@ const (
 	kvSetupToken        = "setup_token"
 	kvSetupTokenExpires = "setup_token_expires"
 	kvWebListen         = "web_listen"
+	// kvRuleLibrary is the highest model.RuleLibrary Since seeded into
+	// Settings.RuleSets (v0.11).
+	kvRuleLibrary = "rule_library_version"
 )
+
+// maxSeededRuleSets mirrors the compiler's limit on Settings.RuleSets.
+const maxSeededRuleSets = 64
+
+// seedRuleLibrary adds the library rule sets newer than the version seeded
+// last time to Settings.RuleSets (skipping names already taken and never
+// going over the limit), then records the version. Unreferenced sets have
+// no effect on the config, and a set the user deleted is not seeded again.
+func seedRuleLibrary(ctx context.Context, tx *sql.Tx) error {
+	want := model.RuleLibraryVersion()
+	raw, err := kvGetQ(ctx, tx, kvRuleLibrary)
+	if err != nil {
+		return err
+	}
+	have, _ := strconv.Atoi(raw)
+	if have >= want {
+		return nil
+	}
+	var data string
+	if err := tx.QueryRowContext(ctx, `SELECT data FROM settings WHERE id=1`).Scan(&data); err != nil {
+		return err
+	}
+	var st model.Settings
+	if err := json.Unmarshal([]byte(data), &st); err != nil {
+		return err
+	}
+	added := false
+	for _, ls := range model.RuleLibrary {
+		if ls.Since <= have || len(st.RuleSets) >= maxSeededRuleSets {
+			continue
+		}
+		if _, taken := st.RuleSetByName(ls.Name); taken {
+			continue
+		}
+		st.RuleSets = append(st.RuleSets, ls.UserRuleSet)
+		added = true
+	}
+	if added {
+		b, err := json.Marshal(st)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE settings SET data=? WHERE id=1`, string(b)); err != nil {
+			return err
+		}
+	}
+	return kvSetTx(ctx, tx, kvRuleLibrary, strconv.Itoa(want))
+}
 
 func open(path string) (*Store, error) {
 	q := url.Values{}
@@ -279,6 +331,9 @@ func (s *Store) migrate(ctx context.Context) error {
 	def, _ := json.Marshal(model.DefaultSettings())
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings(id, data) VALUES (1, ?)`, string(def)); err != nil {
 		return fmt.Errorf("seed settings: %w", err)
+	}
+	if err := seedRuleLibrary(ctx, tx); err != nil {
+		return fmt.Errorf("seed rule library: %w", err)
 	}
 	return tx.Commit()
 }

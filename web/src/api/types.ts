@@ -110,6 +110,16 @@ export interface UserRuleSet {
   note?: string
 }
 
+/** v0.11 规则库: a built-in rule set (GET /api/rule-library) */
+export interface LibraryRuleSet extends UserRuleSet {
+  since: number
+  /** recommended position among the library sets (1 = first) */
+  order: number
+  suggest: 'direct' | 'proxy' | 'block'
+  /** Settings.ruleSets has a set of this name */
+  installed: boolean
+}
+
 export interface Rule {
   id: number
   enabled: boolean

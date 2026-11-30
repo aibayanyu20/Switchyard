@@ -391,7 +391,12 @@ func TestSettingsDefaultsBackfill(t *testing.T) {
 	s, _ := newStore(t)
 	def := model.DefaultSettings()
 	got, err := s.GetSettings(ctx)
-	if err != nil || !reflect.DeepEqual(got, def) {
+	// v0.11: a new database also carries the seeded rule library
+	seeded := def
+	for _, ls := range model.RuleLibrary {
+		seeded.RuleSets = append(seeded.RuleSets, ls.UserRuleSet)
+	}
+	if err != nil || !reflect.DeepEqual(got, seeded) {
 		t.Fatalf("seed = %+v %v", got, err)
 	}
 	custom := def
