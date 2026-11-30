@@ -125,7 +125,14 @@ panel_finish() {
 	PANEL_FINAL=1
 	if [ -n "$PANEL_TEE_PID" ]; then
 		exec 1>&8 2>&8
-		wait "$PANEL_TEE_PID" 2>/dev/null || true
+		# after a handoff the tee is not a job of this shell: wait polls
+		if ! wait "$PANEL_TEE_PID" 2>/dev/null; then
+			local i=0
+			while kill -0 "$PANEL_TEE_PID" 2>/dev/null && [ "$i" -lt 50 ]; do
+				sleep 0.1
+				i=$((i + 1))
+			done
+		fi
 		PANEL_TEE_PID=""
 	fi
 	panel_status "$@"
@@ -185,6 +192,10 @@ need_arg() {
 		die "选项 $1 需要一个参数"
 	fi
 }
+
+# the arguments as given: an upgrade hands them on to the new package's
+# installer (handoff_to_package)
+ORIG_ARGS=("$@")
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -251,6 +262,18 @@ fi
 # back to the values of the existing installation.
 USER_SUB_PORT="$SUB_PORT" USER_PORT="$PORT" USER_LISTEN="$LISTEN" USER_DIR="$INSTALL_DIR" USER_DATA="$DATA_DIR"
 
+# An upgrade started by an older installer continues here (handoff_to_package):
+# the package is already downloaded and verified, a panel upgrade keeps its
+# status / log channel (fds 1, 2, 8 and the lock on fd 9 are inherited).
+HANDOFF_PKG="${SWITCHYARD_HANDOFF_PKG:-}"
+HANDOFF_TMP="${SWITCHYARD_HANDOFF_TMP:-}"
+HANDOFF_PANEL="${SWITCHYARD_HANDOFF_PANEL:-}"
+HANDOFF_PANEL_FROM="${SWITCHYARD_HANDOFF_PANEL_FROM:-}"
+HANDOFF_PANEL_ERR="${SWITCHYARD_HANDOFF_PANEL_ERR:-}"
+HANDOFF_PANEL_TEE="${SWITCHYARD_HANDOFF_PANEL_TEE:-}"
+unset SWITCHYARD_HANDOFF_PKG SWITCHYARD_HANDOFF_TMP SWITCHYARD_HANDOFF_PANEL \
+	SWITCHYARD_HANDOFF_PANEL_FROM SWITCHYARD_HANDOFF_PANEL_ERR SWITCHYARD_HANDOFF_PANEL_TEE
+
 # ---- helpers -----------------------------------------------------------------
 TMP_DIR=""
 cleanup() {
@@ -269,6 +292,18 @@ cleanup() {
 	fi
 }
 trap cleanup EXIT
+# only an upgrade can be handed over
+[ "$ACTION" = "upgrade" ] || HANDOFF_PKG=""
+if [ -n "$HANDOFF_PKG" ]; then
+	# take over cleanup and the panel status first, so even the check below
+	# reports to the panel and removes the package
+	TMP_DIR="$HANDOFF_TMP"
+	if [ -n "$HANDOFF_PANEL" ]; then
+		PANEL_DIR="$HANDOFF_PANEL" PANEL_FROM="$HANDOFF_PANEL_FROM"
+		PANEL_ERR_FILE="$HANDOFF_PANEL_ERR" PANEL_TEE_PID="$HANDOFF_PANEL_TEE"
+	fi
+	[ -f "${HANDOFF_PKG}/switchyard" ] || die "交接的安装包不完整: ${HANDOFF_PKG}"
+fi
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -643,6 +678,33 @@ fetch_release() {
 	PKG_DIR="${TMP_DIR}/pkg/${name}"
 	[ -d "$PKG_DIR" ] || PKG_DIR="${TMP_DIR}/pkg"
 	[ -f "${PKG_DIR}/switchyard" ] || die "安装包里没有 switchyard"
+}
+
+# handoff_to_package — an upgrade continues with the installer shipped in the
+# new package (it knows that version's unit, helpers and migrations; the
+# installed one is the old version's). Only when that installer supports
+# the handoff, never twice; older packages keep using this script.
+handoff_to_package() {
+	local next="${PKG_DIR}/install.sh" args
+	[ "$ACTION" = "upgrade" ] && [ -z "$HANDOFF_PKG" ] && [ -f "$next" ] || return 0
+	grep -qF SWITCHYARD_HANDOFF_PKG "$next" 2>/dev/null || return 0
+	if [ -f "${BASH_SOURCE[0]:-}" ] && cmp -s "${BASH_SOURCE[0]}" "$next"; then
+		return 0
+	fi
+	if [ -n "$PANEL_DIR" ]; then
+		args=(--upgrade --version "$VERSION" --yes)
+	else
+		args=("${ORIG_ARGS[@]}" --version "$VERSION")
+	fi
+	info "交给新版本的安装程序继续升级"
+	export SWITCHYARD_HANDOFF_PKG="$PKG_DIR" SWITCHYARD_HANDOFF_TMP="$TMP_DIR"
+	if [ -n "$PANEL_DIR" ]; then
+		export SWITCHYARD_HANDOFF_PANEL="$PANEL_DIR" SWITCHYARD_HANDOFF_PANEL_FROM="$PANEL_FROM" \
+			SWITCHYARD_HANDOFF_PANEL_ERR="$PANEL_ERR_FILE" SWITCHYARD_HANDOFF_PANEL_TEE="$PANEL_TEE_PID"
+	fi
+	# the new installer cleans up TMP_DIR and reports the panel status
+	trap - EXIT
+	exec bash "$next" "${args[@]}"
 }
 
 fetch_sing_box() {
@@ -1466,7 +1528,13 @@ do_install() {
 		info "安装 Switchyard ${VERSION}（linux/${arch}）到 ${INSTALL_DIR}"
 	fi
 
-	fetch_release "$arch"
+	if [ -n "$HANDOFF_PKG" ]; then
+		PKG_DIR="$HANDOFF_PKG"
+		ok "继续升级（安装包已下载并校验）"
+	else
+		fetch_release "$arch"
+		handoff_to_package
+	fi
 	if [ ! -f "${PKG_DIR}/sing-box" ]; then
 		fetch_sing_box "$arch"
 	fi

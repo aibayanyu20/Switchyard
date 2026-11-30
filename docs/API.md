@@ -1825,6 +1825,8 @@ All routes need a login.
 
 After the restart all sessions are gone (401): log in again.
 
+Installer handoff: an upgrade (panel or `--upgrade`) downloads and verifies the package, then `exec`s the package's own `install.sh` (environment `SWITCHYARD_HANDOFF_PKG` and, for a panel upgrade, the status / log channel), so the new version's unit and helpers are written by the new installer. Packages whose installer does not support the handoff are installed by the running script as before.
+
 `PUT /api/system/upgrade/settings` `{ "autoUpgrade": true }` → `{upgrade: {autoUpgrade}, mode}`. Stored in `Settings.upgrade`, which `GET /api/settings` returns but `PUT /api/settings` ignores (like `gateway`). With auto-upgrade on, Switchyard upgrades itself to a newer release between 03:00 and 05:00 server time:
 - only in `panel` mode;
 - each version is tried automatically once;

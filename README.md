@@ -94,6 +94,8 @@ sudo bash /opt/switchyard/install.sh --uninstall --purge
 
 面板升级由 root 运行的 `switchyard-upgrade.path` / `switchyard-upgrade.service` 完成（服务本身没有权限替换自己）。日志在 `/var/lib/switchyard/upgrade/upgrade.log`，也可以用 `journalctl -u switchyard-upgrade` 查看。卸载时这两个服务会一起删除。
 
+升级时（面板一键升级或命令行 `--upgrade`），下载并校验完新版本的安装包后，会交给**新安装包里的安装脚本**继续完成安装，所以服务单元、辅助脚本等总是按新版本的写法生成，不会出现“程序升级了、服务配置还是旧的”。安装包里的脚本不支持这种交接时（比较老的版本），照旧用当前脚本完成。
+
 - 安装脚本会把非敏感的安装参数（目录、端口、监听地址、是否 `--no-service`）记在 `/etc/switchyard/install.conf`，升级、重装和卸载时自动读取；普通卸载保留它（和数据一起），`--purge` 才删除。密码从不写入任何文件或命令行。
 - `--purge` 只删除确实是 Switchyard 数据目录（含 `switchyard.db`）或为空的数据目录；否则列出目录内容并拒绝删除。
 - 重复执行安装命令是安全的：已有数据时不会改账号密码（除非显式 `--password`），服务单元没变化就不重写；还没设置账号时会再打印一次设置链接（升级也一样）。
