@@ -1,0 +1,493 @@
+package configcheck
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+
+	"switchyard/internal/dnsspec"
+	"switchyard/internal/model"
+	"switchyard/internal/rulecheck"
+)
+
+// --- subscriptions (D-SUB) ---------------------------------------------
+
+// geoipLeak is where clients resolve domains locally just to test an IP
+// rule: the first such rule (1-based, 0 = none) per client family.
+type geoipLeak struct {
+	clash int // Clash / Shadowrocket: GEOIP without no-resolve
+	quanx int // Quantumult X: every GEOIP / IP-CIDR rule (no no-resolve)
+	// exitAfter: a later rule or the final sends traffic to a proxy
+	clashExitAfter, quanxExitAfter bool
+}
+
+// geoipNames reports whether clients resolve a domain locally to test m.
+// Any rule rendered as a logical AND / NOT (a port / network / source
+// condition next to the IP condition, an inverted rule, a logical rule)
+// loses no-resolve: Clash / Shadowrocket resolve for its IP atoms.
+func geoipNames(m model.RuleMatch, inLogical bool, noResolve bool) (clash, quanx bool) {
+	logical := inLogical || m.Invert || m.Logical != nil || len(m.Port)+len(m.PortRange) > 0 || m.Network != "" ||
+		len(m.SourceIPCIDR)+len(m.SourcePort)+len(m.SourcePortRange) > 0 || m.SourceIPIsPrivate
+	for _, g := range m.GeoIP {
+		quanx = true
+		if logical || (g != "private" && !noResolve) {
+			clash = true
+		}
+	}
+	if len(m.IPCIDR) > 0 || m.IPIsPrivate {
+		quanx = true
+		if logical {
+			clash = true
+		}
+	}
+	if m.Logical != nil {
+		for _, c := range m.Logical.Rules {
+			c1, q1 := geoipNames(c, true, noResolve)
+			clash, quanx = clash || c1, quanx || q1
+		}
+	}
+	return clash, quanx
+}
+
+func (s *subject) geoipLeak() geoipLeak {
+	var l geoipLeak
+	if s.profile == nil {
+		return l
+	}
+	nr := s.profile.Profile.GeoIPNoResolve
+	for _, r := range s.Rules {
+		c, q := geoipNames(r.Match, false, nr)
+		if c && l.clash == 0 {
+			l.clash = r.N
+		}
+		if q && l.quanx == 0 {
+			l.quanx = r.N
+		}
+		if isExit(r.Out) {
+			l.clashExitAfter = l.clashExitAfter || l.clash > 0 && r.N > l.clash
+			l.quanxExitAfter = l.quanxExitAfter || l.quanx > 0 && r.N > l.quanx
+		}
+	}
+	if isExit(s.Default) {
+		l.clashExitAfter = l.clashExitAfter || l.clash > 0
+		l.quanxExitAfter = l.quanxExitAfter || l.quanx > 0
+	}
+	if !l.clashExitAfter {
+		l.clash = 0
+	}
+	if !l.quanxExitAfter {
+		l.quanx = 0
+	}
+	return l
+}
+
+func (s *subject) subDNSFindings() []Finding {
+	if s.Kind != subProfile {
+		return nil
+	}
+	l := s.geoipLeak()
+	p := s.profile.Profile
+	switch {
+	case l.clash > 0:
+		r, _ := s.ruleAt(l.clash)
+		f := Finding{Kind: KindSubGeoIPResolve, Severity: Warn, Category: CatDNS, Scope: s.Scope, Rules: []RuleRef{r.ref()},
+			Title: fmt.Sprintf("规则方案「%s」会让客户端在本地解析域名（DNS 泄露）", p.Name),
+			Detail: fmt.Sprintf("%s 按 GEOIP 判断，排在走代理的规则 / 最终出口前面：Clash 等客户端为了判断它，会先在本地解析每个没被前面规则认出的域名。"+
+				"Clash 会把这些域名发给 doh.pub / 阿里 DNS，小火箭（系统 DNS）和 Quantumult X（明文）会让运营商看到它们。", r.Label),
+		}
+		if !p.GeoIPNoResolve {
+			f.Fix = "开启「防 DNS 泄露（GEOIP 不在本地解析域名）」。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）。Quantumult X 不支持这个选项，仍会在本地解析。"
+			f.Action = &Action{Type: "setting", Key: ActionProfileGeoIPNoResolve, ID: p.ID, Label: "一键开启防泄露"}
+		} else {
+			f.Fix = "这条规则把 IP 条件和端口 / 网络 / 来源条件写在一起（或是反选、组合规则），生成订阅时会变成组合规则，组合规则里的 IP 条件不能加 no-resolve：把 IP 条件拆成单独一条规则，或者把它挪到最终出口前面。"
+			f.Action = &Action{Type: "link", To: r.Link, Label: "去修改"}
+		}
+		f.finish("")
+		return []Finding{f}
+	case l.quanx > 0:
+		r, _ := s.ruleAt(l.quanx)
+		f := Finding{Kind: KindSubGeoIPResolve, Severity: Info, Category: CatDNS, Scope: s.Scope, Rules: []RuleRef{r.ref()},
+			Title:  fmt.Sprintf("规则方案「%s」在 Quantumult X 里仍会本地解析域名", p.Name),
+			Detail: fmt.Sprintf("%s 是 IP 规则，Quantumult X 不支持 no-resolve：没被前面规则认出的域名会先用明文 DNS 在本地解析，运营商能看到。Clash 和小火箭不受影响。", r.Label),
+			Fix:    "Quantumult X 用户较多时，可以把 IP 规则挪到最终出口前面（最后几条）。",
+			Action: &Action{Type: "link", To: r.Link, Label: "去修改"}}
+		f.finish("quanx")
+		return []Finding{f}
+	}
+	return nil
+}
+
+// --- gateway rules (D-GW1 / D-GW2) -------------------------------------
+
+func (s *subject) dnsDirectLabel() string {
+	d := strings.TrimSpace(s.in.Settings.DNSDirect)
+	if d == "" {
+		d = "223.5.5.5"
+	}
+	return d
+}
+
+// gwIPOnlyFindings is D-GW1: a node rule with IP conditions only gets no
+// DNS mirror; with a local fallback its domains are answered locally.
+func (s *subject) gwIPOnlyFindings() []Finding {
+	// the global subject has no fallback of its own: the unknown devices
+	// and each inheriting gateway device run this with their real default
+	if !s.Gateway || s.Kind == subGlobal || isExit(s.Default) {
+		return nil
+	}
+	var out []Finding
+	for _, r := range s.Rules {
+		if !isExit(r.Out) || !rulecheck.IPOnly(r.Match) {
+			continue
+		}
+		o := s.outLabel(r.Out)
+		f := Finding{Kind: KindGWIPOnlyNode, Severity: Warn, Category: CatDNS, Scope: s.Scope, Rules: []RuleRef{r.ref()},
+			Title: fmt.Sprintf("%s 按 IP 走%s，但这些网站的 DNS 由本地解析", r.Label, o),
+			Detail: fmt.Sprintf("旁路由下这条规则只有 IP 条件，查询这些网站的 DNS 会交给本地 DNS（%s）：访问记录会被看到，被污染的地址还可能让这条规则对不上，流量改走默认出口%s。",
+				s.dnsDirectLabel(), s.outLabel(s.Default)),
+			Fix:    "给这条规则同时加上域名 / geosite 条件（例如 geoip:telegram 配 geosite:telegram），这些网站的 DNS 就会经节点解析。",
+			Action: &Action{Type: "link", To: r.Link, Label: "去修改"}}
+		f.finish("")
+		out = append(out, f)
+	}
+	return out
+}
+
+// dnsRule is the part of a compiled sing-box DNS rule the check reads.
+type dnsRule struct {
+	Inbound       []string  `json:"inbound"`
+	SourceIPCIDR  []string  `json:"source_ip_cidr"`
+	SourceMAC     []string  `json:"source_mac_address"`
+	Domain        []string  `json:"domain"`
+	DomainSuffix  []string  `json:"domain_suffix"`
+	DomainKeyword []string  `json:"domain_keyword"`
+	DomainRegex   []string  `json:"domain_regex"`
+	RuleSet       []string  `json:"rule_set"`
+	Invert        bool      `json:"invert"`
+	Type          string    `json:"type"`
+	Mode          string    `json:"mode"`
+	Rules         []dnsRule `json:"rules"`
+	Server        string    `json:"server"`
+}
+
+func (r dnsRule) scopeKey() string {
+	if len(r.SourceMAC) > 0 {
+		return "mac:" + strings.Join(r.SourceMAC, ",")
+	}
+	return "ip:" + strings.Join(r.SourceIPCIDR, ",")
+}
+
+// match converts the domain part into a RuleMatch (ok=false: not a plain
+// domain match).
+func (r dnsRule) match() (model.RuleMatch, bool) {
+	if r.Invert || r.Type == "logical" {
+		return model.RuleMatch{}, false
+	}
+	m := model.RuleMatch{Domain: r.Domain, DomainSuffix: r.DomainSuffix, DomainKeyword: r.DomainKeyword, DomainRegex: r.DomainRegex}
+	for _, t := range r.RuleSet {
+		if n, ok := strings.CutPrefix(t, "geosite-"); ok {
+			m.Geosite = append(m.Geosite, n)
+		} else if n, ok := strings.CutPrefix(t, "user-"); ok {
+			m.RuleSet = append(m.RuleSet, n)
+		} else {
+			return model.RuleMatch{}, false
+		}
+	}
+	return m, true
+}
+
+// MirrorShadows reads the dns.rules of a compiled config and returns, per
+// source scope ("ip:<cidrs>" / "mac:<macs>"), the domain entries a local
+// (dns-direct) rule answers although a later rule of the same scope wants
+// them resolved through a node (dns-via-…).
+func MirrorShadows(cfg []byte, sets []model.UserRuleSet) map[string][]string {
+	return mirrorShadows(cfg, sets, nil)
+}
+
+// mirrorShadows is MirrorShadows limited to the scopes in keys (nil = all).
+// Rules are grouped by scope first, so the pairwise walk stays within one
+// scope.
+func mirrorShadows(cfg []byte, sets []model.UserRuleSet, keys []string) map[string][]string {
+	var c struct {
+		DNS struct {
+			Rules []dnsRule `json:"rules"`
+		} `json:"dns"`
+	}
+	if len(cfg) == 0 || json.Unmarshal(cfg, &c) != nil {
+		return nil
+	}
+	type flat struct {
+		m      model.RuleMatch
+		server string
+	}
+	byKey := map[string][]flat{}
+	var order []string
+	for _, r := range c.DNS.Rules {
+		key, inner := r.scopeKey(), r
+		if r.Type == "logical" && r.Mode == model.LogicalAnd && len(r.Rules) == 2 {
+			key, inner = r.Rules[0].scopeKey(), r.Rules[1]
+		}
+		if keys != nil && !slices.Contains(keys, key) {
+			continue
+		}
+		m, ok := inner.match()
+		if !ok || !rulecheck.DomainShaped(m) {
+			continue
+		}
+		if _, ok := byKey[key]; !ok {
+			order = append(order, key)
+		}
+		byKey[key] = append(byKey[key], flat{m: m, server: r.Server})
+	}
+	out := map[string][]string{}
+	for _, key := range order {
+		rules := byKey[key]
+		for i, a := range rules {
+			if a.server != "dns-direct" {
+				continue
+			}
+			for _, b := range rules[i+1:] {
+				if !strings.HasPrefix(b.server, "dns-via-") {
+					continue
+				}
+				for _, it := range rulecheck.Covers(a.m, b.m, sets) {
+					if !slices.Contains(out[key], it) {
+						out[key] = append(out[key], it)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// shadows is mirrorShadows over this subject's own scopes (nil when the
+// subject is not on the gateway or has no compiled scope).
+func (s *subject) shadows() map[string][]string {
+	if !s.Gateway {
+		return nil
+	}
+	keys := s.scopeKeys()
+	if len(keys) == 0 {
+		return nil
+	}
+	return mirrorShadows(s.in.GatewayConfig, s.in.Settings.RuleSets, keys)
+}
+
+// scopeKeys are the compiled DNS scopes of a gateway subject.
+func (s *subject) scopeKeys() []string {
+	switch s.Kind {
+	case subDevice:
+		var ips, macs []string
+		for _, x := range s.device.SourceIPs {
+			if p, err := model.SourcePrefix(x); err == nil {
+				ips = append(ips, p.String())
+			}
+		}
+		for _, x := range s.device.SourceMACs {
+			if m, err := model.NormalizeMAC(x); err == nil {
+				macs = append(macs, m)
+			}
+		}
+		var out []string
+		if len(ips) > 0 {
+			out = append(out, "ip:"+strings.Join(ips, ","))
+		}
+		if len(macs) > 0 {
+			out = append(out, "mac:"+strings.Join(macs, ","))
+		}
+		return out
+	case subUnknown:
+		return []string{"ip:" + strings.Join(s.in.Gateway.LANCIDRs, ",")}
+	}
+	return nil
+}
+
+// dropped clears the conditions a v0.8-shape DNS mirror drops.
+func dropped(m model.RuleMatch) model.RuleMatch {
+	m.Port, m.PortRange, m.Network = nil, nil, ""
+	return m
+}
+
+// lossy reports whether the DNS mirror of a direct / block rule drops
+// conditions (port, port range, network), like compiler.dnsLossy: only a
+// v0.8-shape rule is mirrored that way (v0.9-shape rules get an exact /
+// narrower mirror and cannot shadow a later node rule).
+func lossy(m model.RuleMatch) bool {
+	v9 := m.NeedsWrap() || len(m.RuleSet)+len(m.Protocol)+len(m.Client) > 0 || m.IPVersion != 0
+	return !v9 && (len(m.Port)+len(m.PortRange) > 0 || m.Network != "")
+}
+
+// gwShadowFindings is D-GW2: an earlier local rule's DNS mirror answers
+// domains a later node rule wants resolved through the node. shadows is
+// MirrorShadows of the compiled config.
+func (s *subject) gwShadowFindings(shadows map[string][]string) []Finding {
+	if !s.Gateway || len(shadows) == 0 {
+		return nil
+	}
+	var bad []string
+	for _, k := range s.scopeKeys() {
+		bad = append(bad, shadows[k]...)
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	var out []Finding
+	seen := map[string]bool{}
+	anyLossy := false
+	for i, a := range s.Rules {
+		// an exact mirror (no dropped conditions) answers locally only
+		// what routing sends direct / blocks anyway: nothing leaks
+		if isExit(a.Out) || !rulecheck.DomainShaped(a.Match) || !lossy(a.Match) {
+			continue
+		}
+		anyLossy = true
+		for _, b := range s.Rules[i+1:] {
+			if !isExit(b.Out) {
+				continue
+			}
+			var items []string
+			for _, it := range rulecheck.Covers(dropped(a.Match), b.Match, s.in.Settings.RuleSets) {
+				if slices.Contains(bad, it) {
+					items = append(items, it)
+				}
+			}
+			if len(items) == 0 {
+				continue
+			}
+			for _, it := range items {
+				seen[it] = true
+			}
+			out = append(out, s.shadowFinding([]RuleRef{b.ref(), a.ref()}, items, b, &a))
+		}
+	}
+	// compiled shadows not mapped to a rule pair still get reported, but
+	// only when a lossy local rule of this subject can explain them
+	if !anyLossy {
+		return out
+	}
+	var rest []string
+	for _, it := range bad {
+		if !seen[it] && !slices.Contains(rest, it) {
+			rest = append(rest, it)
+		}
+	}
+	if len(rest) > 0 {
+		out = append(out, s.shadowFinding(nil, rest, srule{}, nil))
+	}
+	return out
+}
+
+func (s *subject) shadowFinding(refs []RuleRef, items []string, later srule, by *srule) Finding {
+	f := Finding{Kind: KindGWMirrorShadow, Severity: Danger, Category: CatDNS, Scope: s.Scope, Rules: refs,
+		Fix:    "把走节点的规则挪到前面，或者去掉前面那条直连 / 拦截规则的端口条件；然后重新应用配置。",
+		Action: &Action{Type: "link", To: s.DefaultLink, Label: "去修改"}}
+	sample := strings.Join(head(items, 5), "、")
+	if by != nil {
+		f.Title = fmt.Sprintf("%s 让 %s 的网站用本地 DNS 解析", by.Label, later.Label)
+		f.Detail = fmt.Sprintf("%s（%s，带端口 / 网络条件）在 DNS 里不看这些条件，所以 %s 的 DNS 都交给本地 DNS（%s）解析，而 %s 要把它们送往%s："+
+			"DNS 泄露，还可能拿到被污染的地址，导致连不上。", by.Label, s.outLabel(by.Out), sample, s.dnsDirectLabel(), later.Label, s.outLabel(later.Out))
+		f.Action.To = later.Link
+	} else {
+		f.Title = "旁路由的 DNS 规则让走节点的网站用本地 DNS 解析"
+		f.Detail = fmt.Sprintf("当前配置里，%s 的 DNS 被前面的本地解析规则先接走了，而后面的规则要把它们送往节点：DNS 泄露，还可能连不上。", sample)
+	}
+	f.finish(strings.Join(head(items, 3), ","))
+	return f
+}
+
+// --- gateway / system settings -----------------------------------------
+
+func gatewayFindings(in *Input) []Finding {
+	g := in.Settings.Gateway
+	model.FillGatewayDefaults(&g)
+	if !g.Enabled {
+		return nil
+	}
+	gw := Scope{Type: ScopeGateway, Name: "旁路由"}
+	link := &Action{Type: "link", To: "/gateway", Label: "去旁路由设置"}
+	direct := strings.TrimSpace(in.Settings.DNSDirect)
+	if direct == "" {
+		direct = "223.5.5.5"
+	}
+	var out []Finding
+	add := func(f Finding) {
+		f.Scope = gw
+		if f.Category == "" {
+			f.Category = CatDNS
+		}
+		if f.Action == nil {
+			f.Action = link
+		}
+		f.finish("")
+		out = append(out, f)
+	}
+	if in.Gateway.Active && in.Gateway.IPv6Warn {
+		if !g.DNSIPv4Only {
+			add(Finding{Kind: KindGWIPv6Bypass, Severity: Danger,
+				Title:  "局域网有 IPv6，设备可能绕过旁路由",
+				Detail: "主路由在下发 IPv6：设备的 IPv6 流量和 DNS 会直接走主路由，真实 IP 会暴露。旁路由现在还会给设备返回 IPv6 地址，让这种情况更容易发生。",
+				Fix:    "开启「只返回 IPv4 地址（防止 IPv6 绕过）」；最好再在主路由或设备上关掉 IPv6。",
+				Action: &Action{Type: "setting", Key: ActionGatewayDNSIPv4Only, Label: "一键开启"}})
+		} else {
+			add(Finding{Kind: KindGWIPv6Bypass, Severity: Info,
+				Title:  "局域网有 IPv6（已开启只返回 IPv4 地址）",
+				Detail: "旁路由已不再返回 IPv6 地址；但如果主路由给设备下发了 IPv6 DNS，设备仍可能绕过旁路由。",
+				Fix:    "需要完全分流时，在主路由或设备上关掉 IPv6。"})
+		}
+	}
+	if d, err := dnsspec.Parse(g.RemoteDNS, "tcp", []string{"tcp", "tls", "https"}, ""); err == nil && d.IsName() {
+		add(Finding{Kind: KindGWRemoteHostname, Severity: Warn,
+			Title:  fmt.Sprintf("远程 DNS 用的是域名「%s」", d.Host),
+			Detail: fmt.Sprintf("解析这个域名本身要先问本地 DNS（%s），国内常被污染，可能让所有经节点的 DNS 查询都失败。", direct),
+			Fix:    "把远程 DNS 改成 IP 地址，例如 tcp://1.1.1.1 或 https://1.1.1.1/dns-query。"})
+	}
+	if !g.KillSwitchOn() {
+		add(Finding{Kind: KindKillSwitchOff, Severity: Warn,
+			Title:  "断网保护已关闭",
+			Detail: "sing-box 重启或升级的那几秒，旁路由设备会直接上网，真实 IP 和 DNS 都会暴露。",
+			Fix:    "在旁路由设置里打开「断网保护」。"})
+	}
+	if !in.Gateway.Active {
+		add(Finding{Kind: KindGWDNSFallback, Severity: Info,
+			Title:  "旁路由开着但没在运行，DNS 由本地直接解析",
+			Detail: fmt.Sprintf("指向本机的设备的 DNS 都交给本地 DNS（%s）解析，流量也不再按规则分流。", direct),
+			Fix:    "到旁路由页面看没生效的原因。"})
+	} else if d, err := dnsspec.Parse(direct, "udp", []string{"udp", "tcp", "tls", "quic", "https", "h3"}, ""); err == nil && (d.Type == "udp" || d.Type == "tcp") {
+		add(Finding{Kind: KindDNSDirectPlain, Severity: Info,
+			Title:    fmt.Sprintf("本地 DNS 是明文（%s）", direct),
+			Detail:   "走直连的网站由它解析，运营商能看到这些域名。",
+			Fix:      "如果介意，在系统设置里把 DNS 改成 https://223.5.5.5/dns-query。",
+			Action:   &Action{Type: "link", To: "/system", Label: "去系统设置"},
+			Category: CatDNS})
+	}
+	return out
+}
+
+// nodeHostnameFinding is the aggregate dns_node_hostname note over the
+// nodes in use (chained nodes resolve at the relay: not counted).
+func nodeHostnameFinding(in *Input, used map[int64]bool) []Finding {
+	var names []string
+	for _, n := range in.Nodes {
+		if !used[n.ID] || !n.Enabled || n.RelayID != nil || n.Server == "" || net.ParseIP(n.Server) != nil {
+			continue
+		}
+		names = append(names, n.Name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	direct := strings.TrimSpace(in.Settings.DNSDirect)
+	if direct == "" {
+		direct = "223.5.5.5"
+	}
+	f := Finding{Kind: KindDNSNodeHostname, Severity: Info, Category: CatDNS, Scope: Scope{Type: ScopeSystem, Name: "节点"},
+		Title:  fmt.Sprintf("%d 个节点的服务器地址是域名", len(names)),
+		Detail: fmt.Sprintf("连接 %s 等节点前要先用本地 DNS（%s）解析服务器域名：DNS 服务商能看到你用的代理服务器，被污染时节点会连不上。", strings.Join(head(names, 3), "、"), direct),
+		Fix:    "能用 IP 的话可以改成 IP；不在意可以忽略。",
+		Action: &Action{Type: "link", To: "/nodes", Label: "去看节点"}}
+	f.finish("")
+	return []Finding{f}
+}

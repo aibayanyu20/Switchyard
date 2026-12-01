@@ -4,28 +4,26 @@ import (
 	"fmt"
 	"net/http"
 
+	"switchyard/internal/configcheck"
 	"switchyard/internal/model"
 	"switchyard/internal/rulecheck"
 	"switchyard/internal/subscribe"
 )
 
 // 规则体检 (v0.11): GET /api/devices/{id}/rule-check, /api/rules/global/check
-// and /api/rule-profiles/{id}/check → {findings: rulecheck.Finding[]}, over
-// the list in evaluation order (enabled, not excluded rules only).
+// and /api/rule-profiles/{id}/check → {findings: ruleFinding[], checks:
+// configcheck.Finding[]}, over the list in evaluation order (enabled, not
+// excluded rules only).
+//
+// v0.19 (additive): every finding also carries severity / category /
+// title / detail / fix; the device check knows its paths (proxy /
+// gateway) and default, so the new kinds (catchall, invert_broad,
+// ip_only_proxy, ip_before_domain) appear too; the profile check includes
+// the external-subscription layers; "checks" is the full 配置体检 of that
+// subject (exits, 备用节点, DNS too).
 
 func layerLabel(er model.EffectiveRule) string {
-	n := er.Index + 1
-	switch er.Layer {
-	case model.LayerGlobalPre:
-		return fmt.Sprintf("前置全局规则 #%d", n)
-	case model.LayerGlobal:
-		return fmt.Sprintf("全局规则 #%d", n)
-	case model.LayerNode:
-		return fmt.Sprintf("节点「%s」规则 #%d", er.Source.NodeName, n)
-	case model.LayerExternal:
-		return fmt.Sprintf("外部订阅「%s」规则 #%d", er.Source.ExtSubName, n)
-	}
-	return fmt.Sprintf("设备规则 #%d", n)
+	return configcheck.LayerLabel(string(er.Layer), er.Index, er.Source.NodeName, er.Source.ExtSubName)
 }
 
 func effectiveEntries(eff []model.EffectiveRule) []rulecheck.Entry {
@@ -42,17 +40,28 @@ func effectiveEntries(eff []model.EffectiveRule) []rulecheck.Entry {
 	return out
 }
 
-func (s *Server) writeFindings(w http.ResponseWriter, r *http.Request, entries []rulecheck.Entry, opts ...rulecheck.Options) {
-	st, err := s.st.GetSettings(r.Context())
+// ruleFinding is a rulecheck finding plus its v0.19 grading and wording.
+type ruleFinding struct {
+	rulecheck.Finding
+	configcheck.Text
+}
+
+// writeFindings checks entries and writes {findings, checks}. profileID
+// names the profile whose targets the wording uses (0 = none).
+func (s *Server) writeFindings(w http.ResponseWriter, r *http.Request, entries []rulecheck.Entry, opts rulecheck.Options,
+	profileID int64, checks func(configcheck.Input) []configcheck.Finding) {
+	in, err := s.checkInput(r.Context())
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}
-	f := rulecheck.Check(entries, st.RuleSets, opts...)
-	if f == nil {
-		f = []rulecheck.Finding{}
+	raw := rulecheck.Check(entries, in.Settings.RuleSets, opts)
+	out := configcheck.OutLabeler(in, profileID)
+	f := make([]ruleFinding, 0, len(raw))
+	for _, x := range raw {
+		f = append(f, ruleFinding{Finding: x, Text: configcheck.Describe(x, entries, out)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"findings": f})
+	writeJSON(w, http.StatusOK, map[string]any{"findings": f, "checks": checks(in)})
 }
 
 func (s *Server) handleDeviceRuleCheck(w http.ResponseWriter, r *http.Request) {
@@ -70,9 +79,17 @@ func (s *Server) handleDeviceRuleCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	st, err := s.st.GetSettings(r.Context())
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
 	// a proxy device sniffs from its first protocol / client rule on (the
 	// gateway inbound sniffs everything up front: nothing changes there)
-	s.writeFindings(w, r, effectiveEntries(model.EffectiveRules(d, nodes, global)), rulecheck.Options{SniffAware: d.ProxyAccess()})
+	opts := rulecheck.Options{SniffAware: d.ProxyAccess(), Proxy: d.ProxyAccess(),
+		Gateway: d.GatewayIdentified() && st.Gateway.Enabled, Default: string(d.DefaultOutbound)}
+	s.writeFindings(w, r, effectiveEntries(model.EffectiveRules(d, nodes, global)), opts, 0,
+		func(in configcheck.Input) []configcheck.Finding { return configcheck.ForDevice(in, id) })
 }
 
 // handleGlobalRuleCheck checks the global list alone (前置 then 后置), as an
@@ -83,7 +100,8 @@ func (s *Server) handleGlobalRuleCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	s.writeFindings(w, r, effectiveEntries(model.EffectiveRules(model.Device{InheritGlobalRules: true}, nil, global)))
+	s.writeFindings(w, r, effectiveEntries(model.EffectiveRules(model.Device{InheritGlobalRules: true}, nil, global)),
+		rulecheck.Options{}, 0, configcheck.ForGlobal)
 }
 
 func (s *Server) handleProfileRuleCheck(w http.ResponseWriter, r *http.Request) {
@@ -97,43 +115,62 @@ func (s *Server) handleProfileRuleCheck(w http.ResponseWriter, r *http.Request) 
 		s.writeStoreErr(w, err)
 		return
 	}
-	mi := subscribe.MergeInput{KeepIndex: true}
-	for i, ru := range prof.Rules {
-		if ru.Enabled {
-			mi.Profile = append(mi.Profile, subscribe.Rule{Index: i, Match: ru.Match, Target: ru.Target})
-		}
+	g, err := s.st.GetGlobalRules(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
 	}
-	if prof.InheritGlobal {
-		g, err := s.st.GetGlobalRules(ctx)
+	nodes, err := s.st.ListNodes(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	byID := map[int64]model.Node{}
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	// v0.19 (E1): the external layers too, as a subscriber with 外部订阅
+	// gets them (only when some subscriber of this profile has it on)
+	withExt, err := s.extProfiles(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	var ext []subscribe.ExtSource
+	if withExt[id] {
+		subs, err := s.st.ListExternalSubs(ctx)
 		if err != nil {
 			s.writeStoreErr(w, err)
 			return
 		}
-		nodes, err := s.st.ListNodes(ctx)
-		if err != nil {
+		if ext, err = s.extSources(ctx, subs); err != nil {
 			s.writeStoreErr(w, err)
 			return
 		}
-		byID := map[int64]model.Node{}
-		for _, n := range nodes {
-			byID[n.ID] = n
-		}
-		mi.Pre, mi.Post = profileGlobalLayers(g, prof.ExcludeGlobal, byID)
 	}
-	rules, _ := subscribe.Merge(mi)
+	extName := map[string]string{}
+	for _, e := range ext {
+		extName[subscribe.ExternalLayer(e.ID)] = e.Name
+	}
+	mp := mergedProfile(prof, g, byID, ext)
 	var entries []rulecheck.Entry
-	for i, ru := range rules {
-		label := fmt.Sprintf("方案规则 #%d", ru.Index+1)
+	for i, ru := range mp.Rules {
+		layer, label := ru.Layer, fmt.Sprintf("方案规则 #%d", ru.Index+1)
 		switch ru.Layer {
 		case subscribe.LayerGlobalPre:
 			label = fmt.Sprintf("前置全局规则 #%d", ru.Index+1)
 		case subscribe.LayerGlobal:
 			label = fmt.Sprintf("全局规则 #%d", ru.Index+1)
+		case subscribe.LayerProfile:
+		default:
+			layer = string(model.LayerExternal)
+			label = configcheck.LayerLabel(layer, ru.Index, "", extName[ru.Layer])
 		}
 		entries = append(entries, rulecheck.Entry{
-			Ref:   rulecheck.Ref{Effective: i, Layer: ru.Layer, Index: ru.Index, Label: label, Out: ru.Target},
+			Ref:   rulecheck.Ref{Effective: i, Layer: layer, Index: ru.Index, Label: label, Out: ru.Target},
 			Match: ru.Match,
 		})
 	}
-	s.writeFindings(w, r, entries)
+	s.writeFindings(w, r, entries, rulecheck.Options{Default: mp.Final}, id,
+		func(in configcheck.Input) []configcheck.Finding { return configcheck.ForProfile(in, id) })
 }

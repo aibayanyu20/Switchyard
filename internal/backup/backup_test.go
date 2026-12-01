@@ -192,7 +192,7 @@ func addData(t *testing.T, i *instance) {
 		t.Fatal(err)
 	}
 	// v0.17 自定义分组 travel with the rule profile
-	if _, err := i.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "方案", FinalTarget: "group:2", Groups: testGroups}); err != nil {
+	if _, err := i.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "方案", FinalTarget: "group:2", Groups: testGroups, GeoIPNoResolve: true}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -397,8 +397,8 @@ func TestStageAndApply(t *testing.T) {
 				t.Fatalf("relays %d", len(relays))
 			}
 			profs, _ := b.st.ListRuleProfiles(ctx)
-			if len(profs) != 1 || profs[0].FinalTarget != "group:2" || !reflect.DeepEqual(profs[0].Groups, testGroups) {
-				t.Fatalf("rule profile groups not restored: %+v", profs)
+			if len(profs) != 1 || profs[0].FinalTarget != "group:2" || !reflect.DeepEqual(profs[0].Groups, testGroups) || !profs[0].GeoIPNoResolve {
+				t.Fatalf("rule profile groups / geoipNoResolve not restored: %+v", profs)
 			}
 			full, _ := b.st.GetRelay(ctx, relays[0].ID)
 			if c, err := sealer.Open(full.Credentials); err != nil || c.Password != "ssh-secret" {
@@ -577,19 +577,19 @@ func TestBackupsSurviveRestore(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// (the 流量统计 and v0.17 自定义分组 migrations are undone too: schema 12 predates both v0.16 migrations)
+				// (the 流量统计, v0.17 自定义分组 and v0.19 防 DNS 泄露 migrations are undone too: schema 12 predates all of them)
 				for _, q := range []string{`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
 					`ALTER TABLE node_rules DROP COLUMN backups`, `ALTER TABLE global_rules DROP COLUMN backups`,
 					`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
 					`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
-					`ALTER TABLE rule_profiles DROP COLUMN "groups"`,
-					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-3)} {
+					`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-4)} {
 					if _, err := db.Exec(q); err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
 				}
 				db.Close()
-				snap.Manifest.Schema = store.SchemaVersion() - 3
+				snap.Manifest.Schema = store.SchemaVersion() - 4
 			}
 			var buf bytes.Buffer
 			if err := snap.WriteTo(&buf, testPW); err != nil {
@@ -616,13 +616,14 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					t.Fatalf("migrated backups: %+v %+v", d, g)
 				}
 				// v0.17: a profile from before 自定义分组 migrates with none
-				if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || profs[0].Groups == nil || len(profs[0].Groups) != 0 {
+				// v0.19: and with 防 DNS 泄露 off
+				if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || profs[0].Groups == nil || len(profs[0].Groups) != 0 || profs[0].GeoIPNoResolve {
 					t.Fatalf("migrated profile groups: %+v", profs)
 				}
 				return
 			}
-			if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || !reflect.DeepEqual(profs[0].Groups, testGroups) {
-				t.Fatalf("restored profile groups: %+v", profs)
+			if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || !reflect.DeepEqual(profs[0].Groups, testGroups) || !profs[0].GeoIPNoResolve {
+				t.Fatalf("restored profile groups / geoipNoResolve: %+v", profs)
 			}
 			if !slices.Equal(d.BackupOutbounds, []model.OutboundRef{n2}) || !slices.Equal(d.Rules[0].Backups, []model.OutboundRef{n1}) ||
 				!slices.Equal(g[0].Backups, []model.OutboundRef{n2}) {

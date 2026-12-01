@@ -542,6 +542,8 @@ export interface GatewaySettings {
    * directly when sing-box is down (restart / upgrade / crash). Absent = on (older servers lack it).
    */
   killSwitch?: boolean
+  /** v0.19: DNS answers for captured clients are IPv4 only (no IPv6 bypass). Absent = off. */
+  dnsIpv4Only?: boolean
 }
 
 export type PreflightStatus = 'ok' | 'warn' | 'fail'
@@ -1332,11 +1334,13 @@ export interface RuleProfile {
   rules: ProfileRule[] | null
   /** v0.17 custom groups, in client order (always an array) */
   groups: ProfileGroup[]
+  /** v0.19 防 DNS 泄露: GEOIP rules get no-resolve. Absent (older servers) = off */
+  geoipNoResolve?: boolean
   createdAt: string
   updatedAt: string
 }
 
-export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[], excludeGlobal?: number[], groups?: ProfileGroup[] }
+export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[], excludeGlobal?: number[], groups?: ProfileGroup[], geoipNoResolve?: boolean }
 
 // ---- v0.11 规则体检 ----
 
@@ -1352,8 +1356,11 @@ export interface RuleCheckRef {
 }
 
 export interface RuleCheckFinding {
-  /** duplicate: same conditions as an earlier rule; shadowed: never applies; partial: some entries never apply */
-  kind: 'duplicate' | 'shadowed' | 'partial'
+  /**
+   * duplicate: same conditions as an earlier rule; shadowed: never applies; partial: some entries never apply.
+   * v0.19: other config-check kinds (catchall, exit_dead, dns_…) may appear too (normalizeRuleCheck).
+   */
+  kind: 'duplicate' | 'shadowed' | 'partial' | (string & {})
   rule: RuleCheckRef
   by: RuleCheckRef[]
   /** every covering rule has the same outbound / target */
@@ -1361,7 +1368,163 @@ export interface RuleCheckFinding {
   items: string[] | null
   covered: number
   total: number
+  // v0.19 additive fields (absent on older servers): server-side wording wins over findingText
+  id?: string
+  severity?: FindingSeverity
+  category?: FindingCategory
+  title?: string
+  detail?: string
+  fix?: string
+  action?: FindingAction
 }
+
+// ---- v0.19 配置体检 (GET /api/config-check) ----
+
+export type FindingSeverity = 'danger' | 'warn' | 'info'
+export type FindingCategory = 'conflict' | 'exit' | 'dns' | 'failover'
+export type FindingScopeType = 'device' | 'unknown' | 'global' | 'profile' | 'gateway' | 'system'
+
+export interface FindingScope {
+  type: FindingScopeType
+  id?: number
+  name: string
+}
+
+export interface FindingRuleRef {
+  layer: string
+  /** position within its layer (0-based) */
+  layerIndex: number
+  /** 1-based position in the subject's effective order, 0 = n/a */
+  effective: number
+  ruleId?: number
+  /** the server's name for it: 「设备规则 #2」「兜底」 */
+  label?: string
+  /** UI route to edit it */
+  link?: string
+}
+
+export type FindingAction =
+  /** label: the server's button text (「去看节点」「去旁路由设置」…), default 去修改 */
+  | { type: 'link', to: string, label?: string }
+  | { type: 'setting', key: ConfigCheckSettingKey | (string & {}), label: string }
+
+export interface Finding {
+  /** stable: kind + scope + rule refs, e.g. "dns_gw_mirror_shadow:device:3:12" */
+  id: string
+  kind: string
+  severity: FindingSeverity
+  category: FindingCategory
+  scope: FindingScope
+  rules: FindingRuleRef[] | null
+  title: string
+  detail: string
+  fix: string
+  action?: FindingAction
+}
+
+export interface ConfigCheckSummary {
+  danger: number
+  warn: number
+  info: number
+}
+
+export interface ConfigCheckResponse {
+  findings: Finding[] | null
+  summary: ConfigCheckSummary
+  checkedAt: string
+}
+
+/** GET /api/devices/{id}/rule-check, /api/rules/global/check, /api/rule-profiles/{id}/check */
+export interface RuleCheckResponse {
+  /** old-shape rulecheck findings (+ v0.19 grading) */
+  findings: unknown[] | null
+  /** v0.19: the full 配置体检 of that subject (exits, DNS, 备用节点 too) */
+  checks?: Finding[] | null
+}
+
+export type ConfigCheckSettingKey = 'profile.geoipNoResolve' | 'gateway.dnsIPv4Only'
+
+export type ConfigCheckApplyInput =
+  | { action: 'profile.geoipNoResolve', id: number }
+  | { action: 'gateway.dnsIPv4Only' }
+
+// ---- v0.19 配置拓扑 · 规则走向 (GET /api/config-graph) ----
+
+export type GraphSubjectKind = 'device' | 'unknown' | 'profile'
+
+export interface GraphSubject {
+  kind: GraphSubjectKind
+  id?: number
+  name: string
+  /** how this subject's traffic enters: proxy port and/or 旁路由 (profile: []) */
+  via: TopoVia[] | null
+  note?: string
+}
+
+export type GraphRuleLayer = 'pre' | 'device' | 'node' | 'global' | 'external' | 'profile' | 'default' | 'final'
+
+export type GraphDnsKind = 'remote' | 'direct' | 'node' | 'client'
+
+export interface GraphDns {
+  kind: GraphDnsKind
+  /** e.g. 「经节点 1.1.1.1」「本地 223.5.5.5」「客户端本地 DNS」 */
+  label: string
+  /** the domain is resolved where it should not be (DNS 泄露) */
+  leak: boolean
+}
+
+export interface GraphRule {
+  /** 1-based effective position */
+  n: number
+  layer: GraphRuleLayer
+  layerIndex: number
+  ruleId?: number
+  /** 「设备规则 #2」「兜底」 */
+  label: string
+  /** 「访问 openai.com 时」 */
+  summary: string
+  /** exit ref (see GraphExit.ref) */
+  exit: string
+  backups: string[] | null
+  dns?: GraphDns
+  /** Finding ids (ConfigGraphResponse.findings) about this rule */
+  findings: string[] | null
+  /** never reached: shadowed, or after a catch-all rule */
+  dead: boolean
+  /** UI route to edit this rule (server truth; node rules → that node's rules page) */
+  link?: string
+}
+
+export type GraphExitKind = 'direct' | 'block' | 'node' | 'relay' | 'failover' | 'group' | 'server' | 'ext' | 'builtin'
+export type GraphExitHealth = 'ok' | 'down' | 'disabled' | 'removed' | 'unknown'
+
+export interface GraphExit {
+  /** 'direct' | 'block' | 'node:3' | 'relay:2' | 'group:5' | 'server:4' | 'ext:1' | 'proxy' | 'auto' | failover tag … */
+  ref: string
+  kind: GraphExitKind
+  label: string
+  detail?: string
+  /** group / failover / builtin members, in order (may be other exits) */
+  members: string[] | null
+  /** relay hops before the node, in order */
+  chain: string[] | null
+  server?: { id: number, name: string }
+  extSub?: { id: number, name: string }
+  health: GraphExitHealth
+  latencyMs?: number | null
+  /** group: members are also added by name (按名字自动加入) */
+  auto?: boolean
+}
+
+export interface ConfigGraphResponse {
+  subject: GraphSubject
+  rules: GraphRule[] | null
+  exits: GraphExit[] | null
+  findings: Finding[] | null
+}
+
+/** ?subject= of the 规则走向 tab: device:<id> | unknown | profile:<id> */
+export type GraphSubjectKey = `device:${number}` | 'unknown' | `profile:${number}`
 
 export interface ExtUserinfo {
   upload: number

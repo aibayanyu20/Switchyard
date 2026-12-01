@@ -51,7 +51,7 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 		if !ok {
 			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
 		}
-		lines := surgeLines(ru, pol, clashAtom, w, "Clash")
+		lines := surgeLines(ru, pol, geoipNoResolve(clashAtom, r.p.GeoIPNoResolve), w, "Clash")
 		for _, l := range lines {
 			rules = append(rules, l)
 		}
@@ -238,7 +238,7 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	b.WriteString("\n[Rule]\n")
 	url := func(name string) string { return r.ruleSetURL(name, "shadowrocket") }
-	atomFn := func(a atom) (string, string) { return rocketAtom(a, url) }
+	atomFn := geoipNoResolve(func(a atom) (string, string) { return rocketAtom(a, url) }, r.p.GeoIPNoResolve)
 	for _, ru := range r.p.Rules {
 		pol, ok := r.policy(ru.Target, "DIRECT", "REJECT", "REJECT-DROP")
 		if !ok {

@@ -16,10 +16,10 @@ const topOutbounds = computed(() => [...(data.value?.outbounds ?? [])]
 </script>
 
 <template>
-  <SectionCard v-if="data && hasDevices" title="线路图" description="每台设备的流量怎么走" class="min-w-0">
+  <SectionCard v-if="data && hasDevices" title="配置拓扑" description="每台设备的流量怎么走" class="min-w-0">
     <template #extra>
       <router-link :to="{ name: 'topology' }" class="text-body-sm">
-        查看完整线路图 →
+        查看配置拓扑 →
       </router-link>
     </template>
     <div v-if="phone" class="grid gap-1.5">

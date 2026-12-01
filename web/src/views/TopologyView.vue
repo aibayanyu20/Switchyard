@@ -1,25 +1,62 @@
 <script setup lang="ts">
+import type { Component } from 'vue'
+import type { Finding } from '@/api/types'
 import { InfoCircleOutlined, NodeIndexOutlined, PlusOutlined, ReloadOutlined } from '@antdv-next/icons'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import TopologyCanvas from '@/components/topology/TopologyCanvas.vue'
 import TopologyDetail from '@/components/topology/TopologyDetail.vue'
 import TopologyLegend from '@/components/topology/TopologyLegend.vue'
 import RouteSimulator from '@/components/topology/RouteSimulator.vue'
+import RuleFlowView from '@/components/topology/RuleFlowView.vue'
 import TopologyList from '@/components/topology/TopologyList.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useTopology } from '@/composables/useTopology'
+import { useConfigCheckStore } from '@/stores/configCheck'
 import { useNodesStore } from '@/stores/nodes'
 import { useUiStore } from '@/stores/ui'
+import { graphRule, graphSubject } from '@/utils/configCheck'
+import { topoLayers } from '@/utils/topology'
 
 const { data, loading, error, refresh } = useTopology()
 const phone = useMediaQuery('(max-width: 767px)')
 const route = useRoute()
 const router = useRouter()
 onMounted(() => void useNodesStore().ensure())
+
+// ---- v0.19 tabs (?tab=): 线路 (default) | 规则走向 (flow) | 风险检查 (risk) ----
+type TopoTab = 'lines' | 'flow' | 'risk'
+const tab = computed<TopoTab>({
+  get: () => (route.query.tab === 'flow' || route.query.tab === 'risk' ? route.query.tab : 'lines'),
+  set: (v) => { void router.replace({ query: { ...route.query, tab: v === 'lines' ? undefined : v } }) },
+})
+const check = useConfigCheckStore()
+onMounted(() => void check.ensure())
+const tabItems = computed(() => [
+  { key: 'lines', label: '线路' },
+  { key: 'flow', label: '规则走向' },
+  {
+    key: 'risk',
+    label: check.attention
+      ? h('span', { class: 'sy-row gap-1.5' }, ['风险检查', h('span', { 'class': 'topo-tab-count text-caption', 'aria-label': `${check.attention} 个需要注意` }, String(check.attention))])
+      : '风险检查',
+  },
+])
+// 风险检查 is FRONTEND B's component; resolved at build time so this page builds without it
+const riskModules = import.meta.glob('../components/configcheck/RiskCheckView.vue')
+const riskLoader = riskModules['../components/configcheck/RiskCheckView.vue'] as (() => Promise<{ default: Component }>) | undefined
+const RiskCheckView = riskLoader ? defineAsyncComponent(riskLoader) : null
+/** 在规则走向里看 (RiskCheckView emits {subject, rule}; a bare Finding works too): switch tab, highlight the rule */
+function showInGraph(t: { subject: string, rule: number | null } | Finding) {
+  const subject = 'scope' in t ? graphSubject(t.scope) : t.subject
+  if (!subject)
+    return
+  const n = 'scope' in t ? graphRule(t) : t.rule
+  void router.replace({ query: { tab: 'flow', subject, ...(n ? { rule: String(n) } : {}) } })
+}
 
 // ---- 图 / 列表 (desktop only, remembered) ----
 const VIEW_KEY = 'sy-topo-view'
@@ -91,14 +128,14 @@ watch(() => ui.lastCreatedDevice, () => void refresh())
 </script>
 
 <template>
-  <PageHeader title="线路图" sub="每台设备的流量怎么走">
-    <template #extra>
+  <PageHeader title="配置拓扑" sub="每台设备、每条规则的流量怎么走，有没有风险">
+    <template v-if="tab === 'lines'" #extra>
       <span v-if="liveText" class="text-caption sy-row" :class="data?.live.available ? 'lat-good' : 'color-ant-text-tertiary'">● {{ liveText }}</span>
       <a-segmented v-if="!phone" v-model:value="view" size="small" :options="viewOptions" aria-label="显示方式" />
       <a-popover v-if="data && !showList" trigger="click" placement="bottomRight" title="图例">
         <template #content>
           <div class="max-w-[420px]">
-            <TopologyLegend :unused-nodes="data.summary.unusedNodes" :relays="data.relays?.length ?? 0" />
+            <TopologyLegend :unused-nodes="data.summary.unusedNodes" :relays="data.relays?.length ?? 0" :layers="topoLayers(data)" />
           </div>
         </template>
         <a-button size="small">
@@ -117,11 +154,20 @@ watch(() => ui.lastCreatedDevice, () => void refresh())
     </template>
   </PageHeader>
 
-  <SectionCard v-if="loading && !data" :loading="true">
+  <a-tabs v-model:active-key="tab" :items="tabItems" class="topo-tabs" />
+
+  <RuleFlowView v-if="tab === 'flow'" />
+  <template v-else-if="tab === 'risk'">
+    <component :is="RiskCheckView" v-if="RiskCheckView" @graph="showInGraph" />
+    <SectionCard v-else>
+      <a-skeleton active />
+    </SectionCard>
+  </template>
+  <SectionCard v-else-if="loading && !data" :loading="true">
     <a-skeleton active />
   </SectionCard>
   <SectionCard v-else-if="!data">
-    <EmptyState :icon="NodeIndexOutlined" tone="warn" title="线路图加载失败" :description="error ?? ''">
+    <EmptyState :icon="NodeIndexOutlined" tone="warn" title="线路加载失败" :description="error ?? ''">
       <template #action>
         <a-button type="primary" @click="doRefresh">
           重试
@@ -169,3 +215,16 @@ watch(() => ui.lastCreatedDevice, () => void refresh())
     </div>
   </template>
 </template>
+
+<style scoped>
+.topo-tabs :deep(.ant-tabs-nav) { margin-bottom: 16px; }
+.topo-tabs :deep(.topo-tab-count) {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  line-height: 18px;
+  text-align: center;
+  background: var(--sy-warn-soft);
+  color: var(--sy-warn);
+}
+</style>

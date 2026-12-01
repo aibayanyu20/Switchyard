@@ -191,6 +191,22 @@ func TestV08GoldenCompat(t *testing.T) {
 	}
 	for name, in := range exact {
 		got := mustCompile(t, in)
+		if name == "gw-nogeo" {
+			// v0.19: one DNS rule dropped on purpose (see dropV08AdsMirror);
+			// everything else must still match the v0.8 output.
+			var want, have map[string]any
+			if err := json.Unmarshal(goldenV08(t, name), &want); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(got, &have); err != nil {
+				t.Fatal(err)
+			}
+			dropV08AdsMirror(t, want)
+			if !reflect.DeepEqual(want, have) {
+				t.Errorf("%s: differs from the v0.8 output (besides the ads.example mirror):\n%s", name, got)
+			}
+			continue
+		}
 		if !bytes.Equal(got, goldenV08(t, name)) {
 			t.Errorf("%s: differs from the v0.8 output", name)
 		}
@@ -206,6 +222,9 @@ func TestV08GoldenCompat(t *testing.T) {
 		out := mustCompile(t, in)
 		if err := json.Unmarshal(out, &got); err != nil {
 			t.Fatal(err)
+		}
+		if name == "gw" {
+			dropV08AdsMirror(t, want)
 		}
 		route := want["route"].(map[string]any)
 		var tag string
@@ -231,6 +250,33 @@ func TestV08GoldenCompat(t *testing.T) {
 			singboxCheckClean(t, out)
 		}
 	}
+}
+
+// dropV08AdsMirror removes the {source_mac 02:42:ac:1f:32:0b, domain
+// ads.example → dns-direct} rule from a v0.8 gw golden. v0.19: that mirror
+// of "block ads.example port 443" drops the port (lossy) and the MAC
+// device's own default is node 1, which resolves every remaining domain
+// through the node, so the compiler no longer emits it (a polluted local
+// answer would otherwise be used for TCP traffic sent to the node).
+func dropV08AdsMirror(t *testing.T, want map[string]any) {
+	t.Helper()
+	dns := want["dns"].(map[string]any)
+	rules := dns["rules"].([]any)
+	kept := rules[:0:0]
+	dropped := 0
+	for _, r := range rules {
+		m := r.(map[string]any)
+		js, _ := json.Marshal(m)
+		if strings.Contains(string(js), `"02:42:ac:1f:32:0b"`) && strings.Contains(string(js), `"ads.example"`) && m["server"] == "dns-direct" {
+			dropped++
+			continue
+		}
+		kept = append(kept, r)
+	}
+	if dropped != 1 {
+		t.Fatalf("v0.8 golden: %d ads.example mirrors, want 1", dropped)
+	}
+	dns["rules"] = kept
 }
 
 // ---------------------------------------------------------------------------

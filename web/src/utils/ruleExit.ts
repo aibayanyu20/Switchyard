@@ -268,6 +268,8 @@ export interface ProfileDraft {
   excludeGlobal: number[]
   rules: Omit<ProfileRule, 'id'>[]
   groups: ProfileGroup[]
+  /** v0.19 防 DNS 泄露 (GEOIP no-resolve): new profiles on, saved ones as stored (absent = off) */
+  geoipNoResolve: boolean
 }
 
 function cloneGroup(g: ProfileGroup): ProfileGroup {
@@ -283,6 +285,7 @@ export function profileDraft(p: RuleProfile | null): ProfileDraft {
     excludeGlobal: [...(p?.excludeGlobal ?? [])].sort((a, b) => a - b),
     rules: (p?.rules ?? []).map(r => ({ enabled: r.enabled, match: JSON.parse(JSON.stringify(r.match)) as RuleMatch, target: r.target, note: r.note ?? '' })),
     groups: (p?.groups ?? []).map(cloneGroup),
+    geoipNoResolve: p ? p.geoipNoResolve === true : true,
   }
 }
 
@@ -295,6 +298,7 @@ export function profileBody(d: ProfileDraft): RuleProfileInput {
     rules: d.rules.map(r => ({ enabled: r.enabled, match: r.match, target: r.target, note: r.note.trim() })),
     excludeGlobal: [...d.excludeGlobal].sort((a, b) => a - b),
     groups: d.groups.map(cloneGroup),
+    geoipNoResolve: d.geoipNoResolve,
   }
 }
 
@@ -310,6 +314,8 @@ export function profileChanges(cur: ProfileDraft, saved: ProfileDraft): number {
   if (cur.inheritGlobal !== saved.inheritGlobal)
     n++
   if (cur.finalTarget !== saved.finalTarget)
+    n++
+  if (cur.geoipNoResolve !== saved.geoipNoResolve)
     n++
   if ([...cur.excludeGlobal].sort((a, b) => a - b).join() !== [...saved.excludeGlobal].sort((a, b) => a - b).join())
     n++

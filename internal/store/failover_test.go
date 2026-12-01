@@ -191,13 +191,13 @@ func TestMigration14Backups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// (the 流量统计 and v0.17 自定义分组 migrations are undone too, so they re-run on top)
+	// (the 流量统计, v0.17 自定义分组 and v0.19 防 DNS 泄露 migrations are undone too, so they re-run on top)
 	for _, q := range []string{`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
 		`ALTER TABLE node_rules DROP COLUMN backups`, `ALTER TABLE global_rules DROP COLUMN backups`,
 		`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
 		`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
-		`ALTER TABLE rule_profiles DROP COLUMN "groups"`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-3)} {
+		`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-4)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -209,9 +209,9 @@ func TestMigration14Backups(t *testing.T) {
 	}
 	defer s2.Close()
 	// v0.16 added two migrations on top of the 12 shipped before (备用节点,
-	// then 流量统计); v0.17 one more (自定义分组).
-	if SchemaVersion() != 15 {
-		t.Fatalf("schema version %d, want 15", SchemaVersion())
+	// then 流量统计); v0.17 one more (自定义分组); v0.19 one more (防 DNS 泄露).
+	if SchemaVersion() != 16 {
+		t.Fatalf("schema version %d, want 16", SchemaVersion())
 	}
 	var ver int
 	if err := s2.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != SchemaVersion() {

@@ -6,7 +6,7 @@ import { confirm } from '@/utils/feedback'
 import { navAriaLabel, useNav } from './nav'
 import ThemeToggle from './ThemeToggle.vue'
 
-/** Phone 更多 sheet: [旁路由] / 订阅 / 流量与用量 / 分流规则 / 线路图 / 系统设置, 外观, 修改账号密码, 退出登录. */
+/** Phone 更多 sheet: [旁路由] / 订阅 / 流量与用量 / 分流规则 / 配置拓扑 / 系统设置, 外观, 修改账号密码, 退出登录. */
 const open = defineModel<boolean>('open', { required: true })
 const { more: rest, active } = useNav()
 const router = useRouter()

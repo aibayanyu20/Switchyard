@@ -45,7 +45,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'subscriptions', name: 'subscriptions', component: () => import('@/views/SubscriptionsView.vue'), meta: { title: '订阅', nav: 'main', order: 6, icon: ShareAltOutlined } },
       { path: 'usage', name: 'usage', component: () => import('@/views/UsageView.vue'), meta: { title: '流量与用量', nav: 'main', order: 7, icon: BarChartOutlined } },
       { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '分流规则', nav: 'advanced', order: 8, icon: BranchesOutlined } },
-      { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '线路图', nav: 'advanced', order: 9, icon: NodeIndexOutlined } },
+      { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '配置拓扑', nav: 'advanced', order: 9, icon: NodeIndexOutlined } },
       // v0.9: 中转机 became part of 我的服务器 (old links / bookmarks keep working)
       { path: 'relays', name: 'relays', redirect: { name: 'servers' } },
       { path: 'system', name: 'system', component: () => import('@/views/SystemView.vue'), meta: { title: '系统设置', nav: 'bottom', order: 10, icon: SettingOutlined } },

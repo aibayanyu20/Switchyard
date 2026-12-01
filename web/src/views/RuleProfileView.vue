@@ -86,6 +86,8 @@ const notFound = computed(() => !isNew.value && subs.loaded.profiles && !profile
 
 const name = ref('')
 const inheritGlobal = ref(true)
+/** v0.19 防 DNS 泄露 (GEOIP no-resolve); profileDraft(null) = on */
+const geoipNoResolve = ref(true)
 const finalTarget = ref('')
 const excluded = ref<number[]>([])
 const groups = ref<ProfileGroup[]>([])
@@ -118,6 +120,7 @@ function reset(p: RuleProfile | null) {
   const copy = profileDraft(p)
   name.value = copy.name
   inheritGlobal.value = copy.inheritGlobal
+  geoipNoResolve.value = copy.geoipNoResolve
   finalTarget.value = copy.finalTarget
   excluded.value = copy.excludeGlobal
   groups.value = copy.groups
@@ -159,6 +162,7 @@ const current = computed(() => ({
   excludeGlobal: excluded.value,
   rules: items.value.map(i => ruleToProfileRule(i.rule)),
   groups: groups.value,
+  geoipNoResolve: geoipNoResolve.value,
 }))
 const groupInvalid = computed<Record<number, boolean>>(() => Object.fromEntries(groups.value.map(g => [g.id, Object.keys(validateGroup(g, groups.value)).length > 0])))
 const invalidCount = computed(() => items.value.filter(i => i.problems.length).length + Object.values(groupInvalid.value).filter(Boolean).length)
@@ -649,6 +653,15 @@ async function jump(r: RuleCheckRef) {
     flashFor(() => (flashGlobal.value = ''))
     return
   }
+  if (r.layer === 'external') {
+    // v0.19: index is the position inside that external subscription's rules, not this profile's
+    feedback.message.info('这条是外部订阅带来的规则，不在这个方案里，可在「订阅」→「外部订阅」查看')
+    return
+  }
+  if (r.layer !== 'profile') {
+    feedback.message.info('这条不是方案里的规则')
+    return
+  }
   if (dirty.value) {
     feedback.message.info('体检按已保存的内容检查，先保存再查看')
     return
@@ -825,6 +838,15 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                 </label>
                 <div class="text-caption text-sy-faint mt-1">
                   加上「分流规则」页里的全局规则：前置的排在本方案规则前面，其余排在后面。不想要的可以在下面单独跳过
+                </div>
+              </a-form-item>
+              <a-form-item class="mb-0! mt-3">
+                <label class="sy-row cursor-pointer">
+                  <a-switch v-model:checked="geoipNoResolve" size="small" />
+                  <span class="text-body-sm">防 DNS 泄露（GEOIP 不在本地解析域名）</span>
+                </label>
+                <div class="text-caption text-sy-faint mt-1">
+                  客户端不再为了判断 GEOIP 先在本地查一遍域名，本地 DNS 看不到你访问了哪些网站。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）
                 </div>
               </a-form-item>
             </a-form>

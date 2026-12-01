@@ -21,7 +21,7 @@ watch(() => props.version, (a, b) => {
   <SectionCard title="流量走向" description="这台设备的流量会经过哪些规则、从哪个出口出去" class="min-w-0">
     <template #extra>
       <router-link :to="{ name: 'topology', query: { focus } }" class="text-body-sm">
-        完整线路图 →
+        配置拓扑 →
       </router-link>
     </template>
     <a-skeleton v-if="!data" active :paragraph="{ rows: 3 }" />

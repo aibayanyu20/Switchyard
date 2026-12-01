@@ -391,6 +391,24 @@ func surgeLines(r Rule, policy string, atomFn func(atom) (string, string), w *wa
 	return []string{s + "," + policy}
 }
 
+// geoipNoResolve (v0.19) wraps a Clash / Shadowrocket atom renderer so
+// GEOIP lines get ",no-resolve" when on: the client then only tests GEOIP
+// against connections that already carry an IP and never resolves a
+// domain locally for it. Inside a logical rule the option is dropped
+// (logicalLine), as for IP-CIDR.
+func geoipNoResolve(fn func(atom) (string, string), on bool) func(atom) (string, string) {
+	if !on {
+		return fn
+	}
+	return func(a atom) (string, string) {
+		s, why := fn(a)
+		if a.k == aGeoIP && s != "" && !strings.HasSuffix(s, ",no-resolve") {
+			s += ",no-resolve"
+		}
+		return s, why
+	}
+}
+
 // withPolicy inserts the policy before a trailing ",no-resolve".
 func withPolicy(s, policy string) string {
 	if base, ok := strings.CutSuffix(s, ",no-resolve"); ok {

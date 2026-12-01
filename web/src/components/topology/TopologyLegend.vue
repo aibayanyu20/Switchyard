@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import type { TopoRouteLayer } from '@/api/types'
 import { LAYER_META } from '@/utils/layers'
 import { TOPO_LAYERS } from '@/utils/topology'
 
-defineProps<{ unusedNodes?: number, relays?: number }>()
+/** layers: the ones drawn (topoLayers); defaults to every layer */
+withDefaults(defineProps<{ unusedNodes?: number, relays?: number, layers?: readonly TopoRouteLayer[] }>(), { layers: () => TOPO_LAYERS })
 
 const lines = [
   { cls: 'is-live', text: '实时流量' },
@@ -24,7 +26,7 @@ const lines = [
       <span class="sy-chip sy-chip-signal">旁路由</span>
     </span>
     <span class="inline-flex items-center gap-1.5">
-      <span v-for="l in TOPO_LAYERS" :key="l" class="sy-chip" :class="`sy-chip-${LAYER_META[l].tone}`">{{ LAYER_META[l].name }}</span>
+      <span v-for="l in layers" :key="l" class="sy-chip" :class="`sy-chip-${LAYER_META[l].tone}`">{{ LAYER_META[l].name }}</span>
     </span>
     <span v-if="relays" class="inline-flex items-center gap-1.5">
       <span class="sy-chip sy-chip-signal">中转机</span>

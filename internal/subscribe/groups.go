@@ -359,6 +359,17 @@ func (r *resolved) customGroups(cs []namedCustom) []customOut {
 	return out
 }
 
+// NameMatches (v0.19) reports whether a proxy name is auto-included by a
+// group's Include / Exclude keywords, the way the rendered group adds it.
+func NameMatches(name string, include, exclude []string) bool {
+	inc := lowerAll(include)
+	if len(inc) == 0 {
+		return false
+	}
+	n := strings.ToLower(name)
+	return containsAny(n, inc) && !containsAny(n, lowerAll(exclude))
+}
+
 func lowerAll(l []string) []string {
 	var out []string
 	for _, s := range l {

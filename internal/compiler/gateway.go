@@ -229,7 +229,45 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		}
 		return dnsDirectTag
 	}
-	for _, m := range mirrors {
+	// v0.19: a direct / block mirror whose port / network conditions are
+	// dropped over-approximates; it must not answer domains that a later
+	// node / relay / failover rule of the same source resolves through
+	// that exit (polluted local answer, broken routing). Such mirrors are
+	// skipped (dnsNever, like the v0.9-shape case).
+	skip := make([]bool, len(mirrors))
+	for i, m := range mirrors {
+		if m.rule == nil || m.rule.Outbound.IsExit() || v9Shaped(m.rule.Match) || !dnsLossy(m.rule.Match) {
+			continue
+		}
+		mine, ok := dnsMirrorRule(m.rule.Match, m.src, false)
+		if !ok {
+			continue
+		}
+		for _, later := range mirrors[i+1:] {
+			if later.rule == nil {
+				// the source's own fallback (mirrors are contiguous per
+				// source and end with it): a node / relay / failover
+				// default resolves every remaining domain through that
+				// exit, so it overlaps this mirror like an inverted rule.
+				if !later.reject && later.fallback.IsExit() {
+					skip[i] = true
+				}
+				break
+			}
+			if !later.rule.Outbound.IsExit() {
+				continue
+			}
+			theirs, ok := dnsMirrorRule(later.rule.Match, later.src, false)
+			if ok && dnsDomainsOverlap(domainItemsOf(mine), domainItemsOf(theirs)) {
+				skip[i] = true
+				break
+			}
+		}
+	}
+	for mi, m := range mirrors {
+		if skip[mi] {
+			continue
+		}
 		switch {
 		case m.reject:
 			r := sbDNSRule{Inbound: []string{tunTag}, Action: "route", Server: dnsDirectTag}
@@ -263,6 +301,12 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 	// Trailing dns-direct rules are redundant with dns.final; drop them.
 	for len(p.dnsRules) > 0 && p.dnsRules[len(p.dnsRules)-1].Server == dnsDirectTag {
 		p.dnsRules = p.dnsRules[:len(p.dnsRules)-1]
+	}
+	// v0.19 只返回 IPv4 地址: captured clients get no AAAA answers, so a
+	// dual-stack client cannot leave over native IPv6 around the gateway.
+	if g.DNSIPv4Only {
+		p.dnsRules = append([]sbDNSRule{{Inbound: []string{tunTag}, QueryType: []string{"AAAA"},
+			Action: "predefined", Rcode: "NOERROR"}}, p.dnsRules...)
 	}
 	ids := make([]int64, 0, len(usedNodes))
 	for id := range usedNodes {
@@ -306,6 +350,79 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 // IP version).
 func v9Shaped(m model.RuleMatch) bool {
 	return m.NeedsWrap() || len(m.RuleSet)+len(m.Protocol)+len(m.Client) > 0 || m.IPVersion != 0
+}
+
+// dnsLossy reports whether a v0.8-shape rule has conditions its DNS mirror
+// drops (port, port range, network).
+func dnsLossy(m model.RuleMatch) bool {
+	return len(m.Port)+len(m.PortRange) > 0 || m.Network != ""
+}
+
+// dnsItems are the domain-shaped items of a DNS mirror rule (any depth).
+type dnsItems struct {
+	domain, suffix, keyword, regex, set []string
+	invert                              bool // an inverted part: matches unknown domains
+}
+
+func domainItemsOf(r sbDNSRule) dnsItems {
+	var x dnsItems
+	var walk func(sbDNSRule)
+	walk = func(r sbDNSRule) {
+		x.invert = x.invert || r.Invert
+		x.domain = append(x.domain, r.Domain...)
+		x.suffix = append(x.suffix, r.DomainSuffix...)
+		x.keyword = append(x.keyword, r.DomainKeyword...)
+		x.regex = append(x.regex, r.DomainRegex...)
+		x.set = append(x.set, r.RuleSet...)
+		for _, c := range r.Rules {
+			walk(c)
+		}
+	}
+	walk(r)
+	return x
+}
+
+func (x dnsItems) empty() bool {
+	return len(x.domain)+len(x.suffix)+len(x.keyword)+len(x.regex)+len(x.set) == 0
+}
+
+// dnsDomainsOverlap reports whether two mirrors may answer a common domain.
+// Plain domains and suffixes are compared exactly (a suffix covers its
+// subdomains); keywords, regexes and inverted parts count as overlapping
+// anything (a keyword can appear in a subdomain of any name); rule sets
+// (geosite, user sets) only by equal name, since their content is not
+// known here.
+func dnsDomainsOverlap(a, b dnsItems) bool {
+	if a.empty() || b.empty() {
+		return false
+	}
+	if a.invert || b.invert || len(a.regex)+len(a.keyword) > 0 || len(b.regex)+len(b.keyword) > 0 {
+		return true
+	}
+	for _, s := range a.set {
+		if slices.Contains(b.set, s) {
+			return true
+		}
+	}
+	return namesOverlap(a, b) || namesOverlap(b, a)
+}
+
+// namesOverlap checks a's domains / suffixes against b's names.
+func namesOverlap(a, b dnsItems) bool {
+	names := append(append([]string(nil), b.domain...), b.suffix...)
+	for _, d := range a.domain {
+		if slices.Contains(b.domain, d) {
+			return true
+		}
+	}
+	for _, s := range a.suffix {
+		for _, n := range names {
+			if n == s || strings.HasSuffix(n, "."+s) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // dnsMirrorRule mirrors a route rule into a DNS rule (without action /

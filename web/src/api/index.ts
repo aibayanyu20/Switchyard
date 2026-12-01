@@ -1,5 +1,7 @@
 export * from './auth'
 export * from './backup'
+export * from './configCheck'
+export * from './configGraph'
 export * from './devices'
 export * from './failover'
 export * from './gateway'

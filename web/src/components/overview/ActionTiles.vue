@@ -7,7 +7,7 @@ import { useNodesStore } from '@/stores/nodes'
 import { useUiStore } from '@/stores/ui'
 import { feedback } from '@/utils/feedback'
 
-/** 首页 shortcuts once the getting-started card is done: 添加设备 / 导入节点 / 全部测速 / 线路图. */
+/** 首页 shortcuts once the getting-started card is done: 添加设备 / 导入节点 / 全部测速 / 配置拓扑. */
 const ui = useUiStore()
 const nodesStore = useNodesStore()
 const testing = ref(false)
@@ -41,7 +41,7 @@ async function testAll() {
     <ActionTile :icon="LaptopOutlined" title="添加设备" desc="手机、电脑、电视都行" @click="ui.openAddDevice()" />
     <ActionTile :icon="GlobalOutlined" title="导入节点" desc="粘贴订阅或分享链接" @click="ui.openAddNode('paste')" />
     <ActionTile :icon="ThunderboltOutlined" :title="testing ? '正在测速…' : '全部测速'" desc="看看哪些节点最快" @click="testAll" />
-    <ActionTile :icon="NodeIndexOutlined" title="线路图" desc="每台设备的流量怎么走" :to="{ name: 'topology' }" />
+    <ActionTile :icon="NodeIndexOutlined" title="配置拓扑" desc="流量怎么走，有没有风险" :to="{ name: 'topology' }" />
   </div>
 </template>
 

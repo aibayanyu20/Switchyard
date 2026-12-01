@@ -314,6 +314,9 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
 	priv("GET /api/devices/{id}/rule-check", s.handleDeviceRuleCheck)
 	priv("GET /api/topology", s.handleTopology)
+	priv("GET /api/config-graph", s.handleConfigGraph)             // v0.19 规则走向
+	priv("GET /api/config-check", s.handleConfigCheck)             // v0.19 风险检查
+	priv("POST /api/config-check/apply", s.handleConfigCheckApply) // v0.19 一键开启
 	priv("GET /api/failover", s.handleFailoverStatus)
 	priv("POST /api/simulate", s.handleSimulate)
 	priv("GET /api/rule-library", s.handleRuleLibrary)

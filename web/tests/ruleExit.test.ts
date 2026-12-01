@@ -150,7 +150,15 @@ test('profile draft, body and change counting', () => {
   assert.equal(profileChanges(less, profileDraft(saved)), 1)
 
   const fresh = profileDraft(null)
-  assert.deepEqual(fresh, { name: '', inheritGlobal: true, finalTarget: '', excludeGlobal: [], rules: [], groups: [] })
+  // v0.19: new profiles default to 防 DNS 泄露 on; saved ones without the field stay off
+  assert.deepEqual(fresh, { name: '', inheritGlobal: true, finalTarget: '', excludeGlobal: [], rules: [], groups: [], geoipNoResolve: true })
+  assert.equal(profileBody(fresh).geoipNoResolve, true)
+  assert.equal(profileDraft(saved).geoipNoResolve, false)
+  assert.equal(profileDraft({ ...saved, geoipNoResolve: true }).geoipNoResolve, true)
+  const toggled = profileDraft(saved)
+  toggled.geoipNoResolve = true
+  assert.equal(profileChanges(toggled, profileDraft(saved)), 1)
+  assert.equal(profileBody(toggled).geoipNoResolve, true)
 })
 
 test('page wiring: profile page replaces the dialogs; sidebar keeps 订阅 highlighted', () => {

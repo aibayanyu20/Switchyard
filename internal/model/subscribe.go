@@ -71,6 +71,11 @@ type RuleProfile struct {
 	ExcludeGlobal []int64       `json:"excludeGlobal"`
 	FinalTarget   string        `json:"finalTarget"` // "" = external MATCH, then proxy
 	Rules         []ProfileRule `json:"rules"`
+	// GeoIPNoResolve (v0.19): GEOIP rules are rendered with no-resolve
+	// (Clash / Shadowrocket) so clients do not resolve every unmatched
+	// domain locally just to test GEOIP (DNS leak). Default off for
+	// existing profiles; the UI defaults new profiles to on.
+	GeoIPNoResolve bool `json:"geoipNoResolve"`
 	// Groups (v0.17): the profile's custom proxy groups (自定义分组), in
 	// the order the clients show them (after 节点选择 / 自动选择). Always
 	// an array in JSON.

@@ -233,7 +233,10 @@ func TestGatewayActiveStructure(t *testing.T) {
 		{src: ip10, server: "dns-via-node-3", suffix: "example.org"},
 		{src: ip10, server: "dns-direct"},
 		{src: "192.168.1.99/32", server: "dns-direct"},
-		{mac: "02:42:ac:1f:32:0b", server: "dns-direct", domain: "ads.example"},
+		// v0.19: no {mac, dns-direct, ads.example} row any more. The
+		// "block ads.example port 443" mirror drops the port (lossy), and
+		// the device's own fallback (node 1) resolves every remaining
+		// domain through the node, so ads.example is resolved there.
 		{mac: "02:42:ac:1f:32:0b", server: "dns-via-node-1"},
 		{src: "192.168.1.0/24", server: "dns-via-node-3", suffix: "example.org"},
 	}

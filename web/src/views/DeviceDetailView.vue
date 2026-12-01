@@ -118,7 +118,7 @@ const tab = computed<Tab>({
     void router.replace({ query: { ...route.query, tab: v } })
   },
 })
-// old links: /devices/:id#connect / #rules (e.g. 线路图)
+// old links: /devices/:id#connect / #rules (e.g. 配置拓扑)
 watch(() => route.hash, (hash) => {
   if (hash === '#connect' || hash === '#rules')
     void router.replace({ query: { ...route.query, tab: hash === '#rules' ? 'rules' : 'connect' }, hash: '' })
@@ -145,6 +145,19 @@ watch(() => [route.query.add, !!device.value, tab.value] as const, async ([add, 
   void router.replace({ query: rest })
   await nextTick()
   setTimeout(() => rulesEditor.value?.focusInput(), 0)
+}, { immediate: true })
+/** v0.19 ?rule=<id> (配置拓扑 / 风险检查 「去修改」): flash that device rule once, then drop it from the URL */
+watch(() => [route.query.rule, !!device.value, tab.value] as const, async ([q, ready, t]) => {
+  const id = Number(q)
+  if (!ready || t !== 'rules' || !Number.isInteger(id) || id <= 0)
+    return
+  const { rule: _drop, ...rest } = route.query
+  void router.replace({ query: rest })
+  await nextTick()
+  const index = (device.value?.rules ?? []).findIndex(r => r.id === id)
+  if (index < 0)
+    feedback.message.info('这条规则已被删除')
+  else setTimeout(() => void editDeviceRule(index), 0)
 }, { immediate: true })
 async function openRulesTab() {
   if (tab.value !== 'rules')

@@ -95,10 +95,15 @@ type sbDNSRule struct {
 	DomainRegex       []string `json:"domain_regex,omitempty"`
 	RuleSet           []string `json:"rule_set,omitempty"`
 	Invert            bool     `json:"invert,omitempty"`
+	// QueryType (v0.19 dnsIPv4Only): e.g. ["AAAA"].
+	QueryType []string `json:"query_type,omitempty"`
 	// Omitted only in nested (logical sub-) rules, where sing-box rejects
 	// any action; top-level rules always set both.
 	Action string `json:"action,omitempty"`
 	Server string `json:"server,omitempty"`
+	// Rcode of a predefined answer (v0.19 dnsIPv4Only: "NOERROR" with no
+	// answers = no AAAA record).
+	Rcode string `json:"rcode,omitempty"`
 }
 
 type sbDNSServer struct {

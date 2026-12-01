@@ -1,6 +1,7 @@
 // v0.11 规则体检: wording for findings. Pure (tests/ruleCheck.test.ts).
 
 import type { RuleCheckFinding } from '../api/types.ts'
+import { panelSeverity, severityRank } from './configCheck.ts'
 
 export interface FindingText {
   /** 「全局规则 #3 不会生效」 */
@@ -9,7 +10,8 @@ export interface FindingText {
   detail: string
   /** what to do */
   hint: string
-  tone: 'warn' | 'info'
+  /** v0.19: danger (red) / warn (orange) / info (grey) */
+  tone: 'danger' | 'warn' | 'info'
 }
 
 /**
@@ -25,7 +27,18 @@ export function findingText(f: RuleCheckFinding, out: (key: string) => string): 
   const by = f.by.map(b => b.label).join('、') || '前面的规则'
   const byOut = [...new Set(f.by.map(b => out(b.out)))].join(' / ')
   const sample = (f.items ?? []).slice(0, 5).join('、')
+  // v0.19: the server words its own findings (new kinds have no local wording)
+  if (f.title) {
+    return {
+      title: f.title,
+      detail: f.detail ?? '',
+      hint: f.fix ?? '',
+      tone: panelSeverity(f),
+    }
+  }
   const t = describe(f, by, byOut, sample)
+  if (f.severity)
+    t.tone = panelSeverity(f)
   if (!f.sameOutcome && crossLayer(f)) {
     const pre = f.by.some(b => b.layer === 'pre')
     t.hint = pre
@@ -61,7 +74,7 @@ function describe(f: RuleCheckFinding, by: string, byOut: string, sample: string
   }
 }
 
-/** findings that change routing first (different outcome), then the harmless ones */
+/** danger first, then findings that change routing (different outcome), then the harmless ones */
 export function sortFindings(list: readonly RuleCheckFinding[]): RuleCheckFinding[] {
-  return [...list].sort((a, b) => Number(a.sameOutcome) - Number(b.sameOutcome) || a.rule.effective - b.rule.effective)
+  return [...list].sort((a, b) => severityRank(panelSeverity(a)) - severityRank(panelSeverity(b)) || Number(a.sameOutcome) - Number(b.sameOutcome) || a.rule.effective - b.rule.effective)
 }

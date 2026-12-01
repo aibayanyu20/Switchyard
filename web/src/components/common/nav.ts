@@ -118,7 +118,7 @@ export function useNav() {
       { name: 'subscriptions', label: '订阅', icon: ShareAltOutlined, group: 'main', section: 'ops', tab: false },
       { name: 'usage', label: '流量与用量', short: '流量', icon: BarChartOutlined, group: 'main', section: 'ops', tab: false, count: alerts.count || undefined, countTone: 'warn' },
       { name: 'rules', label: '分流规则', icon: BranchesOutlined, group: 'advanced', section: 'advanced' },
-      { name: 'topology', label: '线路图', icon: NodeIndexOutlined, group: 'advanced', section: 'advanced' },
+      { name: 'topology', label: '配置拓扑', icon: NodeIndexOutlined, group: 'advanced', section: 'advanced' },
       { name: 'system', label: '系统设置', icon: SettingOutlined, group: 'bottom', section: 'system' },
     )
     return list

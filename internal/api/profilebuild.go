@@ -144,6 +144,7 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 			}
 			mi.Final = prof.FinalTarget
 			p.Groups = subscribe.CustomGroups(prof.Groups) // v0.17 自定义分组
+			p.GeoIPNoResolve = prof.GeoIPNoResolve         // v0.19 防 DNS 泄露
 			if prof.InheritGlobal {
 				g, err := s.st.GetGlobalRules(ctx)
 				if err != nil {

@@ -56,8 +56,12 @@ export const ROW_H = 40
 export const ROW_GAP = 8
 export const PAD = 16
 
-/** The rule layers, in evaluation order (v0.11: 前置全局规则 first). */
-export const TOPO_LAYERS: readonly TopoRouteLayer[] = ['device', 'node', 'global', 'default']
+/**
+ * Every rule layer, in evaluation order (v0.11: 前置全局规则 first, v0.10: 外部订阅 before default).
+ * v0.19: 'pre' and 'external' were missing, so the detail panel / legend / users-per-outbound
+ * ignored them. topoLayers() still draws those two only when some client routes through them.
+ */
+export const TOPO_LAYERS: readonly TopoRouteLayer[] = ['pre', 'device', 'node', 'global', 'external', 'default']
 
 /**
  * the layers to draw — TOPO_LAYERS plus, only when some client routes through them,

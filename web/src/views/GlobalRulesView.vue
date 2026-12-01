@@ -105,6 +105,23 @@ async function onJump(at: RuleCheckRef) {
     feedback.message.info('这条规则已被删除（还没保存）')
 }
 
+/** v0.19 ?rule=<id> (配置拓扑 / 风险检查 「去修改」): flash that saved rule once, then drop it from the URL */
+watch(() => [route.query.rule, loaded.value] as const, async ([q, ok]) => {
+  const id = Number(q)
+  if (!ok || !Number.isInteger(id) || id <= 0)
+    return
+  const { rule: _drop, ...rest } = route.query
+  void router.replace({ query: rest })
+  const r = rules.value.find(x => x.id === id)
+  if (!r) {
+    feedback.message.info('这条规则已被删除')
+    return
+  }
+  const stage = r.stage === 'pre' ? 'pre' : ''
+  const list = stage === 'pre' ? stages.value.pre : stages.value.post
+  await onJump({ effective: 0, layer: stage === 'pre' ? 'pre' : 'global', index: Math.max(0, list.indexOf(r)), label: '', out: '' })
+}, { immediate: true })
+
 const optedOut = computed(() => devicesStore.devices.filter(d => !inheritsGlobal(d)))
 const inheriting = computed(() => devicesStore.devices.length - optedOut.value.length)
 

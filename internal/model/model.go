@@ -996,6 +996,10 @@ type GatewaySettings struct {
 	// (restart, upgrade, crash). nil (absent in stored JSON / in a PUT) =
 	// on; filled to true/false on read. Use KillSwitchOn.
 	KillSwitch *bool `json:"killSwitch"`
+	// DNSIPv4Only (v0.19): answer captured clients' DNS queries with IPv4
+	// addresses only (sing-box strategy ipv4_only on the tun DNS), so a
+	// dual-stack client cannot bypass the gateway over native IPv6.
+	DNSIPv4Only bool `json:"dnsIpv4Only"`
 }
 
 // KillSwitchOn reports the effective 断网保护 switch (nil = on).

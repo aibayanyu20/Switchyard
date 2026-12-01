@@ -440,7 +440,9 @@ func (s *Server) defaultProfile(ctx context.Context) (*int64, error) {
 		id := ps[0].ID
 		return &id, nil
 	}
-	p, err := s.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "默认（国内直连）", FinalTarget: subscribe.OutProxy,
+	// v0.19: a new profile has 防 DNS 泄露 on (its GEOIP rule comes before
+	// the proxy final).
+	p, err := s.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "默认（国内直连）", FinalTarget: subscribe.OutProxy, GeoIPNoResolve: true,
 		Rules: []model.ProfileRule{
 			{Enabled: true, Match: model.RuleMatch{IPIsPrivate: true}, Target: subscribe.OutDirect, Note: "局域网"},
 			{Enabled: true, Match: model.RuleMatch{Geosite: []string{"category-ads-all"}}, Target: subscribe.OutBlock, Note: "广告"},

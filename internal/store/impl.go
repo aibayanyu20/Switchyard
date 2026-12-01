@@ -197,6 +197,9 @@ var migrations = []string{
 	// model.ProfileGroup ("[]" = none). "groups" is an SQL keyword, so it
 	// is always written quoted.
 	`ALTER TABLE rule_profiles ADD COLUMN "groups" TEXT NOT NULL DEFAULT '[]';`,
+	// v0.19: 防 DNS 泄露 of a rule profile — GEOIP rules rendered with
+	// no-resolve. Existing profiles keep 0 (off).
+	`ALTER TABLE rule_profiles ADD COLUMN geoip_no_resolve INTEGER NOT NULL DEFAULT 0;`,
 }
 
 const (

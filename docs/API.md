@@ -691,6 +691,35 @@ MAC, one global rule `example.org → node-3`, policy allow → direct):
 - `GET /api/status` → `gateway.killSwitch`: `{wanted, active, error, lanCidrs}` (`lanCidrs` = the protected sources; `error` is Chinese, e.g. 没有找到 nft 命令…).
 - Preflight check `kill_switch` (after `nftables`): warn when 断网保护 is on and `nft` is missing. The `nftables` check notes that sing-box itself does not need the nft command.
 
+### 只返回 IPv4 地址 / dnsIpv4Only (v0.19)
+
+`GatewaySettings.dnsIpv4Only` (boolean, default `false`; absent in a PUT =
+`false`), saved with `PUT /api/gateway/settings` like the other fields.
+When on and the tun is active, the first DNS rule answers every AAAA query
+from the tun with an empty answer:
+`{"inbound":["in-tun"],"query_type":["AAAA"],"action":"predefined","rcode":"NOERROR"}`
+(sing-box 1.12+). Captured dual-stack clients then only get IPv4 addresses
+and cannot reach proxied sites over native IPv6 around the gateway
+(preflight `ipv6_leak` warns about such networks). It does not stop a
+client that has its own IPv6 DNS from the main router.
+
+### DNS mirror of direct / block rules with dropped conditions (v0.19)
+
+A direct / block rule in the v0.8 shape whose port / port range / network
+conditions cannot be known at query time is mirrored without them (an
+over-approximation). Since v0.19 such a mirror is skipped when a later
+node / relay / 备用节点 rule of the same source (device or 未登记设备)
+has a DNS mirror that may answer a common domain (equal domain, suffix
+covering a domain / suffix, equal rule-set / geosite name; a keyword,
+regex or inverted part counts as overlapping anything). Example:
+`google.com + 端口 443 → 直连` then `google.com → 节点 3` used to answer
+google.com from dns-direct (polluted, routing broken); now it resolves
+through `dns-via-node-3`. The source's own fallback counts as such a later
+rule when it is a node / relay / 备用节点 default (it resolves every
+remaining domain through that exit): `block youtube.com network udp` with
+default 节点 3 no longer answers youtube.com from dns-direct. Mirrors without
+dropped conditions are unchanged.
+
 ### Apply: preflight gating and fallback
 
 `applyLocked` when `gateway.enabled`:
@@ -1319,6 +1348,13 @@ target. Server: `POST /api/devices/{id}/explain` and the device checks pass
   Only plain destination conditions (domain, suffix, keyword, ip_cidr, inline
   rule sets of those) of an unconditional rule cover later rules; geosite /
   geoip / online sets / ports / inversion never do.
+  v0.19 (additive, see "配置体检" below): geosite / geoip / online sets /
+  ipIsPrivate cover by exact name and an OR of plain children by the union
+  of their entries; each finding also has `severity, category, title,
+  detail, fix`; new kinds appear; the profile check includes the external
+  layers (only when some subscriber of that profile has `includeExternal`);
+  the response gains `checks: Finding[]` (the full 配置体检 of that
+  subject; the UI shows its non-conflict entries next to `findings`).
 
 ### 我的服务器 bookkeeping (v0.11)
 
@@ -1403,6 +1439,111 @@ proxy device, `gateway` a device with IP / MAC identifiers (400 otherwise).
 - `steps: [{effectiveIndex, layer, layerIndex, verdict: no|unknown|yes, why?,
   outbound, note?}]`: every enabled rule evaluated up to the verdict, at most
   300 (`stepsTruncated`).
+
+## 配置体检 / 规则走向 (v0.19)
+
+One list of findings over the whole configuration (rule conflicts, exits,
+备用节点, DNS leaks) and the per-subject rule graph. Pure checks in
+`internal/configcheck`; no network (failover state and gateway state are
+read from memory; when the gateway is enabled the current state is compiled
+once with the gateway active and its `dns.rules` are inspected).
+
+```
+Finding = {id, kind, severity: "danger"|"warn"|"info",
+  category: "conflict"|"exit"|"dns"|"failover",
+  scope: {type: device|unknown|global|profile|gateway|system, id?, name},
+  rules: RuleRef[], title, detail, fix, action?}
+RuleRef = {layer: pre|device|node|global|external|profile|default|final,
+  layerIndex, effective /* 1-based among the subject's enabled rules; the
+  default / final row is last; 0 = n/a */, ruleId?, label, link? /* UI route */}
+Action  = {type: "link", to, label} | {type: "setting", key:
+  "profile.geoipNoResolve" | "gateway.dnsIPv4Only", id? /* profile id */, label}
+```
+`id` = `kind:scopeType:scopeId[:extra]:refs` (refs = rule ids, or
+`layer#index` without one); stable across calls.
+
+Kinds (severity):
+- conflict: `duplicate` / `shadowed` / `partial` (warn when the exit differs,
+  info when it is the same; info when the covered rule is an external
+  subscription rule), `catchall` (warn; info when it is the last rule and
+  goes to the default, or covers one network only — tcp / udp), `invert_broad`
+  (info), `ip_only_proxy` (proxy path: an IP-only rule never matches domain
+  requests; warn for a non-private geoip with another exit than the default
+  and no geosite of the same name to the same exit, else info; external
+  subscription rules: always info, one finding per subscription),
+  `ip_before_domain` (gateway path: a geoip / ≥ /16 public prefix before
+  domain rules with other exits; info), `target_collapsed` (profile: global
+  rules pointing at nodes become a group in subscriptions; info).
+- exit: `exit_disabled` (warn), `exit_removed` (danger), `exit_dead` (danger:
+  last latency test failed or the node's relay is failed / unreachable /
+  not deployed, and no 备用节点), `group_all_down` (danger, live failover).
+  One finding per subject and exit, listing every rule (and the default)
+  that uses it.
+- failover: `backup_disabled` (info), `failover_layer` (warn: device default
+  has 备用节点 but node / external rules still target the primary without
+  backups), `ext_target_collapsed` (info: external rules collapsed to the
+  device's default node).
+- dns: `dns_sub_geoip_resolve` (profile: GEOIP before a proxy rule / final
+  without no-resolve → warn with setting action; with `geoipNoResolve` on,
+  info for Quantumult X only, still warn for an IP condition rendered as a
+  logical rule — next to a port / network / source condition, inverted, or
+  inside AND / OR / NOT — which cannot carry no-resolve),
+  `dns_gw_iponly_node` (warn; reported for devices / 未登记设备 with their
+  real fallback, never for the global list alone),
+  `dns_gw_mirror_shadow` (danger; read from the compiled DNS rules, only for
+  a direct / block rule whose mirror drops port / network — the v0.19
+  compiler no longer produces it), `dns_gw_ipv6_bypass` (gateway
+  active + LAN global IPv6: danger with setting action, info when
+  `dnsIpv4Only` is on), `dns_gw_remote_hostname` (warn), `killswitch_off`
+  (warn), `gateway_dns_fallback` (info, enabled but not running),
+  `dns_direct_plaintext` (info, gateway active and DNSDirect is udp / tcp),
+  `dns_node_hostname` (info, nodes in use whose server is a hostname,
+  chained nodes excepted).
+
+`GET /api/config-check` → `{findings: Finding[], summary: {danger, warn,
+info}, checkedAt}` over the global rules, every enabled device, the
+gateway's unregistered devices (gateway enabled, policy allow), every rule
+profile (external layers of every enabled subscription that imports rules
+included when some subscriber of the profile has `includeExternal`) and the
+gateway / system settings; sorted danger → warn → info.
+A finding about global rules only is listed once (the most serious one among
+the subjects that have it), not per inheriting device. Findings graded
+against a fallback (`ip_only_proxy`, a last-rule `catchall`,
+`dns_gw_iponly_node`) are not made for the global list alone, which has no
+fallback of its own; the devices / 未登记设备 evaluating it report them.
+
+`POST /api/config-check/apply` `{action: "profile.geoipNoResolve", id}` |
+`{action: "gateway.dnsIPv4Only"}` → turns the setting on (profile: saved,
+no apply needed; gateway: same validation, save and apply as
+`PUT /api/gateway/settings`) and returns the new check plus `apply:
+ApplyResult` when an apply ran. 400 for an unknown action or a missing id,
+404 for an unknown profile, 400 with problems when validation fails.
+
+`GET /api/config-graph?device=<id>` | `?unknown=1` | `?profile=<id>` →
+```
+{subject: {kind: device|unknown|profile, id?, name, via: ["proxy","gateway"], note?},
+ rules: [{n, layer, layerIndex, ruleId?, label, summary /* 「访问 openai.com 时」 */,
+          exit /* exit ref */, backups: [ref], dns?: {kind: remote|direct|node|client,
+          label, leak}, findings: [finding id], dead, link?}],   // last row: default / final
+ exits: [{ref, kind: direct|block|node|relay|failover|group|server|ext|builtin,
+          label, detail?, members: [ref], chain: [ref], server?: {id,name},
+          extSub?: {id,name}, health: ok|down|disabled|removed|unknown, latencyMs?,
+          auto? /* group: members also added by name (Include) */}],
+ findings: Finding[]}
+```
+Exit refs: `direct`, `block`, `drop`, `node:<id>`, `relay:<id>`,
+`failover:<primary>,<backup>…` (a rule / default with 备用节点), and for
+profiles `proxy`, `auto`, `server:<id>`, `ext:<id>`, `group:<id>`. Every ref
+in `members` / `chain` is itself in `exits`. A profile group's `members`
+include the enabled server / external-subscription nodes its Include /
+Exclude keywords add (as the rendered group does). The last row's label is
+「默认出口」 (devices / 未登记设备) or 「兜底」 (profiles). `dead`: shadowed / duplicate,
+or after a catch-all. DNS: proxy path — node rules `remote`, direct
+`direct`; gateway path — node rules `node` (经节点 RemoteDNS), direct
+`direct`, `leak` for IP-only node rules with a local fallback and mirror
+shadows; profiles — `client` / `remote`, `leak` from the first GEOIP rule
+without no-resolve on. 400 without a subject, 404 for an unknown device /
+profile, or `unknown` while the gateway is off or blocks unknown devices.
 
 ## 实时网速 / live device speed (v0.16)
 
@@ -1888,7 +2029,18 @@ subscription port.
 
 ### Rule profiles
 
-`RuleProfile`: `{id, name, inheritGlobal, excludeGlobal, finalTarget, rules: [{id, enabled, match: RuleMatch, target, note}], groups: ProfileGroup[], createdAt, updatedAt}`.
+`RuleProfile`: `{id, name, inheritGlobal, excludeGlobal, finalTarget, rules: [{id, enabled, match: RuleMatch, target, note}], groups: ProfileGroup[], geoipNoResolve, createdAt, updatedAt}`.
+
+`geoipNoResolve` (v0.19, 防 DNS 泄露, boolean, default `false`; absent in a
+PUT = `false`): GEOIP rules are rendered as `GEOIP,<CC>,<policy>,no-resolve`
+in Clash and Shadowrocket, so clients never resolve a domain locally just to
+test GEOIP (the domain would otherwise go to the client's local DNS —
+doh.pub / alidns for Clash, the system resolver for Shadowrocket). Inside a
+logical rule (AND/OR/NOT) the option is dropped, as for IP-CIDR. Quantumult
+X output is unchanged (its `no-resolve` support could not be confirmed).
+Trade-off: a domestic site no earlier domain rule recognises may take the
+proxy. Existing profiles stay off; the default profile created for the first
+subscriber (「默认（国内直连）」) and new profiles made in the UI start on.
 Targets: `proxy` (节点选择), `auto` (自动选择), `direct`, `block`, `drop`,
 `server:<id>`, `ext:<id>`, `group:<id>` (v0.17: a custom group of this
 profile, see below). `finalTarget` `""` = the first external
@@ -2409,3 +2561,9 @@ Backups carry them; older backups migrate on restore.
 
 v0.17: `rule_profiles` gains `"groups"` (JSON array of `ProfileGroup`,
 default `'[]'`). Backups carry it; older backups migrate with no groups.
+
+### Migration (user_version 16)
+
+v0.19: `rule_profiles` gains `geoip_no_resolve INTEGER NOT NULL DEFAULT 0`
+(`RuleProfile.geoipNoResolve`). Backups carry it; older backups migrate
+with it off.

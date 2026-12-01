@@ -12,7 +12,8 @@ test('external rule layer wording', () => {
 
 test('topology draws the external layer only when used', () => {
   const route = (layer: string) => ({ outbound: 'direct', layer, rules: 1, first: 0 })
-  assert.deepEqual(topoLayers({ clients: [] }), [...TOPO_LAYERS])
+  // v0.19: TOPO_LAYERS lists every layer; 前置 / 外部订阅 are drawn only when used
+  assert.deepEqual(topoLayers({ clients: [] }), TOPO_LAYERS.filter(l => l !== 'pre' && l !== 'external'))
   const t = { clients: [{ routes: [route('global'), route('external')] }] } as unknown as Parameters<typeof topoLayers>[0]
   assert.deepEqual(topoLayers(t), ['device', 'node', 'global', 'external', 'default'])
   // v0.11: 前置全局规则 also only when some client routes through it, first

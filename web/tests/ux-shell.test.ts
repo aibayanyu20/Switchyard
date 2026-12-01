@@ -25,7 +25,7 @@ test('nav: sections in order, usage renamed, gateway tab only while on', () => {
   assert.match(nav, /label: '流量与用量'/)
   assert.doesNotMatch(nav, /label: '用量'/)
   assert.match(nav, /tab: gatewayOn\.value/)
-  // item order follows the sections: 首页 · 设备 · 旁路由 · 节点 · 我的服务器 · 订阅 · 流量与用量 · 分流规则 · 线路图 · 系统设置
+  // item order follows the sections: 首页 · 设备 · 旁路由 · 节点 · 我的服务器 · 订阅 · 流量与用量 · 分流规则 · 配置拓扑 · 系统设置
   const names = [...nav.matchAll(/name: '(\w+)', label/g)].map(m => m[1])
   assert.deepEqual(names, ['overview', 'devices', 'nodes', 'servers', 'subscriptions', 'usage', 'rules', 'topology', 'system'])
   assert.ok(nav.indexOf('name: \'devices\'') < nav.indexOf('name: \'gateway\'') && nav.indexOf('name: \'gateway\'') < nav.indexOf('name: \'nodes\''))

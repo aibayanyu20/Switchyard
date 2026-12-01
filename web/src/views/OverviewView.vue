@@ -9,6 +9,7 @@ import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import GettingStarted from '@/components/onboarding/GettingStarted.vue'
 import ActionTiles from '@/components/overview/ActionTiles.vue'
 import AlertsCard from '@/components/overview/AlertsCard.vue'
+import ConfigCheckCard from '@/components/overview/ConfigCheckCard.vue'
 import DeviceRow from '@/components/overview/DeviceRow.vue'
 import HealthHero from '@/components/overview/HealthHero.vue'
 import NodeTrafficTable from '@/components/overview/NodeTrafficTable.vue'
@@ -85,6 +86,7 @@ function customize(c: DiscoveredClient) {
     <template v-else>
       <HealthHero :in-use="inUse" :nodes-ok="nodesOk" :nodes-total="nodesEnabled.length" :nodes-untested="nodesUntested" />
       <AlertsCard />
+      <ConfigCheckCard />
 
       <GettingStarted
         :status="status"

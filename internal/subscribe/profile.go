@@ -173,6 +173,10 @@ type Profile struct {
 	// Groups (v0.17) are the rule profile's custom groups (自定义分组), in
 	// the order the clients show them.
 	Groups []CustomGroup
+	// GeoIPNoResolve (v0.19, the rule profile's 防 DNS 泄露): GEOIP rules
+	// get no-resolve in Clash and Shadowrocket, so a domain is never
+	// resolved locally just to test GEOIP. Quantumult X is unchanged.
+	GeoIPNoResolve bool
 }
 
 // MergeInput are the layers of a subscription's rule list.

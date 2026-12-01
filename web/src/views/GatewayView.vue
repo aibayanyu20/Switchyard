@@ -132,6 +132,8 @@ interface FormModel {
   lanInterface: string
   remoteDns: string
   tunAddress: string
+  /** v0.19: DNS answers IPv4 only (no IPv6 bypass) */
+  dnsIpv4Only: boolean
 }
 function toForm(s: GatewaySettings | null): FormModel {
   return {
@@ -141,6 +143,7 @@ function toForm(s: GatewaySettings | null): FormModel {
     lanInterface: s?.lanInterface ?? '',
     remoteDns: s?.remoteDns ?? '',
     tunAddress: s?.tunAddress ?? '',
+    dnsIpv4Only: s?.dnsIpv4Only === true,
   }
 }
 const savedForm = ref<FormModel>(toForm(settings.value))
@@ -157,6 +160,7 @@ const { draft, dirty, count, saving, reset, commit } = useDraft(savedForm, async
     lanInterface: v.lanInterface.trim(),
     remoteDns: v.remoteDns.trim(),
     tunAddress: v.tunAddress.trim(),
+    dnsIpv4Only: v.dnsIpv4Only,
   })
 })
 useLeaveGuard(dirty)
@@ -186,7 +190,7 @@ const detectedIface = computed(() => preflight.value?.lanInterface || status.val
 const cidrPlaceholder = computed(() => detectedCidrs.value ? `自动：${detectedCidrs.value}` : '例如 192.168.1.0/24')
 const advCount = computed(() => {
   const d = draft.value
-  return [d.unknownPolicy !== 'allow', d.unknownOutbound !== 'direct', d.lanCidrs.length > 0, !!d.lanInterface, !!d.remoteDns, !!d.tunAddress].filter(Boolean).length
+  return [d.unknownPolicy !== 'allow', d.unknownOutbound !== 'direct', d.lanCidrs.length > 0, !!d.lanInterface, !!d.remoteDns, !!d.tunAddress, d.dnsIpv4Only].filter(Boolean).length
 })
 
 function onAdded(d: Device) {
@@ -381,6 +385,15 @@ function onAdded(d: Device) {
                 <a-input v-model:value="draft.tunAddress" class="mono" placeholder="198.18.0.1/30" />
               </a-form-item>
             </div>
+            <a-form-item id="gw-dns-ipv4" class="mb-0 mt-4">
+              <label class="sy-row cursor-pointer">
+                <a-switch v-model:checked="draft.dnsIpv4Only" size="small" />
+                <span class="text-body-sm">只返回 IPv4 地址（防止 IPv6 绕过）</span>
+              </label>
+              <div class="text-caption text-sy-faint mt-1">
+                设备查 DNS 只拿到 IPv4 地址，不会用 IPv6 绕过旁路由直接上网、暴露真实 IP。纯 IPv6 的网站会打不开（很少见）
+              </div>
+            </a-form-item>
           </a-form>
         </SectionCard>
       </div>
