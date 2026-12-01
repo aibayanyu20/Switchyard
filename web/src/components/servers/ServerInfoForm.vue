@@ -24,24 +24,24 @@ const urlBad = computed(() => !!info.value.renewUrl && !/^https?:\/\/[^\s/]+/i.t
 
 <template>
   <div class="grid gap-x-4 gap-y-3" :class="compact ? '' : 'sm:grid-cols-2'">
-    <label class="grid gap-1">
+    <label class="grid content-start gap-1">
       <span class="text-body-sm">服务商</span>
       <a-input :value="info.provider" :maxlength="64" placeholder="例如 搬瓦工、Vultr、阿里云" @update:value="(v: string) => set('provider', v)" />
     </label>
-    <label class="grid gap-1">
+    <label class="grid content-start gap-1">
       <span class="text-body-sm">费用</span>
       <a-input :value="info.price" :maxlength="64" placeholder="例如 $49.99/年、¥30/月" @update:value="(v: string) => set('price', v)" />
     </label>
-    <div class="grid gap-1">
+    <div class="grid content-start gap-1">
       <span class="text-body-sm">购买日期</span>
       <a-date-picker :value-format="'YYYY-MM-DD'" :value="info.purchasedAt || undefined" placeholder="选择日期" class="w-full" @change="(v: any) => set('purchasedAt', typeof v === 'string' ? v : '')" />
     </div>
-    <div class="grid gap-1">
+    <div class="grid content-start gap-1">
       <span class="text-body-sm">到期日期</span>
       <a-date-picker :value-format="'YYYY-MM-DD'" :value="info.expiresAt || undefined" placeholder="选择日期" class="w-full" @change="(v: any) => set('expiresAt', typeof v === 'string' ? v : '')" />
       <span class="text-caption" :class="left !== null && left <= 7 ? 'text-sy-warn' : 'text-sy-faint'">{{ expiryHint }}</span>
     </div>
-    <label class="grid gap-1" :class="compact ? '' : 'sm:col-span-2'">
+    <label class="grid content-start gap-1" :class="compact ? '' : 'sm:col-span-2'">
       <span class="text-body-sm">续费网址</span>
       <a-input :value="info.renewUrl" :maxlength="2048" :status="urlBad ? 'error' : undefined" placeholder="https://… 服务商的续费 / 账单页面" class="mono" @update:value="(v: string) => set('renewUrl', v)" />
       <span v-if="urlBad" class="text-caption text-sy-bad">请填 http:// 或 https:// 开头的网址</span>
@@ -57,7 +57,7 @@ const urlBad = computed(() => !!info.value.renewUrl && !/^https?:\/\/[^\s/]+/i.t
       </div>
       <a-switch :checked="info.autoRenew" aria-label="自动续费" @change="(v: any) => set('autoRenew', !!v)" />
     </div>
-    <label class="grid gap-1" :class="compact ? '' : 'sm:col-span-2'">
+    <label class="grid content-start gap-1" :class="compact ? '' : 'sm:col-span-2'">
       <span class="text-body-sm">备注</span>
       <a-textarea
         :value="info.note"

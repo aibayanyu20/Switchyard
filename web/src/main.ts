@@ -1,3 +1,4 @@
+import dayjs from 'dayjs'
 import { createPinia } from 'pinia'
 import { createApp } from 'vue'
 import { configureHttp } from '@/api'
@@ -8,6 +9,7 @@ import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 import { feedback, PROBLEMS_NOTICE_KEY } from '@/utils/feedback'
 import App from './App.vue'
+import 'dayjs/locale/zh-cn'
 import 'antdv-next/dist/reset.css'
 // Fonts are bundled (latin subsets only; CJK uses system fonts) so the UI
 // works on a LAN without internet access.
@@ -18,6 +20,9 @@ import '@fontsource/jetbrains-mono/latin-400.css'
 import '@fontsource/jetbrains-mono/latin-500.css'
 import 'virtual:uno.css'
 import './styles/global.css'
+
+// the date pickers take month / weekday names from dayjs (antdv-next's zh_CN covers the rest)
+dayjs.locale('zh-cn')
 
 const app = createApp(App)
 const pinia = createPinia()
