@@ -82,12 +82,13 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 				continue
 			}
 			name := r.Name + " · " + relay.InboundLabel(sp)
+			var nodeID int64
 			for _, n := range nodes {
 				if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key {
-					name = n.Name
+					name, nodeID = n.Name, n.ID
 				}
 			}
-			px := subscribe.Proxy{Name: name, Outbound: ob, Wrapper: wr, ServerID: r.ID, ServerName: r.Name}
+			px := subscribe.Proxy{Name: name, Outbound: ob, Wrapper: wr, ServerID: r.ID, ServerName: r.Name, NodeID: nodeID}
 			if links, _ := ShareLinks(r, sp, view, name); len(links) > 0 {
 				px.Link = links[0].Text
 			}
@@ -110,7 +111,8 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 			src := subscribe.ExtSource{ID: e.ID, Name: e.Name}
 			for _, n := range nodes {
 				if deliverableExtNode(n, e.ID) {
-					src.Proxies = append(src.Proxies, subscribe.Proxy{Name: n.Name, Outbound: n.Outbound, Wrapper: n.Wrapper, Link: n.ShareLink})
+					src.Proxies = append(src.Proxies, subscribe.Proxy{Name: n.Name, Outbound: n.Outbound, Wrapper: n.Wrapper, Link: n.ShareLink,
+						NodeID: n.ID, ExtID: e.ID})
 				}
 			}
 			if e.ImportRules {
@@ -141,6 +143,7 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 				}
 			}
 			mi.Final = prof.FinalTarget
+			p.Groups = subscribe.CustomGroups(prof.Groups) // v0.17 自定义分组
 			if prof.InheritGlobal {
 				g, err := s.st.GetGlobalRules(ctx)
 				if err != nil {

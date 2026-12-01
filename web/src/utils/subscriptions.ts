@@ -108,6 +108,8 @@ export function clientName(ua: string | null | undefined): string {
 export interface NameLookup {
   server?: (id: number) => string | undefined
   ext?: (id: number) => string | undefined
+  /** v0.17 自定义分组 of the profile being shown */
+  group?: (id: number) => string | undefined
 }
 
 const FIXED_TARGETS: Readonly<Record<string, string>> = {
@@ -118,7 +120,7 @@ const FIXED_TARGETS: Readonly<Record<string, string>> = {
   drop: '丢弃',
 }
 
-/** "节点选择" / "服务器：东京VPS" / "外部订阅：某机场" / "#3（已删除）" */
+/** "节点选择" / "服务器：东京VPS" / "外部订阅：某机场" / "#3（已删除）" / v0.17 "分组：AI" / "已删除的分组" */
 export function subTargetLabel(t: string | null | undefined, names: NameLookup = {}): string {
   const v = t ?? ''
   if (!v)
@@ -131,6 +133,11 @@ export function subTargetLabel(t: string | null | undefined, names: NameLookup =
     const n = m[1] === 'server' ? names.server?.(id) : names.ext?.(id)
     return `${m[1] === 'server' ? '服务器' : '外部订阅'}：${n ?? `#${id}（已删除）`}`
   }
+  const g = /^group:(\d+)$/.exec(v)
+  if (g) {
+    const n = names.group?.(Number(g[1]))
+    return n ? `分组：${n}` : '已删除的分组'
+  }
   return v
 }
 
@@ -142,7 +149,7 @@ export function subTargetKind(t: string | null | undefined): 'proxy' | 'direct' 
   return 'proxy'
 }
 
-const TARGET_RE = /^(?:proxy|auto|direct|block|drop|server:\d+|ext:\d+)$/
+const TARGET_RE = /^(?:proxy|auto|direct|block|drop|server:\d+|ext:\d+|group:\d+)$/
 export function isSubTarget(t: string): t is SubTarget {
   return TARGET_RE.test(t)
 }
@@ -150,17 +157,27 @@ export function isSubTarget(t: string): t is SubTarget {
 export interface TargetOption { label: string, value: string }
 export interface TargetOptionGroup { label: string, options: TargetOption[] }
 
-/** select options: 内置 → 我的服务器 → 外部订阅 */
+/** select options: 内置 → v0.17 自定义分组 (「分组 · AI」, after 节点选择 / 自动选择) → 我的服务器 → 外部订阅 */
 export function subTargetOptions(
   servers: readonly { id: number, name: string }[],
   exts: readonly { id: number, name: string }[],
-  opts: { auto?: boolean, autoLabel?: string } = {},
+  opts: { auto?: boolean, autoLabel?: string, groups?: readonly { id: number, name: string }[] } = {},
 ): TargetOptionGroup[] {
   const builtin: TargetOption[] = [
     ...(opts.auto ? [{ label: opts.autoLabel ?? '自动', value: '' }] : []),
     ...Object.entries(FIXED_TARGETS).map(([value, label]) => ({ label, value })),
   ]
-  const out: TargetOptionGroup[] = [{ label: '内置', options: builtin }]
+  const out: TargetOptionGroup[] = []
+  if (opts.groups?.length) {
+    // 节点选择 / 自动选择, then the profile's groups, then 直连 / 拒绝 / 丢弃
+    const cut = builtin.findIndex(o => o.value === 'auto') + 1
+    out.push({ label: '内置', options: builtin.slice(0, cut) })
+    out.push({ label: '自定义分组', options: opts.groups.map(g => ({ label: `分组 · ${g.name}`, value: `group:${g.id}` })) })
+    out.push({ label: '直连 / 拦截', options: builtin.slice(cut) })
+  }
+  else {
+    out.push({ label: '内置', options: builtin })
+  }
   if (servers.length)
     out.push({ label: '某台服务器', options: servers.map(s => ({ label: s.name, value: `server:${s.id}` })) })
   if (exts.length)

@@ -8,6 +8,7 @@ import { subTargetOptions } from '@/utils/subscriptions'
 /**
  * Where a subscription rule sends traffic: 节点选择 / 自动选择 / 直连 / 拒绝 / 丢弃 /
  * 某台服务器 / 某个外部订阅. `allowAuto` adds 「自动」 ('' = the default guess).
+ * v0.17: `groups` = the rule profile's 自定义分组 (listed after 节点选择 / 自动选择).
  */
 const props = withDefaults(defineProps<{
   allowAuto?: boolean
@@ -17,7 +18,9 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   /** label of the '' option */
   autoLabel?: string
-}>(), { allowAuto: false, excludeExt: 0, size: 'middle', placeholder: '选择', autoLabel: undefined })
+  /** v0.17 自定义分组 of the profile */
+  groups?: readonly { id: number, name: string }[]
+}>(), { allowAuto: false, excludeExt: 0, size: 'middle', placeholder: '选择', autoLabel: undefined, groups: () => [] })
 const model = defineModel<string>('value', { required: true })
 
 const relays = useRelaysStore()
@@ -27,11 +30,18 @@ onMounted(() => {
   void subs.ensureExternals()
 })
 
-const options = computed(() => subTargetOptions(
-  relays.relays.filter(isExitServer).map(r => ({ id: r.id, name: r.name })),
-  subs.externals.filter(e => e.id !== props.excludeExt).map(e => ({ id: e.id, name: e.name })),
-  { auto: props.allowAuto, autoLabel: props.autoLabel },
-))
+const options = computed(() => {
+  const opts = subTargetOptions(
+    relays.relays.filter(isExitServer).map(r => ({ id: r.id, name: r.name })),
+    subs.externals.filter(e => e.id !== props.excludeExt).map(e => ({ id: e.id, name: e.name })),
+    { auto: props.allowAuto, autoLabel: props.autoLabel, groups: props.groups },
+  )
+  // v0.17: a group that no longer exists still shows a readable label
+  const v = model.value
+  if (/^group:\d+$/.test(v) && !props.groups.some(g => `group:${g.id}` === v))
+    opts.push({ label: '已删除', options: [{ label: '已删除的分组', value: v }] })
+  return opts
+})
 </script>
 
 <template>

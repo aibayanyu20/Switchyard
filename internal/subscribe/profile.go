@@ -59,6 +59,11 @@ func ExternalLayer(id int64) string { return "external:" + strconv.FormatInt(id,
 func ServerTarget(id int64) string { return "server:" + strconv.FormatInt(id, 10) }
 func ExtTarget(id int64) string    { return "ext:" + strconv.FormatInt(id, 10) }
 
+// GroupTarget (v0.17) builds the "group:<id>" target of a custom group of
+// the profile; NodeMember the "node:<id>" member of a custom group.
+func GroupTarget(id int64) string { return "group:" + strconv.FormatInt(id, 10) }
+func NodeMember(id int64) string  { return "node:" + strconv.FormatInt(id, 10) }
+
 func parseIDTarget(t, prefix string) (int64, bool) {
 	s, ok := strings.CutPrefix(t, prefix)
 	if !ok {
@@ -68,9 +73,11 @@ func parseIDTarget(t, prefix string) (int64, bool) {
 	return id, err == nil && id > 0 && strconv.FormatInt(id, 10) == s
 }
 
-// ServerID / ExtID parse the targets built above.
-func ServerID(t string) (int64, bool) { return parseIDTarget(t, "server:") }
-func ExtID(t string) (int64, bool)    { return parseIDTarget(t, "ext:") }
+// ServerID / ExtID / GroupID / NodeMemberID parse the targets built above.
+func ServerID(t string) (int64, bool)     { return parseIDTarget(t, "server:") }
+func ExtID(t string) (int64, bool)        { return parseIDTarget(t, "ext:") }
+func GroupID(t string) (int64, bool)      { return parseIDTarget(t, "group:") }
+func NodeMemberID(t string) (int64, bool) { return parseIDTarget(t, "node:") }
 
 // ValidTarget reports whether t is a syntactically valid rule target.
 func ValidTarget(t string) bool {
@@ -79,6 +86,9 @@ func ValidTarget(t string) bool {
 		return true
 	}
 	if _, ok := ServerID(t); ok {
+		return true
+	}
+	if _, ok := GroupID(t); ok {
 		return true
 	}
 	_, ok := ExtID(t)
@@ -96,6 +106,11 @@ type Proxy struct {
 	CertSHA256 string
 	ServerID   int64  // own server (0 = external)
 	ServerName string // own server name (the group of server:<id>)
+	// NodeID (v0.17) is the model.Node id ("node:<id>" members; 0 =
+	// unknown); ExtID the external subscription of an external node (0 =
+	// own).
+	NodeID int64
+	ExtID  int64
 }
 
 // ExtSource is one external subscription merged into the profile.
@@ -155,6 +170,9 @@ type Profile struct {
 	TestURL string
 	// UpdateHours is the profile update interval written into the configs.
 	UpdateHours int
+	// Groups (v0.17) are the rule profile's custom groups (自定义分组), in
+	// the order the clients show them.
+	Groups []CustomGroup
 }
 
 // MergeInput are the layers of a subscription's rule list.
@@ -207,11 +225,18 @@ func Merge(in MergeInput) ([]Rule, string) {
 }
 
 // dedupeNames makes proxy names unique ("x", "x 2", …) across own and
-// external proxies, in order. It returns updated copies.
-func (p *Profile) dedupeNames() {
-	seen := map[string]int{GroupSelect: 1, GroupAuto: 1, "DIRECT": 1, "REJECT": 1, "REJECT-DROP": 1}
+// external proxies, in order, never taking a group name (the external
+// groups and the custom groups names, v0.17). It returns updated copies.
+func (p *Profile) dedupeNames(groupNames []string) {
+	seen := map[string]int{}
+	for n := range builtinNames() {
+		seen[n] = 1
+	}
 	for _, e := range p.External {
 		seen[e.Name]++
+	}
+	for _, n := range groupNames {
+		seen[n]++
 	}
 	fix := func(n string) string {
 		n = strings.TrimSpace(strings.NewReplacer(",", " ", "=", " ", "\n", " ", "\r", " ").Replace(n))
@@ -241,24 +266,50 @@ func (p *Profile) dedupeNames() {
 // group is a resolved proxy group.
 type group struct {
 	Name    string
-	Kind    string // select | url-test
+	Kind    string // select | url-test | fallback | load-balance (v0.17)
 	Members []string
+	// Custom (v0.17): one of the profile's custom groups (an empty one is
+	// reported).
+	Custom bool
 }
 
 // resolved is the profile with names deduped and groups computed.
 type resolved struct {
-	p        Profile
-	groups   []group
-	servers  map[int64]string // server id → group name (only referenced ones)
-	exts     map[int64]string // ext id → group name
-	allNames []string
+	p          Profile
+	groups     []group
+	groupNames map[string]bool  // every group name
+	servers    map[int64]string // server id → group name (only referenced ones)
+	exts       map[int64]string // ext id → group name
+	customs    map[int64]string // custom group id → name (v0.17)
+	allNames   []string
+	// warns are general warnings found while resolving (custom groups).
+	warns []string
 }
 
 func resolve(p Profile) *resolved {
 	p.Proxies = append([]Proxy(nil), p.Proxies...)
 	p.External = append([]ExtSource(nil), p.External...)
-	p.dedupeNames()
-	r := &resolved{p: p, servers: map[int64]string{}, exts: map[int64]string{}}
+	r := &resolved{servers: map[int64]string{}, exts: map[int64]string{}, customs: map[int64]string{}, groupNames: map[string]bool{}}
+	// v0.17: custom group names first (they are the user's choice), then
+	// the external groups avoid them, then the proxies avoid both.
+	customs := r.customNames(p.Groups)
+	taken := builtinNames()
+	var groupNames []string
+	for _, c := range customs {
+		taken[c.name] = true
+		groupNames = append(groupNames, c.name)
+	}
+	for j := range p.External {
+		e := &p.External[j]
+		// v0.17: an external group name begins its line in Shadowrocket too
+		e.Name = cleanGroupName(e.Name)
+		if e.Name == "" || taken[e.Name] {
+			e.Name = uniqueName(fmt.Sprintf("外部订阅 %d", e.ID), taken)
+		}
+		taken[e.Name] = true
+	}
+	p.dedupeNames(groupNames)
+	r.p = p
 	var own, all []string
 	byServer := map[int64][]string{}
 	var serverOrder []int64
@@ -289,7 +340,13 @@ func resolve(p Profile) *resolved {
 		check(x.Target)
 	}
 	check(p.Final)
+	custom := r.customGroups(customs)
 	sel := []string{GroupAuto}
+	for _, g := range custom {
+		if !g.reachesSelect {
+			sel = append(sel, g.Name)
+		}
+	}
 	for _, e := range p.External {
 		if len(e.Proxies) > 0 {
 			r.exts[e.ID] = e.Name
@@ -302,8 +359,17 @@ func resolve(p Profile) *resolved {
 	if len(autoMembers) == 0 {
 		autoMembers = []string{"DIRECT"}
 	}
-	r.groups = append(r.groups, group{GroupSelect, "select", sel}, group{GroupAuto, "url-test", autoMembers})
+	r.groups = append(r.groups, group{GroupSelect, "select", sel, false}, group{GroupAuto, "url-test", autoMembers, false})
 	used := map[string]bool{GroupSelect: true, GroupAuto: true}
+	for _, g := range custom {
+		r.groups = append(r.groups, g.group)
+		used[g.Name] = true
+	}
+	for _, e := range p.External {
+		if len(e.Proxies) > 0 {
+			used[e.Name] = true
+		}
+	}
 	for _, id := range serverOrder {
 		if !refServers[id] {
 			continue
@@ -316,11 +382,18 @@ func resolve(p Profile) *resolved {
 			}
 		}
 		if name == "" || used[name] || contains(all, name) {
-			name = fmt.Sprintf("服务器 %d", id)
+			busy := map[string]bool{}
+			for n := range used {
+				busy[n] = true
+			}
+			for _, n := range all {
+				busy[n] = true
+			}
+			name = uniqueName(fmt.Sprintf("服务器 %d", id), busy)
 		}
 		used[name] = true
 		r.servers[id] = name
-		r.groups = append(r.groups, group{name, "select", byServer[id]})
+		r.groups = append(r.groups, group{name, "select", byServer[id], false})
 	}
 	for _, e := range p.External {
 		if len(e.Proxies) == 0 {
@@ -330,7 +403,10 @@ func resolve(p Profile) *resolved {
 		for _, x := range e.Proxies {
 			m = append(m, x.Name)
 		}
-		r.groups = append(r.groups, group{e.Name, "select", m})
+		r.groups = append(r.groups, group{e.Name, "select", m, false})
+	}
+	for _, g := range r.groups {
+		r.groupNames[g.Name] = true
 	}
 	return r
 }
@@ -372,7 +448,25 @@ func (r *resolved) policy(t, direct, reject, drop string) (string, bool) {
 		}
 		return GroupSelect, false
 	}
+	if id, ok := GroupID(t); ok {
+		if n, ok := r.customs[id]; ok {
+			return n, true
+		}
+		return GroupSelect, false
+	}
 	return GroupSelect, false
+}
+
+// targetLabel is how warnings name rule target t: a custom group by its
+// name (v0.17), everything else as is.
+func (r *resolved) targetLabel(t string) string {
+	if id, ok := GroupID(t); ok {
+		if n, ok := r.customs[id]; ok {
+			return "分组「" + n + "」"
+		}
+		return "已删除的分组（" + t + "）"
+	}
+	return t
 }
 
 func (r *resolved) testURL() string {
@@ -393,6 +487,11 @@ func (r *resolved) updateHours() int {
 func Render(p Profile, target string) (body []byte, contentType string, warns []Warning, err error) {
 	r := resolve(p)
 	w := &warner{target: target}
+	if target != TargetLinks {
+		for _, m := range r.warns {
+			w.general("%s", m)
+		}
+	}
 	switch target {
 	case TargetClash:
 		body, err = renderClash(r, w)

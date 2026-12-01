@@ -266,7 +266,7 @@ func scanProfileRules(ctx context.Context, q queryer, id int64) ([]model.Profile
 
 // ListRuleProfiles returns every profile with its rules.
 func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global FROM rule_profiles ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups" FROM rule_profiles ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -274,13 +274,14 @@ func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, erro
 	for rows.Next() {
 		var p model.RuleProfile
 		var ig int
-		var c, u, ex string
-		if err := rows.Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex); err != nil {
+		var c, u, ex, gr string
+		if err := rows.Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex, &gr); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
 		p.ExcludeGlobal = decodeIDs(ex)
+		p.Groups = decodeGroups(gr)
 		out = append(out, p)
 	}
 	rows.Close()
@@ -301,9 +302,9 @@ func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, erro
 func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile, error) {
 	var p model.RuleProfile
 	var ig int
-	var c, u, ex string
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global FROM rule_profiles WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex)
+	var c, u, ex, gr string
+	err := s.db.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups" FROM rule_profiles WHERE id=?`, id).
+		Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex, &gr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, fmt.Errorf("%w: rule profile %d", ErrNotFound, id)
 	}
@@ -312,8 +313,46 @@ func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile
 	}
 	p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
 	p.ExcludeGlobal = decodeIDs(ex)
+	p.Groups = decodeGroups(gr)
 	p.Rules, err = scanProfileRules(ctx, s.db, id)
 	return p, err
+}
+
+// encodeGroups (v0.17) stores a profile's custom groups as JSON ("[]" when
+// none); nil member / keyword lists are written as [].
+func encodeGroups(gs []model.ProfileGroup) (string, error) {
+	out := make([]model.ProfileGroup, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, normGroupLists(g))
+	}
+	b, err := json.Marshal(out)
+	return string(b), err
+}
+
+// decodeGroups reads the stored custom groups; never nil (an unreadable
+// value reads as no groups).
+func decodeGroups(s string) []model.ProfileGroup {
+	var gs []model.ProfileGroup
+	if json.Unmarshal([]byte(s), &gs) != nil || gs == nil {
+		return []model.ProfileGroup{}
+	}
+	for i := range gs {
+		gs[i] = normGroupLists(gs[i])
+	}
+	return gs
+}
+
+func normGroupLists(g model.ProfileGroup) model.ProfileGroup {
+	if g.Members == nil {
+		g.Members = []string{}
+	}
+	if g.Include == nil {
+		g.Include = []string{}
+	}
+	if g.Exclude == nil {
+		g.Exclude = []string{}
+	}
+	return g
 }
 
 func writeProfileRules(ctx context.Context, tx *sql.Tx, id int64, rules []model.ProfileRule) error {
@@ -335,18 +374,22 @@ func writeProfileRules(ctx context.Context, tx *sql.Tx, id int64, rules []model.
 
 // SaveRuleProfile creates (ID 0) or replaces a profile and its rules.
 func (s *Store) SaveRuleProfile(ctx context.Context, p model.RuleProfile) (model.RuleProfile, error) {
-	err := s.write(ctx, func(tx *sql.Tx) error {
+	groups, err := encodeGroups(p.Groups)
+	if err != nil {
+		return p, err
+	}
+	err = s.write(ctx, func(tx *sql.Tx) error {
 		t := fmtTime(now())
 		if p.ID == 0 {
-			res, err := tx.ExecContext(ctx, `INSERT INTO rule_profiles (name, inherit_global, final_target, created_at, updated_at, exclude_global) VALUES (?,?,?,?,?,?)`,
-				p.Name, b2i(p.InheritGlobal), p.FinalTarget, t, t, encodeIDs(p.ExcludeGlobal))
+			res, err := tx.ExecContext(ctx, `INSERT INTO rule_profiles (name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups") VALUES (?,?,?,?,?,?,?)`,
+				p.Name, b2i(p.InheritGlobal), p.FinalTarget, t, t, encodeIDs(p.ExcludeGlobal), groups)
 			if err != nil {
 				return mapUniqueName(err, "规则方案", p.Name)
 			}
 			p.ID, _ = res.LastInsertId()
 		} else {
-			res, err := tx.ExecContext(ctx, `UPDATE rule_profiles SET name=?, inherit_global=?, final_target=?, exclude_global=?, updated_at=? WHERE id=?`,
-				p.Name, b2i(p.InheritGlobal), p.FinalTarget, encodeIDs(p.ExcludeGlobal), t, p.ID)
+			res, err := tx.ExecContext(ctx, `UPDATE rule_profiles SET name=?, inherit_global=?, final_target=?, exclude_global=?, "groups"=?, updated_at=? WHERE id=?`,
+				p.Name, b2i(p.InheritGlobal), p.FinalTarget, encodeIDs(p.ExcludeGlobal), groups, t, p.ID)
 			if err != nil {
 				return mapUniqueName(err, "规则方案", p.Name)
 			}

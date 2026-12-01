@@ -1217,8 +1217,8 @@ export type ServerErrorCode = 'server_exists' | 'inbound_in_use' | 'relay_in_use
 
 // ---- v0.10 订阅、用量工作台、外部订阅 (docs/API.md v0.10) ----
 
-/** 'proxy' 节点选择 | 'auto' 自动选择 | 'direct' | 'block' | 'drop' | 'server:<id>' | 'ext:<id>' */
-export type SubTarget = 'proxy' | 'auto' | 'direct' | 'block' | 'drop' | `server:${number}` | `ext:${number}`
+/** 'proxy' 节点选择 | 'auto' 自动选择 | 'direct' | 'block' | 'drop' | 'server:<id>' | 'ext:<id>' | v0.17 'group:<id>' (自定义分组 of the profile) */
+export type SubTarget = 'proxy' | 'auto' | 'direct' | 'block' | 'drop' | `server:${number}` | `ext:${number}` | `group:${number}`
 
 export type SubFormat = 'clash' | 'shadowrocket' | 'quanx' | 'singbox' | 'links'
 
@@ -1304,6 +1304,23 @@ export interface ProfileRule {
   note: string
 }
 
+/** v0.17 自定义分组 type: 手动选择 / 自动测速 / 故障转移 / 负载均衡 */
+export type GroupKind = 'select' | 'url-test' | 'fallback' | 'load-balance'
+
+/** v0.17 a custom proxy group of a rule profile (自定义分组) */
+export interface ProfileGroup {
+  /** stable within the profile (>0); 0 = new, assigned by the server */
+  id: number
+  name: string
+  kind: GroupKind
+  /** in order: proxy | auto | direct | block | server:<id> | node:<id> | ext:<id> | group:<id> */
+  members: string[]
+  /** 按名字自动加入: name contains one of these (case-insensitive) … */
+  include: string[]
+  /** … and none of these */
+  exclude: string[]
+}
+
 export interface RuleProfile {
   id: number
   name: string
@@ -1313,11 +1330,13 @@ export interface RuleProfile {
   /** '' = the first external subscription's MATCH, else proxy */
   finalTarget: SubTarget | ''
   rules: ProfileRule[] | null
+  /** v0.17 custom groups, in client order (always an array) */
+  groups: ProfileGroup[]
   createdAt: string
   updatedAt: string
 }
 
-export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[], excludeGlobal?: number[] }
+export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[], excludeGlobal?: number[], groups?: ProfileGroup[] }
 
 // ---- v0.11 规则体检 ----
 

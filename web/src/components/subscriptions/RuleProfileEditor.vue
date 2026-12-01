@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProfileRule, RuleCheckFinding, RuleCheckRef, RuleProfile, RuleProfileInput } from '@/api/types'
+import type { ProfileGroup, ProfileRule, RuleCheckFinding, RuleCheckRef, RuleProfile, RuleProfileInput } from '@/api/types'
 import { HolderOutlined, PlusOutlined } from '@antdv-next/icons'
 import { computed, nextTick, ref, watch } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
@@ -12,14 +12,17 @@ import { useRelaysStore } from '@/stores/relays'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { confirm, feedback } from '@/utils/feedback'
+import { groupUsers, hasCycle, removeGroup } from '@/utils/profileGroups'
 import { describeCondition } from '@/utils/rules'
 import { globalRuleTarget, splitGlobalRules, subTargetKind, subTargetLabel } from '@/utils/subscriptions'
+import ProfileGroupsSection from './ProfileGroupsSection.vue'
 import ProfileRuleModal from './ProfileRuleModal.vue'
 import SubTargetSelect from './SubTargetSelect.vue'
 
 /**
  * 新建 / 编辑规则方案: name, 接上全局规则 (前置 before, 后置 after the profile's own
  * rules; each one can be skipped), 最后兜底, ordered rules (drag to reorder), 规则体检.
+ * v0.17: 自定义分组 (ProfileGroupsSection), saved together with the profile.
  */
 const props = defineProps<{ profile: RuleProfile | null }>()
 const open = defineModel<boolean>('open', { required: true })
@@ -39,6 +42,8 @@ const finalTarget = ref<string>('')
 const items = ref<Item[]>([])
 /** v0.11: global rule ids this profile skips */
 const excluded = ref<number[]>([])
+/** v0.17 自定义分组 (draft, in client order) */
+const groups = ref<ProfileGroup[]>([])
 const saving = ref(false)
 const problems = ref<string[]>([])
 const snapshot = ref('')
@@ -47,7 +52,7 @@ const findings = ref<RuleCheckFinding[] | null>(null)
 const checking = ref(false)
 const checkError = ref('')
 
-const state = () => JSON.stringify([name.value, inheritGlobal.value, finalTarget.value, items.value.map(({ key: _k, ...r }) => r), [...excluded.value].sort((a, b) => a - b)])
+const state = () => JSON.stringify([name.value, inheritGlobal.value, finalTarget.value, items.value.map(({ key: _k, ...r }) => r), [...excluded.value].sort((a, b) => a - b), groups.value])
 
 watch(open, (v) => {
   if (!v)
@@ -58,6 +63,7 @@ watch(open, (v) => {
   finalTarget.value = p?.finalTarget ?? ''
   items.value = (p?.rules ?? []).map(r => ({ key: ++seq, enabled: r.enabled, match: r.match, target: r.target, note: r.note }))
   excluded.value = [...(p?.excludeGlobal ?? [])]
+  groups.value = (p?.groups ?? []).map(g => ({ ...g, members: [...(g.members ?? [])], include: [...(g.include ?? [])], exclude: [...(g.exclude ?? [])] }))
   problems.value = []
   snapshot.value = state()
   void subs.ensureExternals()
@@ -78,7 +84,30 @@ async function beforeClose() {
   return confirm({ title: '放弃未保存的修改？', okText: '放弃', danger: true })
 }
 
-const names = { server: (id: number) => relays.byId(id)?.name, ext: subs.extName }
+const names = { server: (id: number) => relays.byId(id)?.name, ext: subs.extName, group: (id: number) => groups.value.find(g => g.id === id)?.name }
+const groupOptions = computed(() => groups.value.map(g => ({ id: g.id, name: g.name })))
+
+// ---- v0.17 删除分组: whoever points at it is switched to 节点选择 ----
+async function removeGroupAt(id: number) {
+  const g = groups.value.find(x => x.id === id)
+  if (!g)
+    return
+  const users = groupUsers(id, { rules: items.value, finalTarget: finalTarget.value, groups: groups.value })
+  const ok = await confirm({
+    title: `删除分组「${g.name}」？`,
+    content: users.length
+      ? `${users.map(u => u.label).join('、')} 正在使用它。删除后这些地方会改为「节点选择」。`
+      : '保存方案后生效。',
+    okText: users.length ? '删除并改为节点选择' : '删除',
+    danger: true,
+  })
+  if (!ok)
+    return
+  const next = removeGroup(id, { rules: items.value, finalTarget: finalTarget.value, groups: groups.value })
+  items.value = next.rules
+  finalTarget.value = next.finalTarget
+  groups.value = next.groups
+}
 const extCount = computed(() => subs.externals.filter(e => e.enabled && e.importRules).length)
 
 // ---- v0.11 global rules: 前置 before the profile's own rules, 后置 after ----
@@ -161,12 +190,17 @@ async function save() {
     problems.value = ['请填写方案名字']
     return
   }
+  if (hasCycle(groups.value)) {
+    problems.value = ['分组之间不能互相包含']
+    return
+  }
   const body: RuleProfileInput = {
     name: name.value.trim(),
     inheritGlobal: inheritGlobal.value,
     finalTarget: finalTarget.value as RuleProfileInput['finalTarget'],
     rules: items.value.map(({ key: _k, ...r }) => r),
     excludeGlobal: [...excluded.value].sort((a, b) => a - b),
+    groups: groups.value,
   }
   saving.value = true
   try {
@@ -207,6 +241,8 @@ async function save() {
           </div>
         </a-form-item>
       </a-form>
+
+      <ProfileGroupsSection v-model:groups="groups" :rules="items" :final-target="finalTarget" @remove="removeGroupAt" />
 
       <section v-if="inheritGlobal && globalSplit.pre.length" class="grid gap-1.5">
         <div class="flex items-center gap-2">
@@ -308,7 +344,7 @@ async function save() {
 
       <a-form layout="vertical" @submit.prevent>
         <a-form-item label="最后兜底" extra="上面都没命中时走哪里。「自动」= 用第一个外部订阅的兜底规则，没有就走「节点选择」" class="mb-0!">
-          <SubTargetSelect v-model:value="finalTarget" allow-auto auto-label="自动（用外部订阅的兜底）" />
+          <SubTargetSelect v-model:value="finalTarget" allow-auto auto-label="自动（用外部订阅的兜底）" :groups="groupOptions" />
         </a-form-item>
       </a-form>
 
@@ -333,7 +369,7 @@ async function save() {
         </template>
       </a-alert>
     </div>
-    <ProfileRuleModal v-model:open="ruleOpen" :rule="editingRule" @save="onRule" />
+    <ProfileRuleModal v-model:open="ruleOpen" :rule="editingRule" :groups="groupOptions" @save="onRule" />
     <template #footer>
       <a-button @click="beforeClose().then(ok => ok && (open = false))">
         取消

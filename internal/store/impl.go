@@ -193,6 +193,10 @@ var migrations = []string{
 	// v0.16: gateway / per-node / this host's NIC traffic (traffic.go) and
 	// the server quota counting mode + warning thresholds.
 	migrationV18,
+	// v0.17: 自定义分组 of a rule profile, a JSON array of
+	// model.ProfileGroup ("[]" = none). "groups" is an SQL keyword, so it
+	// is always written quoted.
+	`ALTER TABLE rule_profiles ADD COLUMN "groups" TEXT NOT NULL DEFAULT '[]';`,
 }
 
 const (

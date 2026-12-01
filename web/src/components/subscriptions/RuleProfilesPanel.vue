@@ -39,6 +39,8 @@ const users = computed(() => {
   return m
 })
 const names = { server: (id: number) => relays.byId(id)?.name, ext: store.extName }
+/** v0.17: group:<id> targets resolve against that profile's own groups */
+const namesOf = (p: RuleProfile) => ({ ...names, group: (id: number) => (p.groups ?? []).find(g => g.id === id)?.name })
 
 const editorOpen = ref(false)
 const editing = ref<RuleProfile | null>(null)
@@ -96,8 +98,9 @@ defineExpose({ add })
         </template>
         <div class="flex flex-wrap gap-2 text-body-sm">
           <span class="sy-chip">{{ (p.rules ?? []).length }} 条规则</span>
+          <span v-if="p.groups?.length" class="sy-chip sy-chip-accent">{{ p.groups.length }} 个自定义分组</span>
           <span class="sy-chip" :class="p.inheritGlobal ? 'sy-chip-ok' : ''">{{ p.inheritGlobal ? (p.excludeGlobal?.length ? `接上全局规则（跳过 ${p.excludeGlobal.length} 条）` : '接上全局规则') : '不接全局规则' }}</span>
-          <span class="sy-chip">兜底：{{ subTargetLabel(p.finalTarget, names) }}</span>
+          <span class="sy-chip">兜底：{{ subTargetLabel(p.finalTarget, namesOf(p)) }}</span>
           <span class="sy-chip sy-chip-plain">{{ users.get(p.id) ?? 0 }} 个用户在用</span>
         </div>
       </SectionCard>

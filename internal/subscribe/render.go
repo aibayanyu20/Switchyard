@@ -32,18 +32,15 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	}
 	var groups []map[string]any
 	for _, g := range r.groups {
-		var mem []string
-		for _, m := range g.Members {
-			if kept[m] || isGroupOrBuiltin(r, m) {
-				mem = append(mem, m)
-			}
-		}
-		if len(mem) == 0 {
-			mem = []string{"DIRECT"}
-		}
+		mem := r.members(g, w, kept, false)
 		x := map[string]any{"name": g.Name, "type": g.Kind, "proxies": mem}
-		if g.Kind == "url-test" {
+		switch g.Kind {
+		case "url-test":
 			x["url"], x["interval"], x["tolerance"] = r.testURL(), 600, 50
+		case "fallback":
+			x["url"], x["interval"] = r.testURL(), 600
+		case "load-balance":
+			x["url"], x["interval"], x["strategy"] = r.testURL(), 600, "consistent-hashing"
 		}
 		groups = append(groups, x)
 	}
@@ -52,7 +49,7 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	for _, ru := range r.p.Rules {
 		pol, ok := r.policy(ru.Target, "DIRECT", "REJECT", "REJECT-DROP")
 		if !ok {
-			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", ru.Target, GroupSelect)
+			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
 		}
 		lines := surgeLines(ru, pol, clashAtom, w, "Clash")
 		for _, l := range lines {
@@ -64,7 +61,7 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	}
 	fin, ok := r.policy(r.p.Final, "DIRECT", "REJECT", "REJECT-DROP")
 	if !ok {
-		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.p.Final, GroupSelect)
+		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(r.p.Final), GroupSelect)
 	}
 	rules = append(rules, "MATCH,"+fin)
 	doc := yamlMap{
@@ -106,15 +103,7 @@ func nonNilList(l []map[string]any) []map[string]any {
 }
 
 func isGroupOrBuiltin(r *resolved, n string) bool {
-	if n == "DIRECT" || n == "REJECT" {
-		return true
-	}
-	for _, g := range r.groups {
-		if g.Name == n {
-			return true
-		}
-	}
-	return false
+	return n == "DIRECT" || n == "REJECT" || r.groupNames[n]
 }
 
 // clashProviders adds the rule-providers referenced by rule ru.
@@ -235,19 +224,16 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	b.WriteString("\n[Proxy Group]\n")
 	for _, g := range r.groups {
-		var mem []string
-		for _, m := range g.Members {
-			if usable[m] || isGroupOrBuiltin(r, m) {
-				mem = append(mem, m)
-			}
-		}
-		if len(mem) == 0 {
-			mem = []string{"DIRECT"}
-		}
-		if g.Kind == "url-test" {
-			fmt.Fprintf(&b, "%s = url-test,%s,url=%s,interval=600,tolerance=50,timeout=5\n", g.Name, strings.Join(mem, ","), r.testURL())
-		} else {
-			fmt.Fprintf(&b, "%s = select,%s\n", g.Name, strings.Join(mem, ","))
+		mem := strings.Join(r.members(g, w, usable, false), ",")
+		switch g.Kind {
+		case "url-test":
+			fmt.Fprintf(&b, "%s = url-test,%s,url=%s,interval=600,tolerance=50,timeout=5\n", g.Name, mem, r.testURL())
+		case "fallback":
+			fmt.Fprintf(&b, "%s = fallback,%s,url=%s,interval=600,timeout=5\n", g.Name, mem, r.testURL())
+		case "load-balance":
+			fmt.Fprintf(&b, "%s = load-balance,%s,url=%s,interval=600\n", g.Name, mem, r.testURL())
+		default:
+			fmt.Fprintf(&b, "%s = select,%s\n", g.Name, mem)
 		}
 	}
 	b.WriteString("\n[Rule]\n")
@@ -256,7 +242,7 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	for _, ru := range r.p.Rules {
 		pol, ok := r.policy(ru.Target, "DIRECT", "REJECT", "REJECT-DROP")
 		if !ok {
-			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", ru.Target, GroupSelect)
+			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
 		}
 		// rule sets inside logical rules: not reliable in Shadowrocket
 		e, _ := buildExpr(ru.Match)
@@ -275,7 +261,7 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	fin, ok := r.policy(r.p.Final, "DIRECT", "REJECT", "REJECT-DROP")
 	if !ok {
-		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.p.Final, GroupSelect)
+		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(r.p.Final), GroupSelect)
 	}
 	fmt.Fprintf(&b, "FINAL,%s\n", fin)
 	return []byte(b.String())
@@ -329,21 +315,25 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	b.WriteString("[policy]\n")
 	for _, g := range r.groups {
 		var mem []string
-		for _, m := range g.Members {
-			switch {
-			case m == "DIRECT":
-				mem = append(mem, "direct")
-			case kept[m] || isGroupOrBuiltin(r, m):
-				mem = append(mem, m)
+		for _, m := range r.members(g, w, kept, false) {
+			switch m {
+			case "DIRECT":
+				m = "direct"
+			case "REJECT":
+				m = "reject"
 			}
+			mem = append(mem, m)
 		}
-		if len(mem) == 0 {
-			mem = []string{"direct"}
-		}
-		if g.Kind == "url-test" {
-			fmt.Fprintf(&b, "url-latency-benchmark = %s, %s, check-interval=600, tolerance=50\n", g.Name, strings.Join(mem, ", "))
-		} else {
-			fmt.Fprintf(&b, "static = %s, %s\n", g.Name, strings.Join(mem, ", "))
+		list := strings.Join(mem, ", ")
+		switch g.Kind {
+		case "url-test":
+			fmt.Fprintf(&b, "url-latency-benchmark = %s, %s, check-interval=600, tolerance=50\n", g.Name, list)
+		case "fallback":
+			fmt.Fprintf(&b, "available = %s, %s, check-interval=600\n", g.Name, list)
+		case "load-balance":
+			fmt.Fprintf(&b, "round-robin = %s, %s, check-interval=600\n", g.Name, list)
+		default:
+			fmt.Fprintf(&b, "static = %s, %s\n", g.Name, list)
 		}
 	}
 	b.WriteString("\n[server_remote]\n\n[filter_remote]\n")
@@ -352,7 +342,7 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	for _, ru := range r.p.Rules {
 		pol, ok := r.policy(ru.Target, "direct", "reject", "reject")
 		if !ok {
-			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", ru.Target, GroupSelect)
+			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
 		}
 		e, probs := buildExpr(ru.Match)
 		if len(probs) > 0 {
@@ -407,7 +397,7 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	}
 	fin, ok := r.policy(r.p.Final, "direct", "reject", "reject")
 	if !ok {
-		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.p.Final, GroupSelect)
+		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(r.p.Final), GroupSelect)
 	}
 	fmt.Fprintf(&b, "final, %s\n\n[server_local]\n", fin)
 	for _, l := range srv {
@@ -469,6 +459,16 @@ var MatchJSON func(m modelRuleMatch) map[string]any
 func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 	var outs []any
 	kept := map[string]bool{}
+	// v0.17: a shadow-tls wrapper's tag ("<proxy> (stls)") avoids every
+	// proxy and group name (custom group names are typed freely), so no
+	// two outbounds share a tag.
+	used := map[string]bool{"direct": true}
+	for _, p := range r.allProxies() {
+		used[p.Name] = true
+	}
+	for _, g := range r.groups {
+		used[g.Name] = true
+	}
 	for _, p := range r.allProxies() {
 		var o map[string]any
 		if err := json.Unmarshal(p.Outbound, &o); err != nil {
@@ -482,8 +482,10 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 				w.proxy(p.Name, "节点数据无法解析，已跳过")
 				continue
 			}
-			wr["tag"] = p.Name + " (stls)"
-			o["detour"] = wr["tag"]
+			t := uniqueName(p.Name+" (stls)", used)
+			used[t] = true
+			wr["tag"] = t
+			o["detour"] = t
 			outs = append(outs, o, wr)
 		} else {
 			outs = append(outs, o)
@@ -492,19 +494,18 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 	}
 	var groups []any
 	for _, g := range r.groups {
+		// sing-box (1.12+) has no reject outbound to put in a group
 		var mem []string
-		for _, m := range g.Members {
-			switch {
-			case m == "DIRECT":
-				mem = append(mem, "direct")
-			case kept[m] || isGroupOrBuiltin(r, m):
-				mem = append(mem, m)
+		for _, m := range r.members(g, w, kept, true) {
+			if m == "DIRECT" {
+				m = "direct"
 			}
+			mem = append(mem, m)
 		}
-		if len(mem) == 0 {
-			mem = []string{"direct"}
+		if g.Kind == "fallback" || g.Kind == "load-balance" {
+			w.general("sing-box 不支持「故障转移 / 负载均衡」，分组「%s」改为自动测速", g.Name)
 		}
-		if g.Kind == "url-test" {
+		if g.Kind != "select" {
 			groups = append(groups, map[string]any{"type": "urltest", "tag": g.Name, "outbounds": mem, "url": r.testURL(), "interval": "10m", "tolerance": 50})
 		} else {
 			groups = append(groups, map[string]any{"type": "selector", "tag": g.Name, "outbounds": mem, "default": mem[0]})
@@ -532,7 +533,7 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		collectSets(ru.Match, geosites, users)
 		pol, ok := r.policy(ru.Target, "direct", "", "")
 		if !ok {
-			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", ru.Target, GroupSelect)
+			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
 		}
 		switch ru.Target {
 		case OutBlock:

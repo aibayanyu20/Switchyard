@@ -1888,9 +1888,10 @@ subscription port.
 
 ### Rule profiles
 
-`RuleProfile`: `{id, name, inheritGlobal, finalTarget, rules: [{id, enabled, match: RuleMatch, target, note}], createdAt, updatedAt}`.
+`RuleProfile`: `{id, name, inheritGlobal, excludeGlobal, finalTarget, rules: [{id, enabled, match: RuleMatch, target, note}], groups: ProfileGroup[], createdAt, updatedAt}`.
 Targets: `proxy` (节点选择), `auto` (自动选择), `direct`, `block`, `drop`,
-`server:<id>`, `ext:<id>`. `finalTarget` `""` = the first external
+`server:<id>`, `ext:<id>`, `group:<id>` (v0.17: a custom group of this
+profile, see below). `finalTarget` `""` = the first external
 subscription's MATCH, else `proxy`. Order in every subscription: profile
 rules → global rules (when `inheritGlobal`; their outbounds are mapped:
 nodes of a server → `server:<id>`, external nodes → `ext:<id>`, other nodes →
@@ -1899,6 +1900,98 @@ nodes of a server → `server:<id>`, external nodes → `ext:<id>`, other nodes 
 - `GET /api/rule-profiles` → `RuleProfile[]`
 - `POST /api/rule-profiles` / `PUT /api/rule-profiles/{id}` body `RuleProfile` (without ids) → the profile (201 / 200); `problems` on 400.
 - `DELETE /api/rule-profiles/{id}` → 204 (subscribers fall back to none).
+
+#### Custom groups (自定义分组, v0.17)
+
+`ProfileGroup`: `{id, name, kind, members: string[], include: string[], exclude: string[]}`
+(`groups` and the three lists are always arrays, never `null`). The order
+of `groups` is the order the clients show them: 节点选择, 自动选择, then
+the custom groups, then the automatic per-server (`server:<id>` rule
+targets) and per-external-subscription groups.
+
+- `id` > 0 (at most 2^40, v0.17), unique within the profile; rules and
+  `finalTarget` point at a group with `group:<id>`. Groups sent with `id: 0` (or without `id`) get
+  the next ids after the highest one, in list order; the response carries
+  them.
+- `name`: trimmed, 1–40 characters, no `,` `=` or line break, unique in
+  the profile (case-sensitive), not 节点选择 / 自动选择, and not a client
+  built-in in any case: DIRECT / REJECT / REJECT-DROP, mihomo's PASS /
+  COMPATIBLE, PROXY (Quantumult X `proxy`, Shadowrocket `PROXY`) and
+  REJECT-IMG / REJECT-DICT / REJECT-ARRAY / REJECT-200 / REJECT-VIDEO /
+  REJECT-TINYGIF / REJECT-NO-DROP. It may not start with `#` `;` `[` or
+  `//` (Shadowrocket would read the line as a comment / section). v0.17:
+  names stored before these checks are renamed at render (`PASS` →
+  `PASS 分组`, leading `#` `;` `[` `//` dropped; external group names get
+  the same cleanup).
+- `kind`: `select` (手动选择) · `url-test` (自动测速，选延迟最低) ·
+  `fallback` (故障转移，按顺序用第一个能用的) · `load-balance` (负载均衡).
+- `members` (explicit, in order; trimmed, repeats dropped):
+
+  | member | means |
+  |---|---|
+  | `proxy` / `auto` | the built-in 节点选择 / 自动选择 |
+  | `direct` / `block` | DIRECT / REJECT |
+  | `server:<id>` | every node of that server the subscriber receives, in order |
+  | `node:<id>` | one node (`Node.id`: a server's node or an external subscription's node) |
+  | `ext:<id>` | every node of that external subscription the subscriber receives |
+  | `group:<id>` | another custom group of the same profile (not itself, no loops) |
+
+- `include` / `exclude` (按名字自动加入): every node the subscriber
+  receives whose name contains one of `include` (case-insensitive; a
+  keyword end that is an ASCII letter must not touch another ASCII letter,
+  so `US` matches `US 01`, `lisa-us-600g`, `US01` but not `Russia`; other
+  keywords are plain substrings) and none of `exclude` is appended after `members`, in the
+  subscription's node order. Trimmed, empty ones dropped, at most 20 each,
+  each at most 40 characters. `exclude` only filters these automatic
+  additions.
+
+Members are expanded per subscriber when the subscription is rendered:
+whatever the subscriber does not get (servers they may not use, external
+nodes without `includeExternal`, deleted servers / subscriptions / nodes)
+simply vanishes; deleting something a group references is never refused,
+and (v0.17) a profile still saves with such a stale `server:` / `ext:` /
+`node:` member (only `group:<id>` members are checked against the
+submitted groups). In sing-box output a shadow-tls wrapper outbound is
+tagged `<node> (stls)`, or `<node> (stls) 2`, … when a group or node
+already has that name.
+Repeats are dropped (first wins). A group left without members gets
+`DIRECT` only, with the preview warning
+「分组「X」在这份订阅里没有可用节点，暂时只有 DIRECT」. 节点选择 lists
+自动选择, then the custom groups that do not contain 节点选择 themselves
+(directly or through other custom groups: the clients refuse loops), then
+the external groups, the own nodes and DIRECT. A node named like a custom
+group is renamed (`AI` → `AI 2`); an automatic server / external group
+named like one moves to `服务器 <id>` / `外部订阅 <id>`. Preview warnings
+name a group target as `分组「X」` (an unknown id: `已删除的分组（group:<id>）`,
+the rule then uses 节点选择).
+
+Per client:
+
+| kind | Clash / mihomo | sing-box | Shadowrocket | Quantumult X |
+|---|---|---|---|---|
+| `select` | `select` | `selector` | `select` | `static` |
+| `url-test` | `url-test` (`url`, `interval: 600`, `tolerance: 50`) | `urltest` | `url-test,…,url=…,interval=600,tolerance=50,timeout=5` | `url-latency-benchmark` (`check-interval=600, tolerance=50`) |
+| `fallback` | `fallback` (`url`, `interval: 600`) | `urltest` + warning | `fallback,…,url=…,interval=600,timeout=5` | `available` (`check-interval=600`) |
+| `load-balance` | `load-balance` (`url`, `interval: 600`, `strategy: consistent-hashing`) | `urltest` + warning | `load-balance,…,url=…,interval=600` | `round-robin` (`check-interval=600`) |
+
+DIRECT / REJECT members: `DIRECT` / `REJECT` (Clash, Shadowrocket),
+`direct` / `reject` (Quantumult X); sing-box has no reject outbound for
+groups, so `block` members are left out there with a warning. The plain
+share-link subscription carries nodes only. Global rules and external
+group mappings never use `group:<id>` (`PUT /api/external-subs/{id}/groups`
+refuses it).
+
+Validation (400 `规则方案无效`, `problems` prefixed `分组 #<n>「<name>」：`):
+`名称不能为空，最多 40 个字符`, `名称不能包含逗号、等号或换行`,
+`名称不能以 # ; [ 或 // 开头`, `名称不能用「X」（客户端内置的名字）`, `名称和其他分组重复`,
+`类型 "x" 无效（可选 select、url-test、fallback、load-balance）`, `编号无效`,
+`编号 <id> 重复`, `成员 "x" 无效`, `成员不存在（group:<id>）`,
+`分组不能包含它自己`,
+`名字关键词最多 20 个`, `名字关键词最多 40 个字符`,
+`分组至少要有一个成员或一个名字关键词`; unprefixed: `最多 50 个分组`,
+`分组之间不能互相包含（A → B → A）`; a rule / `finalTarget` naming a group
+not in the submitted `groups`: `规则 #<n>：出口指向的分组不存在` /
+`兜底：出口指向的分组不存在`.
 
 ### Subscription port (`-sub-listen`, default `0.0.0.0:8881`)
 
@@ -2311,3 +2404,8 @@ New tables `gateway_traffic_hourly`, `node_traffic_hourly`,
 `traffic_mode` (default `'both'`) and `warn_pcts` (default `'[80,95]'`).
 kv keys `traffic_state` (counter state) and `host_traffic` (host settings).
 Backups carry them; older backups migrate on restore.
+
+### Migration (user_version 15)
+
+v0.17: `rule_profiles` gains `"groups"` (JSON array of `ProfileGroup`,
+default `'[]'`). Backups carry it; older backups migrate with no groups.

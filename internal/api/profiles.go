@@ -18,6 +18,17 @@ import (
 
 const maxProfileRules = 500
 
+// v0.17 自定义分组 limits.
+const (
+	maxProfileGroups   = 50
+	maxGroupNameRunes  = 40
+	maxGroupKeywords   = 20
+	maxGroupKeywordLen = 40
+	// maxGroupID (v0.17) bounds submitted ids so numbering new groups
+	// after the highest one can never overflow.
+	maxGroupID = 1 << 40
+)
+
 func (s *Server) handleListRuleProfiles(w http.ResponseWriter, r *http.Request) {
 	l, err := s.st.ListRuleProfiles(r.Context())
 	if err != nil {
@@ -28,10 +39,14 @@ func (s *Server) handleListRuleProfiles(w http.ResponseWriter, r *http.Request) 
 }
 
 // validateTarget checks a subscription target and that its server /
-// external subscription exists.
-func (s *Server) validateTarget(ctx context.Context, t string) string {
+// external subscription / custom group (v0.17: one of groups, the ids of
+// the submitted groups) exists.
+func (s *Server) validateTarget(ctx context.Context, t string, groups map[int64]bool) string {
 	if !subscribe.ValidTarget(t) {
 		return fmt.Sprintf("出口 %q 无效", t)
+	}
+	if id, ok := subscribe.GroupID(t); ok && !groups[id] {
+		return "出口指向的分组不存在"
 	}
 	if id, ok := subscribe.ServerID(t); ok {
 		if _, err := s.st.GetRelay(ctx, id); err != nil {
@@ -66,8 +81,15 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	if b.Name == "" || utf8.RuneCountInString(b.Name) > 64 {
 		probs = append(probs, "名称不能为空，最多 64 个字符")
 	}
+	groups, gprobs := normGroups(b.Groups)
+	b.Groups = groups
+	probs = append(probs, gprobs...)
+	groupIDs := map[int64]bool{}
+	for _, g := range groups {
+		groupIDs[g.ID] = true
+	}
 	if b.FinalTarget != "" {
-		if m := s.validateTarget(ctx, b.FinalTarget); m != "" {
+		if m := s.validateTarget(ctx, b.FinalTarget, groupIDs); m != "" {
 			probs = append(probs, "兜底："+m)
 		}
 	}
@@ -86,7 +108,7 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, ru := range b.Rules {
 		where := fmt.Sprintf("规则 #%d", i+1)
-		if m := s.validateTarget(ctx, ru.Target); m != "" {
+		if m := s.validateTarget(ctx, ru.Target, groupIDs); m != "" {
 			probs = append(probs, where+"："+m)
 		}
 		for _, x := range compiler.ValidateMatch(ru.Match, st.RuleSets) {
@@ -115,6 +137,137 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, saved)
+}
+
+// normGroups (v0.17) validates and normalises the custom groups of a
+// profile: names trimmed, member and keyword lists trimmed and deduped
+// (never nil), new groups (id 0) numbered after the highest id. It returns
+// the problems in the 规则方案无效 style.
+func normGroups(in []model.ProfileGroup) ([]model.ProfileGroup, []string) {
+	out := []model.ProfileGroup{}
+	if len(in) > maxProfileGroups {
+		return out, []string{fmt.Sprintf("最多 %d 个分组", maxProfileGroups)}
+	}
+	var probs []string
+	ids := map[int64]bool{}
+	var maxID int64
+	for _, g := range in {
+		if g.ID > maxID {
+			maxID = g.ID
+		}
+	}
+	names := map[string]bool{}
+	for i, g := range in {
+		g.Name = strings.TrimSpace(g.Name)
+		where := fmt.Sprintf("分组 #%d", i+1)
+		if g.Name != "" {
+			where += "「" + g.Name + "」"
+		}
+		bad := func(format string, a ...any) { probs = append(probs, where+"："+fmt.Sprintf(format, a...)) }
+		switch {
+		case g.ID < 0 || g.ID > maxGroupID:
+			bad("编号无效")
+		case g.ID == 0:
+			maxID++
+			g.ID = maxID
+		case ids[g.ID]:
+			bad("编号 %d 重复", g.ID)
+		}
+		ids[g.ID] = true
+		switch {
+		case g.Name == "" || utf8.RuneCountInString(g.Name) > maxGroupNameRunes:
+			bad("名称不能为空，最多 %d 个字符", maxGroupNameRunes)
+		case strings.ContainsAny(g.Name, ",=\r\n"):
+			bad("名称不能包含逗号、等号或换行")
+		case subscribe.BadGroupNameStart(g.Name):
+			// v0.17: Shadowrocket would read the line as a comment / section
+			bad("名称不能以 # ; [ 或 // 开头")
+		case subscribe.ReservedGroupName(g.Name):
+			bad("名称不能用「%s」（客户端内置的名字）", g.Name)
+		case names[g.Name]:
+			bad("名称和其他分组重复")
+		}
+		names[g.Name] = true
+		if !subscribe.ValidGroupKind(g.Kind) {
+			bad("类型 %q 无效（可选 select、url-test、fallback、load-balance）", g.Kind)
+		}
+		g.Members = dedupeTrimmed(g.Members)
+		g.Include, g.Exclude = dedupeTrimmed(g.Include), dedupeTrimmed(g.Exclude)
+		for _, l := range [][]string{g.Include, g.Exclude} {
+			if len(l) > maxGroupKeywords {
+				bad("名字关键词最多 %d 个", maxGroupKeywords)
+			}
+			for _, k := range l {
+				if utf8.RuneCountInString(k) > maxGroupKeywordLen {
+					bad("名字关键词最多 %d 个字符", maxGroupKeywordLen)
+					break
+				}
+			}
+		}
+		if len(g.Members) == 0 && len(g.Include) == 0 {
+			bad("分组至少要有一个成员或一个名字关键词")
+		}
+		out = append(out, g)
+	}
+	// members: syntax, then group references (among the submitted ones)
+	for i, g := range out {
+		where := fmt.Sprintf("分组 #%d「%s」", i+1, g.Name)
+		for _, m := range g.Members {
+			if !subscribe.ValidMember(m) {
+				probs = append(probs, fmt.Sprintf("%s：成员 %q 无效", where, m))
+				continue
+			}
+			if msg := groupMemberMissing(m, g.ID, ids); msg != "" {
+				probs = append(probs, where+"："+msg)
+			}
+		}
+	}
+	if len(probs) == 0 {
+		if c := subscribe.GroupCycle(out); c != nil {
+			byID := map[int64]string{}
+			for _, g := range out {
+				byID[g.ID] = g.Name
+			}
+			var path []string
+			for _, id := range c {
+				path = append(path, byID[id])
+			}
+			probs = append(probs, "分组之间不能互相包含（"+strings.Join(path, " → ")+"）")
+		}
+	}
+	return out, probs
+}
+
+// groupMemberMissing checks that a group:<id> member m of group self names
+// another submitted group (ids). v0.17: server: / ext: / node: members are
+// not looked up: deleting a server, external subscription or node never
+// blocks saving the profile; such a member just vanishes at render.
+func groupMemberMissing(m string, self int64, ids map[int64]bool) string {
+	id, ok := subscribe.GroupID(m)
+	switch {
+	case !ok:
+		return ""
+	case id == self:
+		return "分组不能包含它自己"
+	case !ids[id]:
+		return fmt.Sprintf("成员不存在（%s）", m)
+	}
+	return ""
+}
+
+// dedupeTrimmed trims every entry, drops empty ones and repeats (first
+// wins); never nil.
+func dedupeTrimmed(l []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, x := range l {
+		x = strings.TrimSpace(x)
+		if x != "" && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func (s *Server) handleDeleteRuleProfile(w http.ResponseWriter, r *http.Request) {

@@ -385,7 +385,8 @@ func (s *Server) handleExternalSubGroups(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	for n, t := range b.Targets {
-		if t != "" && !subscribe.ValidTarget(t) {
+		// a custom group (v0.17) belongs to one rule profile: never a target here
+		if _, isGroup := subscribe.GroupID(t); t != "" && (!subscribe.ValidTarget(t) || isGroup) {
 			writeProblems(w, fmt.Sprintf("策略组 %s 的出口 %q 无效", n, t), nil)
 			return
 		}

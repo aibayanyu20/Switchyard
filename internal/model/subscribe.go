@@ -71,12 +71,40 @@ type RuleProfile struct {
 	ExcludeGlobal []int64       `json:"excludeGlobal"`
 	FinalTarget   string        `json:"finalTarget"` // "" = external MATCH, then proxy
 	Rules         []ProfileRule `json:"rules"`
-	CreatedAt     time.Time     `json:"createdAt"`
-	UpdatedAt     time.Time     `json:"updatedAt"`
+	// Groups (v0.17): the profile's custom proxy groups (自定义分组), in
+	// the order the clients show them (after 节点选择 / 自动选择). Always
+	// an array in JSON.
+	Groups    []ProfileGroup `json:"groups"`
+	CreatedAt time.Time      `json:"createdAt"`
+	UpdatedAt time.Time      `json:"updatedAt"`
+}
+
+// Custom group kinds (v0.17).
+const (
+	GroupKindSelect      = "select"       // 手动选择
+	GroupKindURLTest     = "url-test"     // 自动测速（选延迟最低）
+	GroupKindFallback    = "fallback"     // 故障转移（按顺序用第一个能用的）
+	GroupKindLoadBalance = "load-balance" // 负载均衡（分散到多个节点）
+)
+
+// ProfileGroup (v0.17) is a custom proxy group of a rule profile (自定义分组).
+type ProfileGroup struct {
+	ID   int64  `json:"id"`   // stable within the profile (>0); rules point at "group:<id>"
+	Name string `json:"name"` // shown in the clients
+	Kind string `json:"kind"` // select | url-test | fallback | load-balance
+	// Members are the explicit members, in order: proxy auto direct block
+	// server:<id> node:<id> ext:<id> group:<id>.
+	Members []string `json:"members"`
+	// 按名字自动加入: every node the subscriber receives whose name contains
+	// one of Include (case-insensitive substring; empty = none auto-added)
+	// and none of Exclude is appended after Members (deduped, in profile
+	// proxy order).
+	Include []string `json:"include"`
+	Exclude []string `json:"exclude"`
 }
 
 // ProfileRule is one subscription rule (Target: proxy auto direct block
-// drop server:<id> ext:<id>).
+// drop server:<id> ext:<id> group:<id>).
 type ProfileRule struct {
 	ID      int64     `json:"id"`
 	Enabled bool      `json:"enabled"`

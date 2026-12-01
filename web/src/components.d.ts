@@ -55,6 +55,7 @@ declare module 'vue' {
     ATag: typeof import('antdv-next')['Tag']
     ATextarea: typeof import('antdv-next')['TextArea']
     ATooltip: typeof import('antdv-next')['Tooltip']
+    ATreeSelect: typeof import('antdv-next')['TreeSelect']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
   }

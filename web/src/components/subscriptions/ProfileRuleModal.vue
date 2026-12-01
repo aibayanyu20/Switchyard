@@ -13,7 +13,11 @@ import { subTargetLabel } from '@/utils/subscriptions'
 import SubTargetSelect from './SubTargetSelect.vue'
 
 /** One rule of a 规则方案: the shared condition builder + a subscription target. */
-const props = defineProps<{ rule: Omit<ProfileRule, 'id'> | null }>()
+const props = withDefaults(defineProps<{
+  rule: Omit<ProfileRule, 'id'> | null
+  /** v0.17 自定义分组 of the profile (rule targets) */
+  groups?: readonly { id: number, name: string }[]
+}>(), { groups: () => [] })
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ save: [rule: Omit<ProfileRule, 'id'>] }>()
 
@@ -41,7 +45,7 @@ watch(open, (v) => {
 const known = computed(() => (ruleSets.loaded ? ruleSets.ruleSets.map(s => s.name) : undefined))
 const checked = computed(() => treeToMatch(tree.value, { ruleSets: known.value }))
 const errorIds = computed(() => (submitted.value && checked.value.problems.length ? emptyGroupIds(tree.value) : []))
-const names = { server: (id: number) => relays.byId(id)?.name, ext: subs.extName }
+const names = { server: (id: number) => relays.byId(id)?.name, ext: subs.extName, group: (id: number) => props.groups.find(g => g.id === id)?.name }
 const sentence = computed(() => checked.value.match
   ? `${describeCondition(checked.value.match, ruleSets.label)}，走「${subTargetLabel(target.value, names)}」`
   : '')
@@ -63,9 +67,9 @@ function submit() {
         <div class="text-body-sm font-500">
           然后走
         </div>
-        <SubTargetSelect v-model:value="target" />
+        <SubTargetSelect v-model:value="target" :groups="groups" />
         <div class="text-caption text-sy-faint">
-          「节点选择」让对方在客户端里自己选节点；「自动选择」自动用最快的节点
+          「节点选择」让对方在客户端里自己选节点；「自动选择」自动用最快的节点{{ groups.length ? '；选「分组」就走你在本方案里建的分组' : '' }}
         </div>
       </section>
       <a-form layout="vertical" class="sy-prm-meta" @submit.prevent>
