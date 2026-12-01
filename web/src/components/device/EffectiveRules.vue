@@ -3,6 +3,7 @@ import type { EffectiveRulesResponse } from '@/api/types'
 import { ArrowRightOutlined, ReloadOutlined } from '@antdv-next/icons'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
+import FailoverTags from '@/components/common/FailoverTags.vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
@@ -24,7 +25,11 @@ const props = defineProps<{
   /** v0.11: global rule id whose exclusion is being saved */
   excluding?: number | null
 }>()
-const emit = defineEmits<{ exclude: [ruleId: number, exclude: boolean] }>()
+const emit = defineEmits<{
+  exclude: [ruleId: number, exclude: boolean]
+  /** 去编辑 on a device rule: open the 分流规则 tab and flash that rule */
+  editDeviceRule: [index: number]
+}>()
 
 const nodesStore = useNodesStore()
 const data = shallowRef<EffectiveRulesResponse | null>(null)
@@ -152,7 +157,8 @@ function markOf(i: number): string {
           </div>
           <div class="text-caption color-ant-text-tertiary">
             <template v-if="r.layer === 'device'">
-              设备规则，在上方「分流规则」里编辑
+              设备自己的规则 ·
+              <a href="#" @click.prevent="emit('editDeviceRule', r.index)">去「分流规则」编辑</a>
             </template>
             <template v-else-if="r.layer === 'node'">
               继承自节点「{{ r.source.nodeName || nodesStore.label(`node:${r.source.nodeId}`) }}」·
@@ -184,7 +190,11 @@ function markOf(i: number): string {
           </div>
         </div>
         <ArrowRightOutlined class="sy-arrow" />
-        <OutboundTag :value="r.rule.outbound" class="sy-target" />
+        <span v-if="r.rule.backups?.length" class="sy-target sy-target-fo">
+          <OutboundTag :value="r.rule.outbound" class="sy-target-tag" />
+          <FailoverTags :primary="r.rule.outbound" :backups="r.rule.backups" />
+        </span>
+        <OutboundTag v-else :value="r.rule.outbound" class="sy-target" />
       </div>
       <div class="sy-eff sy-eff-default" :class="markOf(-1)">
         <span class="sy-chip sy-chip-plain">默认</span>
@@ -193,7 +203,11 @@ function markOf(i: number): string {
           以上都没命中时（默认出口）
         </div>
         <ArrowRightOutlined class="sy-arrow" />
-        <OutboundTag :value="data.defaultOutbound" class="sy-target" />
+        <span v-if="data.backupOutbounds?.length" class="sy-target sy-target-fo">
+          <OutboundTag :value="data.defaultOutbound" class="sy-target-tag" />
+          <FailoverTags :primary="data.defaultOutbound" :backups="data.backupOutbounds" />
+        </span>
+        <OutboundTag v-else :value="data.defaultOutbound" class="sy-target" />
       </div>
     </div>
   </SectionCard>
@@ -221,6 +235,17 @@ function markOf(i: number): string {
 .sy-idx { color: var(--sy-faint); font-size: 12px; }
 .sy-arrow { color: var(--sy-faint); font-size: 12px; }
 .sy-target { max-width: 180px; }
+/* v0.16: exit + 备用节点 tags (only rendered when the row has backups) */
+.sy-target.sy-target-fo {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 260px;
+  min-width: 0;
+}
+.sy-target-fo .sy-target-tag { max-width: 180px; }
 
 @media (max-width: 640px) {
   .sy-eff { grid-template-columns: auto 30px minmax(0, 1fr); }

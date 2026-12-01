@@ -3,7 +3,10 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useHealth } from '@/composables/useHealth'
 
-/** 「一切正常」/「有 {n} 个问题」/「代理服务没在运行」/「状态未知」 → 首页. `compact` = dot only. */
+/**
+ * 「一切正常」/「有 {n} 个问题」/「代理服务没在运行」/「状态未知」 → 首页.
+ * `compact` = just the dot on a transparent 32px target (rail, phone top bar).
+ */
 withDefaults(defineProps<{ compact?: boolean }>(), { compact: false })
 const { health } = useHealth()
 
@@ -51,11 +54,17 @@ const text = computed(() => {
   filter: brightness(.97);
   color: var(--sy-fg);
 }
-.sy-hp--compact {
+.sy-hp--compact,
+.sy-tone-neutral.sy-hp--compact {
   justify-content: center;
   width: 32px;
   height: 32px;
   padding: 0;
+  background: transparent;
+}
+.sy-hp--compact:hover {
+  filter: none;
+  background: var(--sy-sunken);
 }
 .sy-hp-dot {
   position: relative;

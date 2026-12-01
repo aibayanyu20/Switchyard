@@ -44,10 +44,10 @@ export const externalSubsApi = {
 
 /** v0.10 用量工作台 */
 export const usageApi = {
-  summary: (range: UsageRange, by: UsageBy) => http.get<UsageSummary>(`/usage/summary?range=${range}&by=${by}`),
-  subscribers: (range: UsageRange) => http.get<{ rows: UsageSubscriberRow[] | null, owner: { up: number, down: number } }>(`/usage/subscribers?range=${range}`),
+  summary: (range: UsageRange, by: UsageBy) => http.get<UsageSummary>(`/usage/summary?range=${range}&by=${by}`, { silent: true }),
+  subscribers: (range: UsageRange) => http.get<{ rows: UsageSubscriberRow[] | null, owner: { up: number, down: number } }>(`/usage/subscribers?range=${range}`, { silent: true }),
   subscriber: (id: number, range: UsageRange) => http.get<UsageSubscriberDetail>(`/usage/subscribers/${id}?range=${range}`),
-  servers: (range: UsageRange) => http.get<UsageServers>(`/usage/servers?range=${range}`),
+  servers: (range: UsageRange) => http.get<UsageServers>(`/usage/servers?range=${range}`, { silent: true }),
   fetchLog: (subscriber?: number, limit = 50) =>
     http.get<FetchLog[]>(`/usage/fetch-log?limit=${limit}${subscriber ? `&subscriber=${subscriber}` : ''}`),
   refresh: () => http.post<{ results: UsageRefreshResult[] | null }>('/usage/refresh'),

@@ -4,6 +4,7 @@
 import type { ApiError } from '../../api/http.ts'
 import type { AccessMethod, Device, DeviceActivity, DeviceCheck, DeviceCheckResult, DeviceInput, Node, OutboundRef, Rule, ServerAddress } from '../../api/types.ts'
 import type { ModeKey } from '../../utils/presets.ts'
+import { sanitizeBackups, withBackups } from '../../utils/failover.ts'
 import { pickFastestHealthy } from '../../utils/outbound.ts'
 import { addPack, buildMode, MODES, RULE_PACKS } from '../../utils/presets.ts'
 
@@ -486,21 +487,63 @@ export function switchMode(
   return { rules: out, defaultOutbound: built.defaultOutbound }
 }
 
-/** Point the device at another node, keeping its preset. */
+/**
+ * Point the device at another node, keeping its preset. v0.16: in only-sites the exit rules
+ * get `backups` (default: their own 备用节点), sanitized against the new exit; the device's own
+ * 备用节点 are handled by withRouteBackups.
+ */
 export function setRouteExit(
   rules: readonly Rule[] | null | undefined,
   defaultOutbound: OutboundRef,
   exit: OutboundRef,
+  backups?: readonly OutboundRef[],
 ): { rules: Rule[], defaultOutbound: OutboundRef } {
   const cur = rules ?? []
   if (detectMode(cur, defaultOutbound) === 'only-sites') {
     const old = routeExit(cur, defaultOutbound)
     return {
-      rules: cur.map(r => PROXY_NOTES.has(r.note) && r.outbound === old ? { ...r, outbound: exit } : r),
+      rules: cur.map(r => PROXY_NOTES.has(r.note) && r.outbound === old
+        ? withBackups({ ...r, outbound: exit }, sanitizeBackups(exit, backups ?? r.backups))
+        : r),
       defaultOutbound,
     }
   }
   return { rules: [...cur], defaultOutbound: exit }
+}
+
+/** v0.16: a 上网方式 change with the device's 备用节点 (PUT together with defaultOutbound) */
+export interface RouteChange {
+  rules: Rule[]
+  defaultOutbound: OutboundRef
+  backupOutbounds: OutboundRef[]
+}
+
+/**
+ * v0.16 备用节点 of the node the device goes out through (routeExit): the device's own list
+ * when the default outbound is that node, else (only-sites) the first exit rule's.
+ */
+export function routeBackups(rules: readonly Rule[] | null | undefined, defaultOutbound: OutboundRef, backupOutbounds: readonly OutboundRef[] | null | undefined): OutboundRef[] {
+  if (isExit(defaultOutbound))
+    return sanitizeBackups(defaultOutbound, backupOutbounds)
+  const r = (rules ?? []).find(x => x.enabled && PROXY_NOTES.has(x.note) && isExit(x.outbound))
+  return r ? sanitizeBackups(r.outbound, r.backups) : []
+}
+
+/**
+ * v0.16: give the route's exit these 备用节点 (sanitized). With a node as default outbound they
+ * become the device's backupOutbounds; in only-sites the exit rules (the proxy packs going
+ * through routeExit) carry them and the device's list is []. 全部直连 → none anywhere new.
+ */
+export function withRouteBackups(next: { rules: readonly Rule[], defaultOutbound: OutboundRef }, backups: readonly OutboundRef[] | null | undefined): RouteChange {
+  const exit = routeExit(next.rules, next.defaultOutbound)
+  const list = exit ? sanitizeBackups(exit, backups) : []
+  if (isExit(next.defaultOutbound))
+    return { rules: [...next.rules], defaultOutbound: next.defaultOutbound, backupOutbounds: sanitizeBackups(next.defaultOutbound, backups) }
+  return {
+    rules: next.rules.map(r => exit && PROXY_NOTES.has(r.note) && r.outbound === exit ? withBackups(r, list) : r),
+    defaultOutbound: next.defaultOutbound,
+    backupOutbounds: [],
+  }
 }
 
 export const MODE_LABELS: Record<RouteMode, string> = {

@@ -2,6 +2,7 @@
 import type { OutboundRef } from '@/api/types'
 import type { RuleContext } from '@/utils/layers'
 import { computed, ref, watch } from 'vue'
+import BackupOutboundsList from '@/components/common/BackupOutboundsList.vue'
 import DeadNodeHint from '@/components/common/DeadNodeHint.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import { useNodesStore } from '@/stores/nodes'
@@ -18,8 +19,14 @@ const props = withDefaults(defineProps<{
   defaultOutbound?: OutboundRef
   allowDrop?: boolean
   size?: 'small' | 'middle'
-}>(), { context: 'device', defaultOutbound: undefined, allowDrop: false, size: 'middle' })
+  /** v0.16: show the 备用节点 editor (bind v-model:backups) */
+  withBackups?: boolean
+  /** v0.16: the 备用节点 member in use right now (-1 = unknown / main) */
+  activeIndex?: number
+}>(), { context: 'device', defaultOutbound: undefined, allowDrop: false, size: 'middle', withBackups: false, activeIndex: -1 })
 const model = defineModel<OutboundRef | undefined>('value')
+/** v0.16 备用节点 of the picked exit (走代理 only; 直连 / 拦截 clear them) */
+const backups = defineModel<OutboundRef[]>('backups', { default: () => [] })
 
 type Kind = 'proxy' | 'direct' | 'block'
 const nodesStore = useNodesStore()
@@ -45,10 +52,14 @@ const options = [
 function setKind(k: Kind) {
   if (k === kind.value)
     return
-  if (k === 'direct')
+  if (k === 'direct') {
     model.value = 'direct'
-  else if (k === 'block')
+    backups.value = []
+  }
+  else if (k === 'block') {
     model.value = 'block'
+    backups.value = []
+  }
   else {
     // smartInitialOutbound falls back to 'direct' when there is no node yet;
     // that must not swallow the click: switch to 走代理 with nothing picked
@@ -75,6 +86,12 @@ const blockMethod = computed({
       <OutboundSelect v-if="kind === 'proxy'" v-model:value="proxyRef" nodes-only compact :size="size" placeholder="选择走哪个节点" class="sy-ap-select" />
     </div>
     <DeadNodeHint v-if="kind === 'proxy'" v-model:value="proxyRef" />
+    <div v-if="withBackups && kind === 'proxy' && proxyRef" class="sy-ap-backups">
+      <div class="text-body-sm sy-ap-backups-title">
+        备用节点<span class="sy-ap-backups-opt">（可选）</span>
+      </div>
+      <BackupOutboundsList v-model:value="backups" :primary="proxyRef" :size="size" :active-index="activeIndex" />
+    </div>
     <a-alert v-if="kind === 'proxy' && noExit" type="info" show-icon class="sy-ap-empty">
       <template #title>
         还没有可以走的代理：先去
@@ -110,6 +127,20 @@ const blockMethod = computed({
 .sy-ap-select {
   flex: 1 1 200px;
   max-width: 320px;
+}
+.sy-ap-backups {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--sy-radius-md);
+  background: var(--sy-sunken);
+}
+.sy-ap-backups-title {
+  font-weight: 500;
+}
+.sy-ap-backups-opt {
+  font-weight: 400;
+  color: var(--sy-faint);
 }
 .sy-ap-method {
   display: flex;

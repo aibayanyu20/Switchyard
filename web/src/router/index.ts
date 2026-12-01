@@ -14,6 +14,7 @@ declare module 'vue-router' {
     public?: boolean
     /** navigation placement (the nav itself lives in components/common/nav.ts) */
     nav?: 'main' | 'advanced' | 'bottom'
+    /** sidebar order (unique; mirrors components/common/nav.ts) */
     order?: number
     icon?: Component
     /** add <meta name=referrer content=no-referrer> while on this page (setup token in the URL) */
@@ -32,16 +33,18 @@ const routes: RouteRecordRaw[] = [
       { path: '', name: 'overview', component: () => import('@/views/OverviewView.vue'), meta: { title: '首页', nav: 'main', order: 1, icon: HomeOutlined } },
       { path: 'devices', name: 'devices', component: () => import('@/views/DevicesView.vue'), meta: { title: '设备', nav: 'main', order: 2, icon: LaptopOutlined } },
       { path: 'devices/:id(\\d+)', name: 'device', component: () => import('@/views/DeviceDetailView.vue'), meta: { title: '设备详情' }, props: r => ({ id: Number(r.params.id) }) },
-      { path: 'nodes', name: 'nodes', component: () => import('@/views/NodesView.vue'), meta: { title: '节点', nav: 'main', order: 3, icon: GlobalOutlined } },
-      { path: 'servers', name: 'servers', component: () => import('@/views/ServersView.vue'), meta: { title: '我的服务器', nav: 'main', order: 4, icon: CloudServerOutlined } },
-      { path: 'gateway', name: 'gateway', component: () => import('@/views/GatewayView.vue'), meta: { title: '旁路由', nav: 'main', order: 5, icon: ApartmentOutlined } },
+      // v0.16: node rules are a page (was a drawer); /nodes?rules=<id> redirects here
+      { path: 'nodes/:id(\\d+)/rules', name: 'node-rules', component: () => import('@/views/NodeRulesView.vue'), meta: { title: '节点规则' }, props: r => ({ id: Number(r.params.id) }) },
+      { path: 'nodes', name: 'nodes', component: () => import('@/views/NodesView.vue'), meta: { title: '节点', nav: 'main', order: 4, icon: GlobalOutlined } },
+      { path: 'servers', name: 'servers', component: () => import('@/views/ServersView.vue'), meta: { title: '我的服务器', nav: 'main', order: 5, icon: CloudServerOutlined } },
+      { path: 'gateway', name: 'gateway', component: () => import('@/views/GatewayView.vue'), meta: { title: '旁路由', nav: 'main', order: 3, icon: ApartmentOutlined } },
       { path: 'subscriptions', name: 'subscriptions', component: () => import('@/views/SubscriptionsView.vue'), meta: { title: '订阅', nav: 'main', order: 6, icon: ShareAltOutlined } },
-      { path: 'usage', name: 'usage', component: () => import('@/views/UsageView.vue'), meta: { title: '用量', nav: 'main', order: 6, icon: BarChartOutlined } },
-      { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '分流规则', nav: 'advanced', order: 6, icon: BranchesOutlined } },
-      { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '线路图', nav: 'advanced', order: 7, icon: NodeIndexOutlined } },
+      { path: 'usage', name: 'usage', component: () => import('@/views/UsageView.vue'), meta: { title: '流量与用量', nav: 'main', order: 7, icon: BarChartOutlined } },
+      { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '分流规则', nav: 'advanced', order: 8, icon: BranchesOutlined } },
+      { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '线路图', nav: 'advanced', order: 9, icon: NodeIndexOutlined } },
       // v0.9: 中转机 became part of 我的服务器 (old links / bookmarks keep working)
       { path: 'relays', name: 'relays', redirect: { name: 'servers' } },
-      { path: 'system', name: 'system', component: () => import('@/views/SystemView.vue'), meta: { title: '系统设置', nav: 'bottom', order: 8, icon: SettingOutlined } },
+      { path: 'system', name: 'system', component: () => import('@/views/SystemView.vue'), meta: { title: '系统设置', nav: 'bottom', order: 10, icon: SettingOutlined } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },

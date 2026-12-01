@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { KeyOutlined, LogoutOutlined, RightOutlined } from '@antdv-next/icons'
-import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { confirm } from '@/utils/feedback'
-import { useNav } from './nav'
+import { navAriaLabel, useNav } from './nav'
 import ThemeToggle from './ThemeToggle.vue'
 
-/** Phone 更多 sheet: 订阅 / 用量 / 分流规则 / 线路图 / 系统设置, 外观, 修改账号密码, 退出登录. */
+/** Phone 更多 sheet: [旁路由] / 订阅 / 流量与用量 / 分流规则 / 线路图 / 系统设置, 外观, 修改账号密码, 退出登录. */
 const open = defineModel<boolean>('open', { required: true })
-const { items, active } = useNav()
-const rest = computed(() => items.value.filter(i => i.group !== 'main' || i.tab === false))
+const { more: rest, active } = useNav()
 const router = useRouter()
 const auth = useAuthStore()
 
@@ -36,9 +34,11 @@ async function logout() {
   <a-drawer v-model:open="open" placement="bottom" size="auto" title="更多" root-class="sy-sheet">
     <ul class="sy-ms-list">
       <li v-for="i in rest" :key="i.name">
-        <button type="button" class="sy-ms-item" :class="{ 'sy-ms-item--on': active === i.name }" @click="go(i.name)">
+        <button type="button" class="sy-ms-item" :class="{ 'sy-ms-item--on': active === i.name }" :aria-label="navAriaLabel(i)" @click="go(i.name)">
           <component :is="i.icon" class="sy-ms-icon" />
           <span class="flex-1">{{ i.label }}</span>
+          <span v-if="i.alert" class="sy-ms-dot sy-tone-bad" aria-hidden="true" />
+          <span v-else-if="i.dot" class="sy-ms-state" :class="`sy-tone-${i.dot}`" aria-hidden="true"><span class="sy-ms-dot" />{{ i.dotLabel }}</span>
           <span v-if="i.count" class="sy-ms-count" :class="{ 'sy-ms-count--warn': i.countTone === 'warn' }">{{ i.count }}</span>
           <RightOutlined class="sy-ms-chev" />
         </button>
@@ -110,6 +110,20 @@ async function logout() {
 .sy-ms-count--warn {
   background: var(--sy-warn-soft);
   color: var(--sy-warn);
+}
+.sy-ms-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--tone);
+}
+.sy-ms-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sy-muted);
+  font-size: 13px;
 }
 .sy-ms-sep {
   height: 1px;

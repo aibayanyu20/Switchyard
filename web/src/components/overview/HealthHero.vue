@@ -6,7 +6,7 @@ import CodeBlock from '@/components/ui/CodeBlock.vue'
 import { useHealth } from '@/composables/useHealth'
 import { LOGS_COMMAND } from '@/utils/applyErrors'
 
-/** 首页 top: one big sentence about the whole system, then up to 3 issues with their fixes. */
+/** 控制台 top: one compact row about the whole system (v0.16), then up to 3 issues with their fixes. */
 const props = defineProps<{
   /** enabled devices currently in use */
   inUse: number
@@ -57,14 +57,12 @@ async function onAction(key: HealthActionKey) {
       <span class="sy-hh-icon" aria-hidden="true">
         <component :is="icon" />
       </span>
-      <div class="min-w-0 flex-1">
-        <h2 class="text-display sy-hh-title">
-          {{ sentence }}
-        </h2>
-        <RouterLink :to="{ path: '/system', query: { tab: 'status' } }" class="text-body-sm sy-hh-link">
-          运行详情
-        </RouterLink>
-      </div>
+      <h2 class="text-title sy-hh-title min-w-0 flex-1">
+        {{ sentence }}
+      </h2>
+      <RouterLink :to="{ path: '/system', query: { tab: 'status' } }" class="text-body-sm sy-hh-link">
+        查看运行状态 ›
+      </RouterLink>
     </div>
 
     <ul v-if="issues.length && (multiple || issues[0]!.actions.length || issues[0]!.detail)" class="sy-hh-issues">
@@ -96,7 +94,7 @@ async function onAction(key: HealthActionKey) {
 
 <style scoped>
 .sy-hh {
-  padding: 20px;
+  padding: 14px 16px;
   border-radius: var(--sy-radius-lg);
   border: 1px solid var(--sy-line);
   background: var(--sy-surface);
@@ -108,19 +106,20 @@ async function onAction(key: HealthActionKey) {
 }
 .sy-hh-main {
   display: flex;
-  align-items: flex-start;
-  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 .sy-hh-icon {
   flex: none;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 32px;
+  height: 32px;
   border-radius: 999px;
   background: var(--tone-soft);
   color: var(--tone);
-  font-size: 24px;
+  font-size: 18px;
 }
 .sy-tone-bad .sy-hh-icon,
 .sy-tone-warn .sy-hh-icon {
@@ -136,15 +135,15 @@ async function onAction(key: HealthActionKey) {
   overflow-wrap: anywhere;
 }
 .sy-hh-link {
-  display: inline-block;
-  margin-top: 4px;
+  flex: none;
   color: var(--sy-muted);
+  white-space: nowrap;
 }
 .sy-hh-link:hover {
   color: var(--sy-accent);
 }
 .sy-hh-issues {
-  margin: 16px 0 0;
+  margin: 12px 0 0;
   padding: 0;
   list-style: none;
   display: flex;
@@ -173,9 +172,7 @@ async function onAction(key: HealthActionKey) {
   flex-wrap: wrap;
   gap: 8px;
 }
-@media (max-width: 767px) {
-  .sy-hh { padding: 16px; }
-  .sy-hh-title { font-size: 22px; line-height: 30px; }
-  .sy-hh-icon { width: 36px; height: 36px; font-size: 20px; }
+@media (max-width: 479px) {
+  .sy-hh-link { margin-inline-start: 44px; }
 }
 </style>

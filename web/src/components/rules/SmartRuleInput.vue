@@ -3,7 +3,7 @@ import type { OutboundRef, Rule, RuleMatch } from '@/api/types'
 import type { RuleContext } from '@/utils/layers'
 import { PlusOutlined } from '@antdv-next/icons'
 import { computed, ref, useTemplateRef } from 'vue'
-import ActionPicker from '@/components/rules/ActionPicker.vue'
+import ActionPicker from './ActionPicker.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { smartInitialOutbound } from '@/utils/layers'
 import { COND_META } from '@/utils/ruleTree'
@@ -11,8 +11,9 @@ import { describeRule, geoipName, geositeName } from '@/utils/rules'
 import { classify, itemsToMatch, mixWarning } from '@/utils/smartInput'
 
 /**
- * 简单模式「添加规则」: paste sites → recognised conditions → 走代理 / 直连 / 拦截 → 添加.
- * 「用高级编辑」 hands the recognised conditions to the visual builder.
+ * 「快速添加」: paste sites → recognised conditions → 走代理 / 直连 / 拦截 → 添加.
+ * 「展开完整编辑」 hands the recognised conditions to a new rule opened inline in the list
+ * (v0.16 page editor; no dialog).
  */
 const props = defineProps<{
   /** preferred node for the outbound picker (device: its default outbound; node: this node) */
@@ -91,7 +92,7 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
 <template>
   <div class="sy-smart">
     <div class="text-body-sm font-500 mb-2">
-      添加规则
+      快速添加
     </div>
     <a-textarea
       v-model:value="text"
@@ -140,7 +141,7 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
       <span class="color-ant-text-tertiary">（会放在最前面，优先生效）</span>
     </div>
     <div class="mt-2 text-caption">
-      <a role="button" tabindex="0" @click.prevent="openAdvanced" @keydown.enter.prevent="openAdvanced">需要更复杂的条件？用高级编辑</a>
+      <a role="button" tabindex="0" @click.prevent="openAdvanced" @keydown.enter.prevent="openAdvanced">需要更复杂的条件？在列表里展开完整编辑</a>
     </div>
   </div>
 </template>

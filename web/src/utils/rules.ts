@@ -1,4 +1,4 @@
-import type { Rule, RuleMatch } from '@/api/types'
+import type { OutboundRef, Rule, RuleMatch } from '@/api/types'
 import { COND_META, conditionPhrase, COND_TYPES, GEOIP_LABELS, GEOSITE_LABELS, isClassicMatch } from './ruleTree.ts'
 
 /** The pre-v0.9 list-valued matchers edited by the classic form (v0.9 keys are handled elsewhere). */
@@ -74,6 +74,8 @@ export function ruleChips(m: RuleMatch): MatcherChip[] {
 export type RuleDraft = Record<ListKey, string[]> & {
   network: NonNullable<RuleMatch['network']>
   outbound: Rule['outbound']
+  /** v0.16 备用节点 of `outbound` */
+  backups: OutboundRef[]
   note: string
   enabled: boolean
 }
@@ -91,6 +93,7 @@ export function emptyDraft(outbound: Rule['outbound'] = 'direct'): RuleDraft {
     portRange: [],
     network: '',
     outbound,
+    backups: [],
     note: '',
     enabled: true,
   }
@@ -101,6 +104,7 @@ export function ruleToDraft(r: Rule): RuleDraft {
   for (const c of MATCHER_CATEGORIES)
     d[c.key] = ((r.match[c.key] as Array<string | number> | undefined) ?? []).map(String)
   d.network = r.match.network ?? ''
+  d.backups = [...(r.backups ?? [])]
   d.note = r.note
   d.enabled = r.enabled
   return d
@@ -289,17 +293,20 @@ export function describeCondition(m: RuleMatch, setLabel?: (name: string) => str
   return net ? `所有 ${m.network!.toUpperCase()} 连接` : '任何连接'
 }
 
-/** "走 美国-洛杉矶-01" / "直接连接（不走代理）" / "拦截（禁止访问）" */
-export function describeOutbound(ref: string, label: (ref: string) => string): string {
+/**
+ * "走 美国-洛杉矶-01" / "直接连接（不走代理）" / "拦截（禁止访问）"; v0.16 with 备用节点
+ * "走 美国-洛杉矶-01（+2 备用）".
+ */
+export function describeOutbound(ref: string, label: (ref: string) => string, backups?: readonly string[] | null): string {
   if (ref === 'direct')
     return '直接连接（不走代理）'
   if (ref === 'block')
     return '拦截（禁止访问）'
   if (ref === 'drop')
     return '静默拦截（丢弃连接，对方等到超时）'
-  return `走 ${label(ref)}`
+  return backups?.length ? `走 ${label(ref)}（+${backups.length} 备用）` : `走 ${label(ref)}`
 }
 
-export function describeRule(r: Pick<Rule, 'match' | 'outbound'>, label: (ref: string) => string, setLabel?: (name: string) => string): string {
-  return `${describeCondition(r.match, setLabel)} → ${describeOutbound(r.outbound, label)}`
+export function describeRule(r: Pick<Rule, 'match' | 'outbound' | 'backups'>, label: (ref: string) => string, setLabel?: (name: string) => string): string {
+  return `${describeCondition(r.match, setLabel)} → ${describeOutbound(r.outbound, label, r.backups)}`
 }

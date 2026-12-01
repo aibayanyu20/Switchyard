@@ -13,7 +13,8 @@ export const devicesApi = {
   remove: (id: number) => http.del<{ apply: ApplyResult }>(`/devices/${id}`),
   /** Probe the internet through this device's own credentials. */
   check: (id: number) => http.post<DeviceCheckResult>(`/devices/${id}/check`),
-  activity: () => http.get<ActivityResponse>('/devices/activity', { silent: true }),
+  /** v0.16: `fast` renews the server's 15 s lease for 2 s polls (device page only) */
+  activity: (opts?: { fast?: boolean }) => http.get<ActivityResponse>(opts?.fast ? '/devices/activity?fast=1' : '/devices/activity', { silent: true }),
   batch: (ids: number[], action: DeviceBatchAction) => http.post<BatchResponse>('/devices/batch', { ids, action }),
   /** v0.4: merged device → node → global list, server truth for previews. */
   effectiveRules: (id: number) => http.get<EffectiveRulesResponse>(`/devices/${id}/effective-rules`),

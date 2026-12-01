@@ -1,25 +1,26 @@
 <script setup lang="ts">
-import type { NodeBatchAction, Node } from '@/api/types'
+import type { NodeBatchAction, Node, NodeLiveStat, NodesLive } from '@/api/types'
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import type { NodeFilter } from '@/utils/cards'
 import type { RelayFilter } from '@/utils/relay'
 import { DownOutlined, FilterOutlined, GlobalOutlined, PlusOutlined, RightOutlined, ThunderboltOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { nodesApi, settingsApi } from '@/api'
 import ListToolbar from '@/components/common/ListToolbar.vue'
 import AddNodeDialog from '@/components/nodes/AddNodeDialog.vue'
 import NodeCardGrid from '@/components/nodes/NodeCardGrid.vue'
 import NodeFilters from '@/components/nodes/NodeFilters.vue'
-import NodeRulesDrawer from '@/components/nodes/NodeRulesDrawer.vue'
 import NodeTable from '@/components/nodes/NodeTable.vue'
 import { groupNodesBySource } from '@/components/nodes/nodeUtils'
 import RelaySelect from '@/components/relays/RelaySelect.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import LoadError from '@/components/ui/LoadError.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useLiveTopic } from '@/composables/useLive'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useNow } from '@/composables/useNow'
 import { useDevicesStore } from '@/stores/devices'
@@ -34,6 +35,7 @@ import { matchNodeFilter, nodeUsage, selectAllState, toggleIds } from '@/utils/c
 import { feedback } from '@/utils/feedback'
 import { layeredNodeRefs } from '@/utils/layers'
 import { matchRelayFilter } from '@/utils/relay'
+import { NODE_LIVE_KEY, nodeRef, todayTotal } from '@/utils/traffic'
 
 const nodesStore = useNodesStore()
 const devicesStore = useDevicesStore()
@@ -65,6 +67,29 @@ const busyId = ref<number | null>(null)
 const batchBusy = ref<NodeBatchAction | null>(null)
 const editOpen = ref(false)
 const editing = ref<Node | null>(null)
+
+/** 默认 (by source group) or 按流量 (today's bytes, busiest first) */
+type NodeSort = 'default' | 'traffic'
+const sortBy = ref<NodeSort>('default')
+const sortOptions = [
+  { label: '默认排序', value: 'default' },
+  { label: '按今日流量', value: 'traffic' },
+]
+
+// v0.16 live per-node traffic: one map per push, shared with every card (inject) and the table
+const { data: nodesLive } = useLiveTopic<NodesLive>('nodes')
+const liveMap = shallowRef<Record<string, NodeLiveStat> | null>(null)
+/** what 按今日流量 sorts by: taken when the sort is picked (or at the first push) */
+const trafficSnapshot = shallowRef<Record<string, NodeLiveStat> | null>(null)
+watch(nodesLive, (v) => {
+  liveMap.value = v?.available ? (v.nodes ?? {}) : null
+  if (sortBy.value === 'traffic' && !trafficSnapshot.value)
+    trafficSnapshot.value = liveMap.value
+}, { immediate: true })
+provide(NODE_LIVE_KEY, liveMap)
+watch(sortBy, (v) => {
+  trafficSnapshot.value = v === 'traffic' ? liveMap.value : null
+})
 
 const filterOptions = [
   { label: '全部', value: 'all' },
@@ -118,21 +143,17 @@ watch(() => route.query.import, (v) => {
 // nodes imported through the global dialog: refresh health / counts
 watch(() => ui.lastImport, () => void statusStore.load())
 
-// /nodes?rules=<id> (from a device's 生效规则 / 继承规则) opens that node's rule drawer
-const rulesOpen = ref(false)
-const rulesNodeId = ref<number | null>(null)
-const rulesNode = computed(() => nodes.value.find(n => n.id === rulesNodeId.value) ?? null)
+// v0.16: node rules are their own page; /nodes?rules=<id> (from a device's 生效规则 / 继承规则) goes there
 function openRules(n: Node) {
-  rulesNodeId.value = n.id
-  rulesOpen.value = true
+  void router.push({ name: 'node-rules', params: { id: n.id } })
 }
-watch(() => [route.query.rules, nodesStore.loaded] as const, ([v, loaded]) => {
-  if (v === undefined || !loaded)
+watch(() => route.query.rules, (v) => {
+  if (v === undefined)
     return
   const id = Number(v)
-  if (nodes.value.some(n => n.id === id)) {
-    rulesNodeId.value = id
-    rulesOpen.value = true
+  if (Number.isInteger(id) && id > 0) {
+    void router.replace({ name: 'node-rules', params: { id } })
+    return
   }
   const { rules: _drop, ...rest } = route.query
   void router.replace({ query: rest })
@@ -142,6 +163,7 @@ const usesRules = () => nodes.value.some(n => !!n.rules?.length)
 const advancedForced = useAdvancedForced(usesRules)
 
 const empty = computed(() => nodesStore.loaded && !nodes.value.length)
+const loadError = computed(() => (nodesStore.error && !nodesStore.loaded ? nodesStore.error : null))
 /** devices + rule-set detour + other nodes' rules + global rules (all block deletion server-side) */
 const usage = computed(() => {
   const m = nodeUsage(devicesStore.devices, ruleSetDetour.value)
@@ -152,13 +174,19 @@ const usage = computed(() => {
 
 const filtered = computed(() => {
   const kw = query.value.trim().toLowerCase()
-  return nodes.value.filter(n =>
+  const list = nodes.value.filter(n =>
     matchNodeFilter(n, status.value)
     && (source.value === undefined || n.source === source.value)
     && (protocol.value === undefined || n.protocol === protocol.value)
     && matchRelayFilter(n, relayFilter.value)
     && (!kw || n.name.toLowerCase().includes(kw) || n.server.toLowerCase().includes(kw)),
   )
+  if (sortBy.value !== 'traffic')
+    return list
+  // a snapshot of today's bytes at the time the sort is picked / the list changes; a live
+  // re-sort every 2 s would make cards jump under the pointer
+  const today = new Map(list.map(n => [n.id, todayTotal(trafficSnapshot.value?.[nodeRef(n.id)])]))
+  return [...list].sort((a, b) => (today.get(b.id) ?? 0) - (today.get(a.id) ?? 0))
 })
 const visibleIds = computed(() => filtered.value.map(n => n.id))
 const groups = computed(() => groupNodesBySource(filtered.value))
@@ -287,7 +315,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
         全部测速
       </a-button>
     </template>
-    <template #primary>
+    <template v-if="!empty" #primary>
       <a-space-compact>
         <a-button type="primary" @click="ui.openAddNode('paste')">
           <template #icon>
@@ -310,7 +338,8 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
     检测到你用了高级规则，已自动显示高级功能
   </div>
 
-  <ListSkeleton v-if="!nodesStore.loaded && loading" :rows="3" />
+  <LoadError v-if="loadError" :message="loadError" :loading="loading" @retry="nodesStore.load()" />
+  <ListSkeleton v-else-if="!nodesStore.loaded && loading" :rows="3" />
   <EmptyState
     v-else-if="empty"
     :icon="GlobalOutlined"
@@ -355,6 +384,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
           </a-button>
         </a-popover>
         <NodeFilters v-else v-model:source="source" v-model:protocol="protocol" v-model:relay="relayFilter" :sources="sources" :protocols="protocols" :relays="relaysStore.relays" />
+        <a-select v-model:value="sortBy" :options="sortOptions" size="small" class="w-[120px]" aria-label="排序" />
         <span class="flex-1" />
         <span v-if="filtered.length !== nodes.length" class="text-caption text-sy-faint">显示 {{ filtered.length }} / {{ nodes.length }}</span>
       </template>
@@ -450,6 +480,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
         :busy-id="busyId"
         :testing="testing"
         :advanced="prefs.advanced"
+        :live="liveMap"
         @edit="openEdit"
         @remove="remove"
         @toggle="toggle"
@@ -458,7 +489,6 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
     </a-card>
   </div>
 
-  <NodeRulesDrawer v-model:open="rulesOpen" :node="rulesNode" />
   <AddNodeDialog v-model:open="editOpen" :node="editing" tab="manual" @saved="statusStore.load()" />
 </template>
 

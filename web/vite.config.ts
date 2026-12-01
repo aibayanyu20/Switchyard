@@ -26,7 +26,8 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/api': { target: 'http://127.0.0.1:8880', changeOrigin: false },
+      // ws: /api/live (v0.16 实时推送)
+      '/api': { target: 'http://127.0.0.1:8880', changeOrigin: false, ws: true },
     },
   },
   // Monaco's workers use dynamic import(), so they must be module workers (iife would fail).
@@ -41,7 +42,9 @@ export default defineConfig({
         .map(f => `monaco-editor/features/${f}/register`),
       'monaco-editor/editor/contrib/suggest/browser/suggestController',
       'monaco-editor/languages/features/json/register',
-      ...['shell', 'powershell', 'bat'].map(l => `monaco-editor/languages/definitions/${l}/register`),
+      ...['shell', 'powershell', 'bat', 'yaml'].map(l => `monaco-editor/languages/definitions/${l}/register`),
+      // v0.16 rules code mode (lazy-loaded with the code pane)
+      'yaml',
     ],
   },
   build: {

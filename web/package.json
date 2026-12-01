@@ -20,7 +20,8 @@
     "pinia": "^4.1.0",
     "vue": "^3.5.46",
     "vue-draggable-plus": "^0.6.1",
-    "vue-router": "^5.5.3"
+    "vue-router": "^5.5.3",
+    "yaml": "2.8.1"
   },
   "devDependencies": {
     "@antdv-next/auto-import-resolver": "^1.2.0",

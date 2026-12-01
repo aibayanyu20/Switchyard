@@ -170,7 +170,7 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 		}
 		if opts.Trace {
 			if len(res.Steps) < maxTraceSteps {
-				st := ExplainStep{EffectiveIndex: ei, Layer: er.Layer, LayerIndex: er.Index, Verdict: "no", Outbound: r.Outbound, Note: r.Note}
+				st := ExplainStep{EffectiveIndex: ei, Layer: er.Layer, LayerIndex: er.Index, Verdict: "no", Outbound: r.Outbound, Backups: r.Backups, Note: r.Note}
 				switch o.v {
 				case triYes:
 					st.Verdict, st.Why = "yes", o.why
@@ -193,6 +193,7 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 				res.RuleIndex = er.Index
 			}
 			res.Outbound = r.Outbound
+			res.Backups = r.Backups
 			why := o.why
 			if why == "" {
 				why = "条件成立"
@@ -231,6 +232,9 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 		}
 	}
 	res.Layer = model.LayerDefault
+	if len(d.BackupOutbounds) > 0 {
+		res.Backups = d.BackupOutbounds
+	}
 	res.Reason = "无规则命中，使用默认出口"
 	if ipOnlySkipped {
 		res.Reason += ipOnlyNote

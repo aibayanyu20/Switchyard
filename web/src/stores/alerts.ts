@@ -1,14 +1,27 @@
 import type { Alert } from '@/api/types'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { alertsApi } from '@/api'
+import { useLiveStore } from '@/stores/live'
 
-/** v0.10 open alerts (用量 nav badge, 首页 card, 用量 page). Polled by AppLayout. */
+/**
+ * v0.10 open alerts (流量与用量 nav badge, 首页 card, 用量 page).
+ * v0.16: AppLayout's `poll()` subscribes to the live `alerts` topic (pushed when the open set
+ * changes); the live store falls back to GET /api/alerts every `intervalMs` without WebSocket.
+ */
 export const useAlertsStore = defineStore('alerts', () => {
   const alerts = ref<Alert[]>([])
   const loaded = ref(false)
-  let timer: ReturnType<typeof setInterval> | undefined
-  let users = 0
+  const live = useLiveStore()
+  const pushed = live.topic<{ alerts: Alert[] | null }>('alerts')
+
+  // mirror every push / fallback fetch (open alerts only)
+  watch(pushed, (v) => {
+    if (!v)
+      return
+    alerts.value = v.alerts ?? []
+    loaded.value = true
+  })
 
   async function load() {
     try {
@@ -25,21 +38,11 @@ export const useAlertsStore = defineStore('alerts', () => {
     alerts.value = alerts.value.filter(a => a.id !== id)
   }
 
-  /** ref-counted polling; call the returned function to stop */
+  /** refcounted live subscription; call the returned function to stop */
   function poll(intervalMs = 60_000): () => void {
-    users++
-    if (!timer) {
+    if (!loaded.value)
       void load()
-      timer = setInterval(load, intervalMs)
-    }
-    return () => {
-      users--
-      if (users <= 0 && timer) {
-        clearInterval(timer)
-        timer = undefined
-        users = 0
-      }
-    }
+    return live.acquire('alerts', { fallbackMs: intervalMs })
   }
 
   const open = computed(() => alerts.value.filter(a => !a.resolvedAt))

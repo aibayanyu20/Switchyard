@@ -107,7 +107,7 @@ func (s *Server) serverOptionsP(ctx context.Context, rl model.Relay, persist boo
 	}
 	e, ok := extras[rl.ID]
 	if !ok {
-		e = store.ServerExtras{TrafficResetDay: 1, StatsEnabled: true}
+		e = store.DefaultServerExtras()
 	}
 	if e.StatsEnabled {
 		if e.StatsSecret == "" && persist {
@@ -723,37 +723,55 @@ func (s *Server) handlePutServerExtras(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		TrafficQuotaGB  *int  `json:"trafficQuotaGb"`
-		TrafficResetDay *int  `json:"trafficResetDay"`
-		StatsEnabled    *bool `json:"statsEnabled"`
+		TrafficQuotaGB  *int    `json:"trafficQuotaGb"`
+		TrafficResetDay *int    `json:"trafficResetDay"`
+		StatsEnabled    *bool   `json:"statsEnabled"`
+		TrafficMode     *string `json:"trafficMode"`
+		WarnPercents    *[]int  `json:"warnPercents"`
 	}
 	if !decodeJSON(w, r, maxBodyBytes, &b) {
 		return
 	}
 	ctx := ctxNoCancel(r)
+	e, ok := s.putServerExtras(ctx, w, id, b.TrafficQuotaGB, b.TrafficResetDay, b.StatsEnabled, b.TrafficMode, b.WarnPercents)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+	// v0.16: reflect the change in the server_quota alert right away.
+	go s.evaluateQuotas(ctx)
+}
+
+// putServerExtras validates and saves the extras of server id under s.mu
+// (released before returning). It writes the error response itself.
+func (s *Server) putServerExtras(ctx context.Context, w http.ResponseWriter, id int64, quota, resetDay *int, stats *bool, mode *string, pcts *[]int) (store.ServerExtras, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.st.GetRelay(ctx, id); err != nil {
 		s.writeStoreErr(w, err)
-		return
+		return store.ServerExtras{}, false
 	}
 	all, err := s.st.GetServerExtras(ctx)
 	if err != nil {
 		s.writeStoreErr(w, err)
-		return
+		return store.ServerExtras{}, false
 	}
 	e := all[id]
+	b := struct {
+		TrafficQuotaGB, TrafficResetDay *int
+		StatsEnabled                    *bool
+	}{quota, resetDay, stats}
 	if b.TrafficQuotaGB != nil {
 		if *b.TrafficQuotaGB < 0 || *b.TrafficQuotaGB > 1<<20 {
 			writeProblems(w, "流量额度无效", nil)
-			return
+			return store.ServerExtras{}, false
 		}
 		e.TrafficQuotaGB = *b.TrafficQuotaGB
 	}
 	if b.TrafficResetDay != nil {
 		if *b.TrafficResetDay < 1 || *b.TrafficResetDay > 28 {
 			writeProblems(w, "重置日只能是 1-28", nil)
-			return
+			return store.ServerExtras{}, false
 		}
 		e.TrafficResetDay = *b.TrafficResetDay
 	}
@@ -763,9 +781,22 @@ func (s *Server) handlePutServerExtras(w http.ResponseWriter, r *http.Request) {
 	if e.TrafficResetDay == 0 {
 		e.TrafficResetDay = 1
 	}
+	m, p := e.TrafficMode, e.WarnPercents
+	if mode != nil {
+		m = *mode
+	}
+	if pcts != nil {
+		p = *pcts
+	}
+	sorted, problem := validateQuotaFields(m, p)
+	if problem != "" {
+		writeProblems(w, problem, nil)
+		return store.ServerExtras{}, false
+	}
+	e.TrafficMode, e.WarnPercents = m, sorted
 	if err := s.st.SetServerExtras(ctx, id, e); err != nil {
 		s.writeStoreErr(w, err)
-		return
+		return store.ServerExtras{}, false
 	}
-	writeJSON(w, http.StatusOK, e)
+	return e, true
 }

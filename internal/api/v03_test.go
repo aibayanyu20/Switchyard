@@ -368,13 +368,17 @@ const connsJSON = `{"connections":[
 ],"downloadTotal":0,"uploadTotal":0,"memory":1}`
 
 type activityJSON struct {
-	Available bool `json:"available"`
-	Devices   map[string]struct {
+	Available   bool       `json:"available"`
+	IntervalSec int        `json:"intervalSec"`
+	PolledAt    *time.Time `json:"polledAt"`
+	Devices     map[string]struct {
 		Online      bool       `json:"online"`
 		Connections int        `json:"connections"`
 		Upload      int64      `json:"upload"`
 		Download    int64      `json:"download"`
 		LastSeen    *time.Time `json:"lastSeen"`
+		UpRate      int64      `json:"upRate"`
+		DownRate    int64      `json:"downRate"`
 	} `json:"devices"`
 }
 
@@ -499,6 +503,132 @@ func TestActivity(t *testing.T) {
 	}
 }
 
+// v0.16 live speed through the API: first poll rate 0, then byte deltas per
+// second over the poll window; a failed poll resets the window; intervalSec
+// and polledAt are reported.
+func TestActivityRates(t *testing.T) {
+	e, fc, clock := newActivityEnv(t)
+	e.mkDevice(map[string]any{"name": "d1", "username": "dev-01"})
+	e.mkDevice(map[string]any{"name": "d2", "username": "dev_2"})
+	get := func() activityJSON {
+		var a activityJSON
+		e.mustStatus(e.do("GET", "/api/devices/activity", nil), 200).json(t, &a)
+		return a
+	}
+	if a := get(); a.PolledAt != nil || a.IntervalSec != 10 {
+		t.Fatalf("before poll polledAt=%v intervalSec=%d", a.PolledAt, a.IntervalSec)
+	}
+	r := e.mustStatus(e.do("GET", "/api/devices/activity", nil), 200)
+	if !strings.Contains(string(r.body), `"polledAt":null`) {
+		t.Fatalf("polledAt must be null before the first poll: %s", r.body)
+	}
+
+	fc.set(200, connsJSON)
+	e.srv.pollActivity(context.Background())
+	a := get()
+	if d := a.Devices["dev-01"]; d.UpRate != 0 || d.DownRate != 0 {
+		t.Fatalf("first poll must have rate 0: %+v", d)
+	}
+	first := time.Unix(0, clock.Load())
+	if a.PolledAt == nil || !a.PolledAt.Equal(first) {
+		t.Fatalf("polledAt %v want %v", a.PolledAt, first)
+	}
+
+	// +10 s: dev-01 conn 1 +100/+1000, conn 2 +0/+2000 → 10 / 300 B/s;
+	// dev_2 conn 3 closed, new conn 9 50/80 → 5 / 8 B/s.
+	clock.Add(int64(10 * time.Second))
+	fc.set(200, `{"connections":[
+ {"chains":["direct"],"id":"1","rule":"auth_user=dev-01 => route(direct)","upload":178,"download":1192},
+ {"chains":["node-3"],"id":"2","rule":"auth_user=dev-01 => route(node-3)","upload":22,"download":3000},
+ {"chains":["node-3"],"id":"9","rule":"auth_user=dev_2 => route(node-3)","upload":50,"download":80}]}`)
+	e.srv.pollActivity(context.Background())
+	a = get()
+	if d := a.Devices["dev-01"]; d.UpRate != 10 || d.DownRate != 300 {
+		t.Fatalf("dev-01 rate %+v", d)
+	}
+	if d := a.Devices["dev_2"]; d.UpRate != 5 || d.DownRate != 8 {
+		t.Fatalf("dev_2 rate %+v", d)
+	}
+	if !a.PolledAt.Equal(time.Unix(0, clock.Load())) {
+		t.Fatalf("polledAt not advanced %v", a.PolledAt)
+	}
+
+	// Failure resets the rate window; polledAt keeps the last success.
+	last := time.Unix(0, clock.Load())
+	clock.Add(int64(2 * time.Second))
+	fc.set(500, "boom")
+	e.srv.pollActivity(context.Background())
+	if a = get(); a.Available || a.PolledAt == nil || !a.PolledAt.Equal(last) {
+		t.Fatalf("after failure %+v", a)
+	}
+	clock.Add(int64(2 * time.Second))
+	fc.set(200, `{"connections":[{"chains":["direct"],"id":"1","rule":"auth_user=dev-01 => route(direct)","upload":5000,"download":9000}]}`)
+	e.srv.pollActivity(context.Background())
+	if d := get().Devices["dev-01"]; d.UpRate != 0 || d.DownRate != 0 || d.Connections != 1 {
+		t.Fatalf("first poll after a failure must have rate 0: %+v", d)
+	}
+	// No live connections → rate 0 (online within the grace period).
+	clock.Add(int64(2 * time.Second))
+	fc.set(200, `{"connections":[]}`)
+	e.srv.pollActivity(context.Background())
+	if d := get().Devices["dev-01"]; !d.Online || d.UpRate != 0 || d.DownRate != 0 {
+		t.Fatalf("idle device %+v", d)
+	}
+}
+
+// Rate math on the tracker: closed connections, counter resets, id-less
+// connections, sub-second windows and a frozen clock.
+func TestActivityRateMath(t *testing.T) {
+	a := newActivityTracker()
+	t0 := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	conn := func(id string, up, down int64) clashConnection {
+		return clashConnection{ID: id, Rule: "auth_user=u1 => route(direct)", Upload: up, Download: down}
+	}
+	rate := func(now time.Time) (int64, int64) {
+		_, m := a.snapshot(now, nil)
+		return m["u1"].UpRate, m["u1"].DownRate
+	}
+	a.record(t0, []clashConnection{conn("a", 1000, 1000), conn("b", 500, 500), conn("", 7, 7)})
+	if up, down := rate(t0); up != 0 || down != 0 {
+		t.Fatalf("first poll %d/%d", up, down)
+	}
+	// 2 s later: a +200/+4000; b closed (gone, not negative); c new 100/0;
+	// the id-less connection is never rated.
+	t1 := t0.Add(2 * time.Second)
+	a.record(t1, []clashConnection{conn("a", 1200, 5000), conn("c", 100, 0), conn("", 900, 900)})
+	if up, down := rate(t1); up != 150 || down != 2000 {
+		t.Fatalf("delta poll %d/%d want 150/2000", up, down)
+	}
+	// Counter reset (a went backwards) counts as 0, not negative.
+	t2 := t1.Add(time.Second)
+	a.record(t2, []clashConnection{conn("a", 10, 10), conn("c", 300, 50)})
+	if up, down := rate(t2); up != 200 || down != 50 {
+		t.Fatalf("reset poll %d/%d want 200/50", up, down)
+	}
+	// Then a grows again from its reset value.
+	t3 := t2.Add(500 * time.Millisecond)
+	a.record(t3, []clashConnection{conn("a", 60, 10), conn("c", 300, 50)})
+	if up, down := rate(t3); up != 100 || down != 0 {
+		t.Fatalf("half-second window %d/%d want 100/0", up, down)
+	}
+	// A frozen clock (elapsed 0) reports 0 instead of dividing by zero.
+	a.record(t3, []clashConnection{conn("a", 9999, 9999)})
+	if up, down := rate(t3); up != 0 || down != 0 {
+		t.Fatalf("zero window %d/%d", up, down)
+	}
+	// Bytes are summed per device before dividing, so many small
+	// connections are not truncated to 0 each.
+	t4 := t3.Add(10 * time.Second)
+	many := []clashConnection{conn("a", 9999, 9999)}
+	for i := range 10 {
+		many = append(many, conn("m"+itoa(int64(i)), 5, 9))
+	}
+	a.record(t4, many)
+	if up, down := rate(t4); up != 5 || down != 9 {
+		t.Fatalf("summed small conns %d/%d want 5/9", up, down)
+	}
+}
+
 func TestActivityClashDown(t *testing.T) {
 	e := newAuthedEnv(t) // clash 127.0.0.1:1: nothing listens
 	e.srv.pollActivity(context.Background())
@@ -576,7 +706,8 @@ func TestActivityJSONShape(t *testing.T) {
 	avail, m := a.snapshot(now, nil)
 	b, _ := json.Marshal(map[string]any{"available": avail, "devices": m})
 	want := `{"available":true,"devices":{"dev-01":{"online":true,"connections":1,"upload":1024,"download":20480,"lastSeen":"2026-11-28T11:40:02Z",` +
-		`"proxyConnections":1,"gatewayConnections":0,"sourceIp":"","gatewayLastSeen":null}}}` // v0.5 fields
+		`"proxyConnections":1,"gatewayConnections":0,"sourceIp":"","gatewayLastSeen":null,` + // v0.5 fields
+		`"upRate":0,"downRate":0}}}` // v0.16 live speed`
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
 	}

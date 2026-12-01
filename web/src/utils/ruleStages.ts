@@ -24,7 +24,7 @@ export function joinStages(pre: readonly Rule[], post: readonly Rule[]): Rule[] 
 }
 
 const sig = (r: Rule) => rulesSnapshot([r])
-const matchSig = (r: Rule) => rulesSnapshot([{ ...r, enabled: true, outbound: 'direct', note: '' }])
+const matchSig = (r: Rule) => rulesSnapshot([{ ...r, enabled: true, outbound: 'direct', backups: undefined, note: '' }])
 
 /**
  * JSON editing has no ids: give each parsed rule the id of an unused earlier rule that is

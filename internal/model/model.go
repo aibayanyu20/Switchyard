@@ -91,6 +91,98 @@ func (r OutboundRef) Validate() error {
 	return fmt.Errorf("invalid outbound %q: want direct, block, drop, node:<id> or relay:<id>", string(r))
 }
 
+// MaxBackups (v0.16) is the most 备用节点 a device default or a rule may have.
+const MaxBackups = 8
+
+// IsExit reports whether r is node:<id> or relay:<id> (the only kinds a
+// failover group may contain).
+func (r OutboundRef) IsExit() bool {
+	if _, ok := r.NodeID(); ok {
+		return true
+	}
+	_, ok := r.RelayID()
+	return ok
+}
+
+// canonExit returns the canonical form of a node:/relay: ref ("node:007" →
+// "node:7"); other refs are returned unchanged.
+func canonExit(r OutboundRef) OutboundRef {
+	if id, ok := r.NodeID(); ok {
+		return NodeRef(id)
+	}
+	if id, ok := r.RelayID(); ok {
+		return RelayRef(id)
+	}
+	return r
+}
+
+// Members returns [primary, backups...] as a new slice.
+func Members(primary OutboundRef, backups []OutboundRef) []OutboundRef {
+	out := make([]OutboundRef, 0, 1+len(backups))
+	out = append(out, primary)
+	return append(out, backups...)
+}
+
+// BackupProblem (v0.16) checks the structure of a 备用节点 list (not
+// whether the nodes / relays exist). It returns a Chinese message without a
+// location prefix, or "" when the list is fine. An empty list is always fine.
+func BackupProblem(primary OutboundRef, backups []OutboundRef) string {
+	if len(backups) == 0 {
+		return ""
+	}
+	if !primary.IsExit() {
+		return "只有走节点（或中转机）时才能设置备用节点，直连 / 拦截不能设置"
+	}
+	if len(backups) > MaxBackups {
+		return fmt.Sprintf("备用节点最多 %d 个", MaxBackups)
+	}
+	p := canonExit(primary)
+	for i, b := range backups {
+		if !b.IsExit() {
+			return fmt.Sprintf("备用节点 %d（%q）无效：只能选节点或中转机，不能是直连 / 拦截", i+1, string(b))
+		}
+		cb := canonExit(b)
+		if cb == p {
+			return fmt.Sprintf("备用节点 %d 和主节点相同", i+1)
+		}
+		for j := 0; j < i; j++ {
+			if canonExit(backups[j]) == cb {
+				return fmt.Sprintf("备用节点 %d 与备用节点 %d 重复", i+1, j+1)
+			}
+		}
+	}
+	return ""
+}
+
+// SanitizeBackups (v0.16) silently repairs a 备用节点 list: it returns nil
+// when primary is not node:/relay:, and otherwise drops entries that are not
+// node:/relay:, equal the primary or repeat an earlier entry, canonicalizes
+// them and caps the list at MaxBackups. Used when a client changes only the
+// primary and the stored list must stay consistent.
+func SanitizeBackups(primary OutboundRef, backups []OutboundRef) []OutboundRef {
+	if !primary.IsExit() {
+		return nil
+	}
+	p := canonExit(primary)
+	var out []OutboundRef
+	seen := map[OutboundRef]bool{p: true}
+	for _, b := range backups {
+		if !b.IsExit() {
+			continue
+		}
+		cb := canonExit(b)
+		if seen[cb] {
+			continue
+		}
+		seen[cb] = true
+		out = append(out, cb)
+		if len(out) == MaxBackups {
+			break
+		}
+	}
+	return out
+}
+
 // ---------------------------------------------------------------------------
 // Nodes
 // ---------------------------------------------------------------------------
@@ -249,8 +341,13 @@ type Device struct {
 	Username        string       `json:"username"`        // proxy username, ^[a-z0-9][a-z0-9_-]{1,31}$, unique; also used as auth_user
 	Password        string       `json:"password"`        // proxy password (plain text: sing-box needs it)
 	DefaultOutbound OutboundRef  `json:"defaultOutbound"` // fallback when no rule matches
-	Enabled         bool         `json:"enabled"`         // disabled = its user is removed from the inbound
-	Rules           []Rule       `json:"rules"`           // ordered; first match wins. Populated by store.GetDevice / ListDevices
+	// BackupOutbounds (v0.16): ordered 备用节点 for DefaultOutbound (node:/
+	// relay: only, and only when DefaultOutbound is node:/relay:). The
+	// failover controller uses the first healthy member of
+	// [DefaultOutbound, BackupOutbounds...]. Never nil from the store ([]).
+	BackupOutbounds []OutboundRef `json:"backupOutbounds"`
+	Enabled         bool          `json:"enabled"` // disabled = its user is removed from the inbound
+	Rules           []Rule        `json:"rules"`   // ordered; first match wins. Populated by store.GetDevice / ListDevices
 	// InheritNodeRules: when true and DefaultOutbound is "node:<id>", that
 	// node's Rules are appended after this device's own Rules.
 	// InheritGlobalRules: when true, the global rule list is appended after
@@ -433,7 +530,11 @@ type Rule struct {
 	Enabled  bool        `json:"enabled"`
 	Match    RuleMatch   `json:"match"`
 	Outbound OutboundRef `json:"outbound"`
-	Note     string      `json:"note"`
+	// Backups (v0.16): ordered 备用节点 for Outbound (same constraints as
+	// Device.BackupOutbounds); omitted when empty so existing rule JSON,
+	// snapshots and hashes are unchanged.
+	Backups []OutboundRef `json:"backups,omitempty"`
+	Note    string        `json:"note"`
 	// Stage (v0.11, global rules only): StagePre = 前置, checked before
 	// every device / profile rule; "" = 后置 (after them, the default).
 	Stage string `json:"stage,omitempty"`

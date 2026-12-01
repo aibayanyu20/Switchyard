@@ -65,6 +65,10 @@ func (s *Server) Apply(ctx context.Context, reason string) ApplyResult {
 
 // applyLocked must be called with s.mu held.
 func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
+	// v0.16: every device / node / relay mutation ends here; refresh the
+	// config cache the live poll reads.
+	s.bumpCfg()
+	defer s.bumpCfg()
 	in, err := s.snapshot(ctx)
 	if err != nil {
 		s.log.Error("apply: load state", "err", err)
@@ -199,7 +203,7 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 
 // compileAndApply compiles in, applies it and records the version.
 func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason string) ApplyResult {
-	cfg, err := compiler.Compile(in)
+	cfg, groups, err := compiler.CompileWithFailover(in)
 	if err != nil {
 		var ve *compiler.ValidationError
 		msg := err.Error()
@@ -225,6 +229,18 @@ func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason 
 		res.Status, res.Error = "start_failed", se.Output
 	default:
 		res.Status, res.Error = "start_failed", aerr.Error()
+	}
+	// v0.16: the failover selectors of the config now running. "skipped"
+	// records them anyway (probes then fail transport and nothing is
+	// switched). After a check / start failure the runtime rolled back to
+	// the previous config.json, which is also what main starts when the
+	// boot apply fails: read its selectors from disk, since this process
+	// may never have compiled that config (the boot case).
+	if res.Status == "applied" || res.Status == "skipped" {
+		s.fo.setGroups(groups)
+		s.fo.kick()
+	} else {
+		s.FailoverFromRunningConfig()
 	}
 
 	v, err := s.st.AddConfigVersion(ctx, model.ConfigVersion{

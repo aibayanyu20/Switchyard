@@ -78,6 +78,11 @@ function parseRetryAfter(v: string | null): number | undefined {
   return Number.isNaN(t) ? undefined : Math.max(1, Math.ceil((t - Date.now()) / 1000))
 }
 
+/** The session ended outside a request (the live socket closed with 4401): same as an HTTP 401. */
+export function notifyUnauthorized(): void {
+  hooks.onUnauthorized()
+}
+
 /** Wire UI side effects (router redirect, notifications, apply banner). */
 export function configureHttp(h: Partial<HttpHooks>): void {
   Object.assign(hooks, h)

@@ -244,7 +244,15 @@ export function layoutSimFlow(results: readonly SimResult[], deviceName: string,
     subs.add(rb.sub)
     ruleSubs.set(rb.id, subs)
     const blocked = isBlockRef(r.outbound)
-    seq.push(box('outbound', `out:${r.outbound}`, outLabel, outboundSub(r.outbound, look), blocked ? 'bad' : r.outbound === 'direct' ? 'ok' : 'plain', i))
+    // v0.16 备用节点: own box per (exit, backups) list, sub 「备用：B、C」
+    const backups = blocked || r.outbound === 'direct' ? [] : (r.backups ?? [])
+    if (backups.length) {
+      const names = `备用：${backups.map(b => look.outboundLabel(b)).join('、')}`
+      seq.push(box('outbound', `out:${r.outbound}|${backups.join(',')}`, outLabel, names, 'plain', i, `${outLabel}：${outboundSub(r.outbound, look)}；${names}（主节点不可用时按顺序切换）`))
+    }
+    else {
+      seq.push(box('outbound', `out:${r.outbound}`, outLabel, outboundSub(r.outbound, look), blocked ? 'bad' : r.outbound === 'direct' ? 'ok' : 'plain', i))
+    }
     if (hasRelay && r.relayId && refRelayIdOf(r.outbound) === null && !blocked) {
       const rl = look.relay(r.relayId)
       seq.push(box('relay', `relay:${r.relayId}`, rl?.name ?? `中转机 #${r.relayId}`, '中转机', 'plain', i))

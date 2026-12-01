@@ -285,9 +285,12 @@ func TestExtSubsUsing(t *testing.T) {
 // The provider host is looked up through the server first (DNS over TCP to
 // a public resolver via the tunnel), the panel's resolver only as fallback.
 func TestLookupThroughTunnel(t *testing.T) {
+	var mu sync.Mutex // the resolver dials from several goroutines
 	var dialed []string
 	dial := func(_ context.Context, network, addr string) (net.Conn, error) {
+		mu.Lock()
 		dialed = append(dialed, network+" "+addr)
+		mu.Unlock()
 		return nil, errors.New("tunnel down")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -295,6 +298,8 @@ func TestLookupThroughTunnel(t *testing.T) {
 	// the panel-side fallback may or may not resolve it here: only the
 	// order of attempts matters
 	_, _ = lookupNetIP(ctx, dial, "rules.example.com")
+	mu.Lock()
+	defer mu.Unlock()
 	if len(dialed) == 0 || dialed[0] != "tcp "+tunnelResolvers[0] {
 		t.Fatalf("not tried through the tunnel first: %v", dialed)
 	}

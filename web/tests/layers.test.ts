@@ -13,6 +13,8 @@ import {
   MAX_RULES,
   packTargetText,
   parseRulesJson,
+  RULE_KEYS,
+  validateRulesValue,
   resolvePackTarget,
   ruleCountWithInherited,
   rulesSnapshot,
@@ -141,6 +143,15 @@ test('layeredNodeRefs ignores self references', () => {
   assert.equal(layeredNodeRefs([], null).size, 0)
 })
 
+test('layeredNodeRefs counts 备用节点 of node and global rules', () => {
+  const m = layeredNodeRefs([
+    { id: 1, name: '香港-01', rules: [{ ...rule('node:2'), backups: ['node:7', 'node:1'] }] },
+  ], [{ ...rule('node:1'), backups: ['node:8'] }, { ...rule('direct'), stage: 'pre' }])
+  assert.deepEqual(m.get(7), ['节点 香港-01 的规则'])
+  assert.deepEqual(m.get(8), ['全局规则'])
+  assert.deepEqual(m.get(1), ['全局规则']) // its own rule's backup does not count
+})
+
 test('layerHitText and deviceHighlightIndex', () => {
   assert.equal(layerHitText({ layer: 'device', layerIndex: 1, ruleIndex: 1, note: 'AI' }), '命中第 2 条设备规则「AI」')
   assert.equal(layerHitText({ layer: 'node', layerIndex: 0, ruleIndex: -1, source: { nodeId: 3, nodeName: '香港-01' } }), '命中节点「香港-01」的第 1 条规则')
@@ -174,4 +185,29 @@ test('smartInitialOutbound: node context keeps this node even when preferred() w
   assert.equal(smartInitialOutbound('global', undefined, preferred), 'node:9')
   assert.equal(smartInitialOutbound('node', 'direct', () => null), 'direct')
   assert.equal(smartInitialOutbound('device', undefined, () => null), 'direct')
+})
+
+test('v0.16 validateRulesValue: structured problems with paths; parseRulesJson stays the thin wrapper', () => {
+  const data = { rules: [
+    { match: { port: [70000] }, outbound: 'node:9', remark: 'x' },
+    { match: { domainSuffix: ['a.com'] }, outbound: 'direct', backups: ['node:1'] },
+  ] }
+  const strict = validateRulesValue(data, { scope: 'device', nodeIds: new Set([1]) })
+  assert.equal(strict.rules, null)
+  const at = (re: RegExp) => strict.problems.find(p => re.test(p.message))!
+  assert.deepEqual(at(/70000/).path, ['rules', 0, 'match', 'port', 0])
+  assert.deepEqual(at(/节点 #9/).path, ['rules', 0, 'outbound'])
+  assert.deepEqual(at(/remark/).path, ['rules', 0, 'remark'])
+  assert.equal(at(/remark/).severity, 'warning')
+  assert.deepEqual(at(/只有走节点或中转机/).path, ['rules', 1, 'backups'])
+  assert.equal(at(/只有走节点或中转机/).ruleIndex, 1)
+  // the lenient wrapper: errors only, "#n: " prefixes, no rule-level warnings
+  const loose = parseRulesJson(JSON.stringify(data), new Set([1]))
+  assert.ok(loose.problems.every(p => /^#\d: /.test(p)))
+  assert.ok(!loose.problems.some(p => p.includes('remark')))
+  // strict top level
+  assert.match(validateRulesValue({ rules: [], x: 1 }, { scope: 'node' }).problems[0]!.message, /顶层只能有 rules/)
+  assert.deepEqual(validateRulesValue({ rules: [], x: 1 }).problems, [])
+  assert.deepEqual(validateRulesValue(null, { scope: 'node' }), { rules: [], problems: [] })
+  assert.ok(RULE_KEYS.includes('backups') && RULE_KEYS.includes('stage'))
 })

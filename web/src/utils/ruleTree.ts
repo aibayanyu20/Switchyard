@@ -373,7 +373,7 @@ export const COND_META: Readonly<Record<CondType, CondMeta>> = {
     value: 'strings',
     placeholder: '选择规则集',
     example: '在「分流规则 → 我的规则集」里管理',
-    help: '一条规则引用规则集时，其他「访问的目标」条件请放到另一条规则',
+    help: '一条规则引用规则集时，不能再写其他「访问的目标」、端口或来源条件（请放到另一条规则或「组合条件」里）',
     validate: v => (RULE_SET_NAME_RE.test(v) ? null : `规则集名称 “${v}” 无效`),
     headless: false,
     uncertainInTester: 'remote-set',
@@ -650,7 +650,11 @@ export interface TreeResult {
   problems: string[]
 }
 
-const DEST_TYPES: readonly CondType[] = ['domain', 'domainSuffix', 'domainKeyword', 'domainRegex', 'ipCidr', 'ipIsPrivate', 'geosite', 'geoip']
+/**
+ * Conditions that cannot sit next to ruleSet in the same flat match (server validateMatch:
+ * sing-box merges a set's address / port / source groups into the outer rule's groups).
+ */
+export const RULE_SET_EXCLUSIVE: readonly CondType[] = ['domain', 'domainSuffix', 'domainKeyword', 'domainRegex', 'ipCidr', 'ipIsPrivate', 'geosite', 'geoip', 'port', 'portRange', 'sourceIpCidr', 'sourcePort', 'sourcePortRange', 'sourceIpIsPrivate']
 
 /** Rows of one group → a flat RuleMatch (same-type rows merge, values deduplicated). */
 function leafMatch(rows: readonly CondRow[], problems: string[], opts: TreeOptions): RuleMatch {
@@ -705,7 +709,7 @@ function leafMatch(rows: readonly CondRow[], problems: string[], opts: TreeOptio
     const prev = (m[row.type] as Array<string | number> | undefined) ?? []
     m[row.type] = [...new Set([...prev, ...ok])]
   }
-  if (m.ruleSet && DEST_TYPES.some(t => m[t] !== undefined))
+  if (m.ruleSet && RULE_SET_EXCLUSIVE.some(t => m[t] !== undefined))
     problems.push(MSG_RULE_SET_MIXED)
   return m as RuleMatch
 }
@@ -796,9 +800,13 @@ export function emptyGroupIds(g: CondGroup): string[] {
 
 function groupMatch(g: CondGroup, depth: number, problems: string[], opts: TreeOptions, path: number[] | null): RuleMatch | undefined {
   if (!g.groups.length) {
+    const before = problems.length
     const m = leafMatch(g.rows, problems, opts)
     if (!matchHasCondition(m)) {
-      problems.push(path === null ? '至少填写一个匹配条件' : `组合里的${groupPathLabel(path)}没有任何条件`)
+      // values dropped as invalid / unknown already have their own problem: an extra
+      // "empty" error would only point the user at the wrong line
+      if (problems.length === before)
+        problems.push(path === null ? '至少填写一个匹配条件' : `组合里的${groupPathLabel(path)}没有任何条件`)
       return undefined
     }
     if (g.invert)

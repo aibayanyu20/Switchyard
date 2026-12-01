@@ -8,15 +8,19 @@ export const useDevicesStore = defineStore('devices', () => {
   const devices = ref<Device[]>([])
   const loaded = ref(false)
   const loading = ref(false)
+  /** v0.16: why the last load() failed (null after a successful one): pages show LoadError */
+  const error = ref<string | null>(null)
 
   async function load() {
     loading.value = true
     try {
       devices.value = (await devicesApi.list()).devices ?? []
       loaded.value = true
+      error.value = null
     }
-    catch {
-      // error already shown by the http client
+    catch (e) {
+      // the http client already toasted it; keep the reason for the page
+      error.value = e instanceof Error ? e.message : String(e)
     }
     finally {
       loading.value = false
@@ -54,5 +58,5 @@ export const useDevicesStore = defineStore('devices', () => {
       d.lastCheck = check
   }
 
-  return { devices, loaded, loading, load, ensure, upsert, remove, setEnabled, setCheck }
+  return { devices, loaded, loading, error, load, ensure, upsert, remove, setEnabled, setCheck }
 })

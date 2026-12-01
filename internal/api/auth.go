@@ -83,35 +83,46 @@ func (s *Server) validSession(r *http.Request) (string, bool) {
 	if err != nil || c.Value == "" {
 		return "", false
 	}
+	if !s.sessionTokValid(r.Context(), c.Value) {
+		return "", false
+	}
+	return c.Value, true
+}
+
+// sessionTokValid reports whether tok is a live session created under the
+// admin password hash currently stored. v0.16: live sockets re-check their
+// session with it on every heartbeat.
+func (s *Server) sessionTokValid(ctx context.Context, tok string) bool {
 	s.sessMu.Lock()
-	sess, ok := s.sessions[c.Value]
+	sess, ok := s.sessions[tok]
 	if ok && s.now().After(sess.exp) {
-		delete(s.sessions, c.Value)
+		delete(s.sessions, tok)
 		ok = false
 	}
 	s.sessMu.Unlock()
 	if !ok {
-		return "", false
+		return false
 	}
-	hash, err := s.st.AdminPasswordHash(r.Context())
+	hash, err := s.st.AdminPasswordHash(ctx)
 	if err != nil {
-		return "", false // fail closed; the next request retries
+		return false // fail closed; the next request retries
 	}
 	if hash == "" || acctFingerprint(hash) != sess.acct {
 		s.sessMu.Lock()
-		if cur, ok := s.sessions[c.Value]; ok && cur.acct == sess.acct {
-			delete(s.sessions, c.Value)
+		if cur, ok := s.sessions[tok]; ok && cur.acct == sess.acct {
+			delete(s.sessions, tok)
 		}
 		s.sessMu.Unlock()
-		return "", false
+		return false
 	}
-	return c.Value, true
+	return true
 }
 
 func (s *Server) dropSession(tok string) {
 	s.sessMu.Lock()
 	delete(s.sessions, tok)
 	s.sessMu.Unlock()
+	s.live.closeSession(tok, liveCloseSessionEnded)
 }
 
 // dropOtherSessions invalidates every session except keep, which is
@@ -128,6 +139,7 @@ func (s *Server) dropOtherSessions(keep, hash string) {
 		s.sessions[keep] = sess
 	}
 	s.sessMu.Unlock()
+	s.live.closeOthers(keep, liveCloseSessionEnded)
 }
 
 // setSessionCookie starts a session bound to the admin password hash.

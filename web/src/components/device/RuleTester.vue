@@ -2,6 +2,7 @@
 import type { ExplainResult } from '@/api/types'
 import { computed, ref, watch } from 'vue'
 import { devicesApi } from '@/api'
+import FailoverTags from '@/components/common/FailoverTags.vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
@@ -70,7 +71,7 @@ const why = computed(() => {
   const r = result.value
   if (!r)
     return ''
-  const how = describeOutbound(r.outbound, nodesStore.label)
+  const how = describeOutbound(r.outbound, nodesStore.label, r.backups)
   return r.reason ? `${how}。${r.reason}` : `${how}。`
 })
 const uncertainText = computed(() => {
@@ -166,6 +167,7 @@ function tryExample(x: string) {
       </div>
       <div class="sy-rt-out">
         <OutboundTag :value="result.outbound" class="sy-rt-tag" />
+        <FailoverTags v-if="result.backups?.length" :primary="result.outbound" :backups="result.backups" />
         <span v-if="viaRelay" class="sy-chip sy-chip-signal">经由中转机 {{ viaRelay }}</span>
       </div>
       <div class="text-body-sm sy-row flex-wrap">

@@ -32,7 +32,7 @@ type gatewayPlan struct {
 }
 
 // planGateway builds the gateway part; problems are added to v.
-func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nodes map[int64]model.Node) *gatewayPlan {
+func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nodes map[int64]model.Node, groups failoverGroups) *gatewayPlan {
 	g := in.Settings.Gateway
 	model.FillGatewayDefaults(&g)
 	p := &gatewayPlan{}
@@ -70,7 +70,9 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		src      func(*sbDNSRule)
 		rule     *model.Rule       // nil = fallback
 		fallback model.OutboundRef // for fallbacks
-		reject   bool              // disabled device
+		// fallbackBackups (v0.16): the fallback's 备用节点 (device default).
+		fallbackBackups []model.OutboundRef
+		reject          bool // disabled device
 	}
 	var mirrors []mirror
 
@@ -78,7 +80,11 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		{Inbound: []string{tunTag}, Action: "sniff"},
 		{Inbound: []string{tunTag}, Protocol: []string{"dns"}, Action: "hijack-dns"},
 	}
-	ref := func(r model.OutboundRef) { p.refs = append(p.refs, r) }
+	// ref records an outbound and its 备用节点 (v0.16) for node emission.
+	ref := func(r model.OutboundRef, backups ...model.OutboundRef) {
+		p.refs = append(p.refs, r)
+		p.refs = append(p.refs, backups...)
+	}
 	addGeo := func(r model.Rule) {
 		gs, gi := r.Match.GeoNames()
 		p.geosites = append(p.geosites, gs...)
@@ -142,17 +148,17 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 				er := er
 				scope := sbRule{Inbound: []string{tunTag}}
 				ps.set(&scope, ids)
-				p.rules = append(p.rules, scopedRule(scope, er))
-				ref(er.Outbound)
+				p.rules = append(p.rules, scopedRule(scope, er, groups))
+				ref(er.Outbound, er.Backups...)
 				addGeo(er)
 				mirrors = append(mirrors, mirror{src: setD, rule: &er})
 			}
 			fb := sbRule{Inbound: []string{tunTag}}
 			ps.set(&fb, ids)
-			setAction(&fb, d.DefaultOutbound)
+			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, groups)
 			p.rules = append(p.rules, fb)
-			ref(d.DefaultOutbound)
-			mirrors = append(mirrors, mirror{src: setD, fallback: d.DefaultOutbound})
+			ref(d.DefaultOutbound, d.BackupOutbounds...)
+			mirrors = append(mirrors, mirror{src: setD, fallback: d.DefaultOutbound, fallbackBackups: d.BackupOutbounds})
 		}
 	}
 
@@ -181,8 +187,8 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			gr := gr
 			scope := sbRule{Inbound: []string{tunTag}}
 			setLAN(&scope)
-			p.rules = append(p.rules, scopedRule(scope, gr))
-			ref(gr.Outbound)
+			p.rules = append(p.rules, scopedRule(scope, gr, groups))
+			ref(gr.Outbound, gr.Backups...)
 			addGeo(gr)
 			mirrors = append(mirrors, mirror{src: setLAND, rule: &gr})
 		}
@@ -203,7 +209,16 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 	// (dns-via-relay-N, detour relay-N).
 	usedNodes := map[int64]bool{}
 	usedRelays := map[int64]bool{}
-	server := func(ref model.OutboundRef) string {
+	// v0.16: a target with 备用节点 resolves through its failover selector
+	// (dns-via-fo-…, detour fo-…), so DNS follows the active member and
+	// never falls back to dns-direct when every member is down.
+	usedGroups := map[string]bool{}
+	server := func(ref model.OutboundRef, backups []model.OutboundRef) string {
+		if len(backups) > 0 && ref.IsExit() {
+			tag := groups.routeTag(ref, backups)
+			usedGroups[tag] = true
+			return "dns-via-" + tag
+		}
 		if id, ok := ref.NodeID(); ok {
 			usedNodes[id] = true
 			return dnsViaTag(id)
@@ -234,13 +249,13 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			if !ok {
 				continue // nothing domain-shaped to match before resolution
 			}
-			r.Action, r.Server = "route", server(m.rule.Outbound)
+			r.Action, r.Server = "route", server(m.rule.Outbound, m.rule.Backups)
 			p.dnsRules = append(p.dnsRules, r)
 		default:
 			// Fallback: node → resolve through it; direct/block → dns-direct
 			// (also stops later layers' DNS rules from applying to this
 			// source, mirroring the route fallback).
-			r := sbDNSRule{Inbound: []string{tunTag}, Action: "route", Server: server(m.fallback)}
+			r := sbDNSRule{Inbound: []string{tunTag}, Action: "route", Server: server(m.fallback, m.fallbackBackups)}
 			m.src(&r)
 			p.dnsRules = append(p.dnsRules, r)
 		}
@@ -266,6 +281,14 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 	}
 	for _, id := range rids {
 		vias = append(vias, via{dnsViaRelayTag(id), relayTag(id)})
+	}
+	gtags := make([]string, 0, len(usedGroups))
+	for tag := range usedGroups {
+		gtags = append(gtags, tag)
+	}
+	slices.Sort(gtags)
+	for _, tag := range gtags {
+		vias = append(vias, via{"dns-via-" + tag, tag})
 	}
 	for _, x := range vias {
 		srv, err := remoteDNSServer(g.RemoteDNS, x.tag, x.detour)

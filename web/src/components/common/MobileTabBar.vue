@@ -3,11 +3,13 @@ import { EllipsisOutlined } from '@antdv-next/icons'
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import MoreSheet from './MoreSheet.vue'
-import { useNav } from './nav'
+import { navAriaLabel, useNav } from './nav'
 
-/** Phone bottom tabs: 首页 / 设备 / 节点 / 服务器 / 旁路由 / 更多 (sheet with everything else). */
-const { items, active } = useNav()
-const tabs = computed(() => items.value.filter(i => i.group === 'main' && i.tab !== false))
+/**
+ * Phone bottom tabs: 首页 / 设备 / [旁路由, only while it is on] / 节点 / 服务器 / 更多 (sheet with
+ * everything else). 更多 gets a warn dot when an item inside it needs attention.
+ */
+const { tabs, active, moreAttention } = useNav()
 const moreActive = computed(() => !tabs.value.some(t => t.name === active.value))
 const moreOpen = ref(false)
 </script>
@@ -21,6 +23,7 @@ const moreOpen = ref(false)
       class="sy-tb-item"
       :class="{ 'sy-tb-item--on': active === t.name }"
       :aria-current="active === t.name ? 'page' : undefined"
+      :aria-label="navAriaLabel(t)"
     >
       <span class="sy-tb-icon">
         <component :is="t.icon" />
@@ -28,8 +31,11 @@ const moreOpen = ref(false)
       </span>
       <span class="sy-tb-label">{{ t.short ?? t.label }}</span>
     </RouterLink>
-    <button type="button" class="sy-tb-item" :class="{ 'sy-tb-item--on': moreActive }" aria-haspopup="dialog" @click="moreOpen = true">
-      <span class="sy-tb-icon"><EllipsisOutlined /></span>
+    <button type="button" class="sy-tb-item" :class="{ 'sy-tb-item--on': moreActive }" aria-haspopup="dialog" :aria-label="moreAttention ? '更多，有需要处理的项目' : '更多'" @click="moreOpen = true">
+      <span class="sy-tb-icon">
+        <EllipsisOutlined />
+        <span v-if="moreAttention" class="sy-tb-dot sy-tone-warn" aria-hidden="true" />
+      </span>
       <span class="sy-tb-label">更多</span>
     </button>
     <MoreSheet v-model:open="moreOpen" />

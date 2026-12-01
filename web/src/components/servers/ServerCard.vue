@@ -8,12 +8,12 @@ import DeployProgress from '@/components/relays/DeployProgress.vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
-import { formatBytes } from '@/utils/gateway'
 import { relativeTime } from '@/utils/cards'
-import { formatTime } from '@/utils/format'
+import { formatBytes, formatTime } from '@/utils/format'
 import { relayCardState } from '@/utils/relay'
 import { expiryBadge } from '@/utils/serverInfo'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChips } from '@/utils/servers'
+import { levelTone, modeSuffix, quotaLevelFor, warnPercentsOf } from '@/utils/traffic'
 
 /** One of 我的服务器: role chips (出口 · N 个协议 / 中转), status, per-protocol delay, 有改动未部署. */
 const props = defineProps<{
@@ -71,10 +71,17 @@ const traffic = computed(() => {
     return null
   if (!u.statsEnabled)
     return { text: '用量统计已关闭', tone: 'text-sy-faint' }
-  const used = formatBytes(u.periodTraffic)
-  const quota = u.trafficQuotaGb ? ` / ${u.trafficQuotaGb} GB` : ''
-  const over = u.trafficQuotaGb > 0 && u.projected > u.trafficQuotaGb * 1024 ** 3
-  return { text: `本期流量 ${used}${quota}${u.lastError ? ' · 采集失败' : ''}`, tone: over || u.lastError ? 'text-sy-warn' : 'text-sy-muted' }
+  // v0.16: periodUsed is counted by 计费方式 (only outbound for e.g. Google Cloud)
+  const usedBytes = u.periodUsed ?? u.periodTraffic
+  const used = formatBytes(usedBytes)
+  const quotaBytes = u.trafficQuotaGb * 1024 ** 3
+  const quota = u.trafficQuotaGb ? ` / ${u.trafficQuotaGb} GB${modeSuffix(u.trafficMode)}` : ''
+  const over = u.trafficQuotaGb > 0 && u.projected > quotaBytes
+  const level = u.level ?? (quotaBytes ? quotaLevelFor((usedBytes / quotaBytes) * 100, warnPercentsOf(u.warnPercents), over) : 'ok')
+  const tone = levelTone(level)
+  const cls = u.lastError || tone === 'warn' ? 'text-sy-warn' : tone === 'bad' ? 'text-sy-bad' : 'text-sy-muted'
+  const pct = quotaBytes ? ` · ${Math.min(999, Math.round((usedBytes / quotaBytes) * 100))}%` : ''
+  return { text: `本期流量 ${used}${quota}${pct}${u.lastError ? ' · 采集失败' : ''}`, tone: cls }
 })
 
 const menuItems = computed(() => [
@@ -154,8 +161,8 @@ function onMenu({ key }: { key: string | number }) {
       </div>
       <div v-if="traffic" class="sy-row text-body-sm" :class="traffic.tone">
         <span class="truncate">{{ traffic.text }}</span>
-        <RouterLink :to="{ name: 'usage' }" class="text-caption ml-auto flex-none">
-          用量
+        <RouterLink :to="{ name: 'usage', query: { tab: 'servers' } }" class="text-caption ml-auto flex-none">
+          流量与用量
         </RouterLink>
       </div>
       <div v-if="!deployed && !busy" class="text-body-sm text-sy-muted">

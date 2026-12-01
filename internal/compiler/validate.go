@@ -63,6 +63,29 @@ func (v *validator) checkRef(where string, r model.OutboundRef, nodes map[int64]
 	}
 }
 
+// checkBackups (v0.16) validates a 备用节点 list: structure first
+// (model.BackupProblem, reported alone), then existence of each entry. A
+// backup relay without the relay role is reported by the relay emission pass
+// (the referenced pass marks backups like primaries).
+func (v *validator) checkBackups(where string, primary model.OutboundRef, backups []model.OutboundRef, nodes map[int64]model.Node) {
+	if msg := model.BackupProblem(primary, backups); msg != "" {
+		v.add("%s: %s", where, msg)
+		return
+	}
+	for i, b := range backups {
+		if id, ok := b.NodeID(); ok {
+			if _, exists := nodes[id]; !exists {
+				v.add("%s: 备用节点 %d 引用的节点 #%d 不存在", where, i+1, id)
+			}
+		}
+		if id, ok := b.RelayID(); ok {
+			if _, exists := v.relays[id]; !exists {
+				v.add("%s: 备用节点 %d 引用的中转机 #%d 不存在", where, i+1, id)
+			}
+		}
+	}
+}
+
 func (v *validator) validateSettings(s model.Settings, nodes map[int64]model.Node) {
 	if net.ParseIP(s.ProxyListen) == nil {
 		v.add("设置: 监听地址 %q 不是合法 IP", s.ProxyListen)
@@ -111,6 +134,7 @@ func (v *validator) validateDevices(all, enabled []model.Device, nodes map[int64
 			v.add("%s: %s", dl, msg)
 		}
 		v.checkRef(dl+" 默认出口", d.DefaultOutbound, nodes)
+		v.checkBackups(dl+" 默认出口", d.DefaultOutbound, d.BackupOutbounds, nodes)
 		for i, r := range d.Rules {
 			if !r.Enabled {
 				continue

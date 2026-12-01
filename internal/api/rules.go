@@ -194,10 +194,15 @@ func (s *Server) handleEffectiveRules(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"rules":              model.EffectiveRules(d, nodes, global),
 		"defaultOutbound":    d.DefaultOutbound,
 		"inheritNodeRules":   d.InheritNodeRules,
 		"inheritGlobalRules": d.InheritGlobalRules,
-	})
+	}
+	// v0.16: the default outbound's 备用节点; omitted when there are none.
+	if len(d.BackupOutbounds) > 0 {
+		body["backupOutbounds"] = d.BackupOutbounds
+	}
+	writeJSON(w, http.StatusOK, body)
 }

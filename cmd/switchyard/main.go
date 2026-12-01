@@ -210,17 +210,26 @@ Flags:
 		if err := rt.Start(ctx); err != nil && !errors.Is(err, runtime.ErrUnavailable) {
 			log.Error("start previous config", "err", err)
 		}
+		// v0.16 备用节点: keep failover working for that config's selectors.
+		srv.FailoverFromRunningConfig()
 	}
 
 	// Device online state (GET /api/devices/activity); stops with ctx.
 	go srv.RunActivityPoller(ctx)
 	// Relay (中转机) health checks; also resets relays left "deploying".
 	go srv.RunRelayHealth(ctx)
+	// v0.16 备用节点: keeps each failover selector on its highest-priority
+	// healthy member (switches through the Clash API, never restarts).
+	go srv.RunFailover(ctx)
 	// v0.10: usage pulls from servers, external subscription refreshes.
 	go srv.RunUsagePuller(ctx)
 	go srv.RunExternalRefresh(ctx)
 	// 检查版本 every 6 hours; optional auto-upgrade between 03:00 and 05:00.
 	go srv.RunUpgradeCheck(ctx)
+	// v0.16 实时推送 (/api/live sockets; closes them when ctx ends) and this
+	// host's own NIC traffic (本机流量).
+	go srv.RunLive(ctx)
+	go srv.RunHostTraffic(ctx)
 
 	hs := &http.Server{
 		Addr:              *listen,
@@ -228,6 +237,8 @@ Flags:
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
+	// Hijacked WebSocket connections are not closed by Shutdown.
+	hs.RegisterOnShutdown(srv.CloseLive)
 	errc := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", *listen, "version", version)
@@ -273,6 +284,10 @@ Flags:
 	if subSrv != nil {
 		_ = subSrv.Shutdown(sctx)
 	}
+	// v0.16: persist the traffic counted since the last flush.
+	fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
+	srv.FlushTraffic(fctx)
+	fcancel()
 	return result
 }
 

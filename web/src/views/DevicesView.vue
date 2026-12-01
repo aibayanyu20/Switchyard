@@ -10,6 +10,7 @@ import DeviceList from '@/components/devices/DeviceList.vue'
 import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import LoadError from '@/components/ui/LoadError.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useNow } from '@/composables/useNow'
@@ -29,7 +30,7 @@ const ui = useUiStore()
 const statusStore = useStatusStore()
 const devicesStore = useDevicesStore()
 const nodesStore = useNodesStore()
-const { devices, loading, loaded } = storeToRefs(devicesStore)
+const { devices, loading, loaded, error } = storeToRefs(devicesStore)
 const activity = useDeviceActivity(10_000)
 const now = useNow()
 
@@ -74,7 +75,9 @@ const filtered = computed(() => {
       || [...(d.sourceIps ?? []), ...(d.sourceMacs ?? [])].some(x => x.toLowerCase().includes(kw))),
   )
 })
-const isEmpty = computed(() => loaded.value && !loading.value && devices.value.length === 0)
+// v0.16: a failed load is not an empty list (LoadError instead of 「还没有设备」)
+const loadFailed = computed(() => !!error.value && !loaded.value)
+const isEmpty = computed(() => loaded.value && !error.value && !loading.value && devices.value.length === 0)
 const gatewayOn = computed(() => !!statusStore.status?.gateway?.enabled)
 
 async function toggle(d: Device, enabled: boolean) {
@@ -95,7 +98,7 @@ async function remove(d: Device) {
   const ok = await confirm({
     title: `删除设备「${d.name}」？`,
     content: '它将无法再连接代理，旁路由流量会按陌生设备处理。这一步不能撤销。',
-    okText: '删除',
+    okText: '删除设备',
     danger: true,
   })
   if (!ok)
@@ -150,7 +153,7 @@ function customize(c: DiscoveredClient) {
           全部检测
         </a-button>
       </template>
-      <template v-if="!isEmpty" #primary>
+      <template v-if="!isEmpty && !loadFailed" #primary>
         <a-button type="primary" @click="ui.openAddDevice()">
           <template #icon>
             <PlusOutlined />
@@ -162,15 +165,14 @@ function customize(c: DiscoveredClient) {
 
     <DiscoveredClients v-if="gatewayOn" :devices="devices" hide-when-empty :limit="6" @added="d => devicesStore.upsert(d)" @customize="customize" />
 
-    <section v-if="isEmpty" class="sy-dv-empty">
-      <EmptyState :icon="LaptopOutlined" title="还没有设备" description="添加手机、电脑或电视，让它们通过 Switchyard 上网">
-        <template #action>
-          <a-button type="primary" size="large" @click="ui.openAddDevice()">
-            添加设备
-          </a-button>
-        </template>
-      </EmptyState>
-    </section>
+    <LoadError v-if="loadFailed" title="设备列表加载失败" :message="error" :loading="loading" @retry="devicesStore.load()" />
+    <EmptyState v-else-if="isEmpty" framed :icon="LaptopOutlined" title="还没有设备" description="添加手机、电脑或电视，让它们通过 Switchyard 上网">
+      <template #action>
+        <a-button type="primary" size="large" @click="ui.openAddDevice()">
+          添加设备
+        </a-button>
+      </template>
+    </EmptyState>
     <template v-else>
       <div class="sy-dv-bar">
         <a-segmented v-model:value="filter" :options="FILTERS" class="sy-dv-filter" />
@@ -200,12 +202,6 @@ function customize(c: DiscoveredClient) {
 </template>
 
 <style scoped>
-.sy-dv-empty {
-  padding: 32px 16px;
-  border: 1px solid var(--sy-line);
-  border-radius: var(--sy-radius-lg);
-  background: var(--sy-surface);
-}
 .sy-dv-bar {
   display: flex;
   flex-wrap: wrap;

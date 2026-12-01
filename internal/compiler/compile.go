@@ -209,6 +209,13 @@ type sbCacheFile struct {
 // ---------------------------------------------------------------------------
 
 func compile(in Input) ([]byte, error) {
+	out, _, err := compileFull(in)
+	return out, err
+}
+
+// compileFull compiles in and also returns the failover selectors (v0.16)
+// the config contains, sorted by tag (nil when none).
+func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 	relaysByID := make(map[int64]model.Relay, len(in.Relays))
 	for _, r := range in.Relays {
 		relaysByID[r.ID] = r
@@ -250,9 +257,11 @@ func compile(in Input) ([]byte, error) {
 		emitted[i] = emittedByID[d.ID]
 	}
 
+	// v0.16 failover selectors, recorded as the routes are built.
+	groups := failoverGroups{}
 	var gw *gatewayPlan
 	if gwActive {
-		gw = planGateway(v, in, emittedByID, nodesByID)
+		gw = planGateway(v, in, emittedByID, nodesByID, groups)
 	}
 
 	dnsServers, err := buildDNS(s.DNSDirect)
@@ -275,8 +284,14 @@ func compile(in Input) ([]byte, error) {
 	markRef(s.RuleSetDetour)
 	for i, d := range devices {
 		markRef(d.DefaultOutbound)
+		for _, b := range d.BackupOutbounds {
+			markRef(b) // v0.16: backups are emitted even when disabled
+		}
 		for _, r := range emitted[i] {
 			markRef(r.Outbound)
+			for _, b := range r.Backups {
+				markRef(b)
+			}
 		}
 	}
 	if gw != nil {
@@ -371,7 +386,7 @@ func compile(in Input) ([]byte, error) {
 	}
 
 	if len(v.problems) > 0 {
-		return nil, &ValidationError{Problems: v.problems}
+		return nil, nil, &ValidationError{Problems: v.problems}
 	}
 
 	dl := newDownloadClients(s.RuleSetDetour)
@@ -438,10 +453,10 @@ func compile(in Input) ([]byte, error) {
 					rules = append(rules, sbRule{Inbound: []string{inboundTag}, AuthUser: []string{d.Username}, Action: "sniff"})
 					sniffed = true
 				}
-				rules = append(rules, buildRule(d.Username, r))
+				rules = append(rules, buildRule(d.Username, r, groups))
 			}
 			fb := sbRule{AuthUser: []string{d.Username}}
-			setAction(&fb, d.DefaultOutbound)
+			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, groups)
 			rules = append(rules, fb)
 		}
 		rules = append(rules, sbRule{Inbound: []string{inboundTag}, Action: "reject"})
@@ -452,7 +467,7 @@ func compile(in Input) ([]byte, error) {
 		gw.apply(&cfg)
 	} else if in.Gateway.DNSFallback != "" {
 		if a, err := netip.ParseAddr(in.Gateway.DNSFallback); err != nil || !a.IsValid() || a.IsUnspecified() || a.IsLoopback() {
-			return nil, &ValidationError{Problems: []string{fmt.Sprintf("旁路由 DNS 兜底地址 %q 无效", in.Gateway.DNSFallback)}}
+			return nil, nil, &ValidationError{Problems: []string{fmt.Sprintf("旁路由 DNS 兜底地址 %q 无效", in.Gateway.DNSFallback)}}
 		} else {
 			cfg.Inbounds = append(cfg.Inbounds, sbInbound{Type: "direct", Tag: GatewayDNSFallbackTag,
 				Listen: a.Unmap().String(), ListenPort: 53})
@@ -469,18 +484,29 @@ func compile(in Input) ([]byte, error) {
 		cfg.Experimental = &sbExperimental{CacheFile: sbCacheFile{Enabled: true, Path: "cache.db"}}
 	}
 
+	// v0.16: one selector per distinct failover member list, after the
+	// nodes and relays (every member is emitted: backups are referenced).
+	fgList := groups.list()
+	for _, fg := range fgList {
+		raw, err := json.Marshal(selectorOutbound(fg))
+		if err != nil {
+			return nil, nil, err
+		}
+		cfg.Outbounds = append(cfg.Outbounds, raw)
+	}
+
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(cfg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return buf.Bytes(), nil
+	return buf.Bytes(), fgList, nil
 }
 
-func buildRule(username string, r model.Rule) sbRule {
-	return scopedRule(sbRule{AuthUser: []string{username}}, r)
+func buildRule(username string, r model.Rule, g failoverGroups) sbRule {
+	return scopedRule(sbRule{AuthUser: []string{username}}, r, g)
 }
 
 // lowerAll lowercases domain matcher values: sing-box lowercases the

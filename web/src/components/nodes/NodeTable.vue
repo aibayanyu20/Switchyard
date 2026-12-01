@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { TableProps } from 'antdv-next'
 import type { NodeGroup } from './nodeUtils'
-import type { Node } from '@/api/types'
+import type { Node, NodeLiveStat } from '@/api/types'
 import { BranchesOutlined, DeleteOutlined, EditOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 import { selectAllState, toggleIds } from '@/utils/cards'
 import { confirm } from '@/utils/feedback'
-import { formatTime, hostPort } from '@/utils/format'
+import { formatBytes, formatRate, formatTime, hostPort } from '@/utils/format'
+import { nodeRef, todayTotal } from '@/utils/traffic'
 import { useRelaysStore } from '@/stores/relays'
 import NodeTags from './NodeTags.vue'
 import { sourceLabel } from './nodeUtils'
@@ -15,7 +16,17 @@ import RelayBadge from './RelayBadge.vue'
 import ExtSubBadge from './ExtSubBadge.vue'
 import ServerBadge from './ServerBadge.vue'
 
-const props = defineProps<{ nodes: Node[], loading: boolean, busyId: number | null, testing: Set<number>, advanced?: boolean, groups?: NodeGroup<Node>[] }>()
+const props = defineProps<{
+  nodes: Node[]
+  loading: boolean
+  busyId: number | null
+  testing: Set<number>
+  advanced?: boolean
+  groups?: NodeGroup<Node>[]
+  /** v0.16 live per-node stats (ref → stat), pushed */
+  live?: Record<string, NodeLiveStat> | null
+}>()
+const liveOf = (n: Node) => props.live?.[nodeRef(n.id)]
 const selected = defineModel<number[]>('selected', { required: true })
 const emit = defineEmits<{
   edit: [node: Node]
@@ -40,6 +51,13 @@ const columns: TableProps<Node>['columns'] = [
     key: 'latency',
     width: 110,
     sorter: (a, b) => lat(a) - lat(b),
+  },
+  {
+    title: '实时 / 今日',
+    key: 'traffic',
+    width: 150,
+    align: 'right',
+    sorter: (a, b) => todayTotal(liveOf(a)) - todayTotal(liveOf(b)),
   },
   { title: '启用', key: 'enabled', width: 70 },
   { title: '', key: 'actions', width: 150, align: 'right' },
@@ -82,8 +100,9 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
     row-key="id"
     :row-selection="rowSelection"
     :pagination="{ defaultPageSize: 50, showSizeChanger: true, hideOnSinglePage: true }"
-    :scroll="{ x: 900 }"
-    size="middle"
+    :scroll="{ x: 1040 }"
+    size="small"
+    sticky
   >
     <template #bodyCell="{ column, record }">
       <template v-if="column.key === 'name'">
@@ -107,6 +126,18 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
         <a-tooltip :title="latencyTip(record)">
           <span><LatencyBadge :ms="record.latencyMs" :testing="testing.has(record.id)" /></span>
         </a-tooltip>
+      </template>
+      <template v-else-if="column.key === 'traffic'">
+        <div v-if="liveOf(record)" class="mono sy-ntb-traffic">
+          <div v-if="liveOf(record)!.downRate || liveOf(record)!.upRate">
+            <span class="sy-ntb-down"><span aria-hidden="true">↓</span><span class="sr-only">下载</span>{{ formatRate(liveOf(record)!.downRate) }}</span>
+            <span class="sy-ntb-up"> <span aria-hidden="true">↑</span><span class="sr-only">上传</span>{{ formatRate(liveOf(record)!.upRate) }}</span>
+          </div>
+          <div class="text-sy-faint">
+            {{ formatBytes(todayTotal(liveOf(record))) }}
+          </div>
+        </div>
+        <span v-else class="text-sy-faint">—</span>
       </template>
       <template v-else-if="column.key === 'enabled'">
         <a-switch size="small" :checked="record.enabled" :loading="busyId === record.id" :aria-label="`启用 ${record.name}`" @change="(v: unknown) => emit('toggle', record, !!v)" />
@@ -138,3 +169,9 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
     </template>
   </a-table>
 </template>
+
+<style scoped>
+.sy-ntb-traffic { font-size: 12px; line-height: 18px; white-space: nowrap; }
+.sy-ntb-down { color: var(--sy-down, var(--sy-accent)); }
+.sy-ntb-up { color: var(--sy-up, var(--sy-signal)); }
+</style>

@@ -4,7 +4,10 @@ import type { RouteLocationRaw } from 'vue-router'
 import type { Tone } from '@/utils/status'
 import { RouterLink } from 'vue-router'
 
-/** Small number tile; with `to` the whole tile is a link. */
+/**
+ * Small number tile; with `to` the whole tile is a link.
+ * Optional (v0.16): `compact` = 12px padding and an 18px value (dense KPI rows on phones).
+ */
 defineProps<{
   label: string
   value: string | number
@@ -12,11 +15,12 @@ defineProps<{
   tone?: Tone
   to?: RouteLocationRaw
   icon?: Component
+  compact?: boolean
 }>()
 </script>
 
 <template>
-  <component :is="to ? RouterLink : 'div'" :to="to" class="sy-st" :class="[tone ? `sy-tone-${tone}` : '', { 'sy-st--link': to }]">
+  <component :is="to ? RouterLink : 'div'" :to="to" class="sy-st" :class="[tone ? `sy-tone-${tone}` : '', { 'sy-st--link': to, 'sy-st--compact': compact }]">
     <div class="sy-st-head">
       <span class="text-body-sm sy-st-label">{{ label }}</span>
       <component :is="icon" v-if="icon" class="sy-st-icon" aria-hidden="true" />
@@ -63,6 +67,13 @@ defineProps<{
 .sy-st-value {
   font-size: 22px;
   color: var(--tone, var(--sy-fg));
+}
+.sy-st--compact {
+  padding: 12px;
+}
+.sy-st--compact .sy-st-value {
+  font-size: 18px;
+  line-height: 26px;
 }
 .sy-st-sub {
   color: var(--sy-faint);

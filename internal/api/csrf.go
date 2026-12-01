@@ -42,15 +42,31 @@ func csrfGuard(next http.Handler) http.Handler {
 	})
 }
 
-func csrfProblem(r *http.Request) string {
+// checkOrigin runs the Sec-Fetch-Site and Origin checks. requireOrigin
+// (v0.16 WebSocket upgrades, which are GETs a cross-site page can open
+// with the cookie attached) also rejects a request without Origin: every
+// browser sends it on a WebSocket handshake.
+func checkOrigin(r *http.Request, requireOrigin bool) string {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
 		return "跨站请求被拒绝"
 	}
-	if origin := r.Header.Get("Origin"); origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host == "" || !originHostAllowed(r, u.Host) {
-			return "跨站请求被拒绝（Origin 与 Host 不一致）"
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		if requireOrigin {
+			return "跨站请求被拒绝（缺少 Origin）"
 		}
+		return ""
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || !originHostAllowed(r, u.Host) {
+		return "跨站请求被拒绝（Origin 与 Host 不一致）"
+	}
+	return ""
+}
+
+func csrfProblem(r *http.Request) string {
+	if msg := checkOrigin(r, false); msg != "" {
+		return msg
 	}
 	ct := r.Header.Get("Content-Type")
 	if ct == "" {

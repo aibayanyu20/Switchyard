@@ -253,13 +253,14 @@ func (s *Server) evaluateUsage(ctx context.Context) {
 	s.mu.Unlock()
 	s.evaluateServers(ctx, now)
 	s.evaluateServerExpiry(ctx, now)
+	s.evaluateQuotas(ctx) // v0.16: server + host traffic quotas, then push alerts
 	if changed {
 		s.pushServers("用量检查（配额 / 到期）")
 	}
 }
 
 func (s *Server) evaluateServers(ctx context.Context, now time.Time) {
-	targets, extras, err := s.usageTargets(ctx)
+	targets, _, err := s.usageTargets(ctx)
 	if err != nil {
 		return
 	}
@@ -278,30 +279,7 @@ func (s *Server) evaluateServers(ctx context.Context, now time.Time) {
 		} else {
 			_ = s.st.ClearAlert(ctx, "agent_stale", ref)
 		}
-		e := extras[r.ID]
-		if e.TrafficQuotaGB > 0 {
-			rd := e.TrafficResetDay
-			if rd < 1 {
-				rd = 1
-			}
-			start := periodStartFor(now, rd)
-			end := start.AddDate(0, 1, 0)
-			used, _ := s.st.ServerTrafficSince(ctx, start)
-			quota := int64(e.TrafficQuotaGB) << 30
-			el := now.Sub(start).Hours()
-			proj := float64(used[r.ID])
-			if el > 24 {
-				proj = float64(used[r.ID]) / el * end.Sub(start).Hours()
-			}
-			switch {
-			case float64(used[r.ID]) >= 0.9*float64(quota):
-				_ = s.st.RaiseAlert(ctx, "server_quota", ref, model.AlertCrit, fmt.Sprintf("服务器「%s」本月流量已用 %s / %d GB", r.Name, humanBytes(used[r.ID]), e.TrafficQuotaGB))
-			case proj > float64(quota):
-				_ = s.st.RaiseAlert(ctx, "server_quota", ref, model.AlertWarn, fmt.Sprintf("服务器「%s」按目前速度，本月预计用 %s，会超过套餐 %d GB", r.Name, humanBytes(int64(proj)), e.TrafficQuotaGB))
-			default:
-				_ = s.st.ClearAlert(ctx, "server_quota", ref)
-			}
-		}
+		// v0.16: the traffic quota (server_quota) is evaluateServerQuotas'.
 		for _, sp := range r.Inbounds {
 			if sp.TLSMode != "acme" || sp.Domain == "" || sp.Security != "tls" {
 				continue
@@ -533,18 +511,27 @@ func (s *Server) subscriberServerSeries(ctx context.Context, id int64, rg usageR
 }
 
 type usageServerRow struct {
-	ID              int64      `json:"id"`
-	Name            string     `json:"name"`
-	StatsEnabled    bool       `json:"statsEnabled"`
-	TrafficQuotaGB  int        `json:"trafficQuotaGb"`
-	TrafficResetDay int        `json:"trafficResetDay"`
-	PeriodStart     time.Time  `json:"periodStart"`
-	PeriodTraffic   int64      `json:"periodTraffic"`
-	Projected       int64      `json:"projected"`
-	RangeUsers      int64      `json:"rangeUsers"` // subscriber + owner traffic in the range
-	LastOKAt        *time.Time `json:"lastOkAt"`
-	LastError       string     `json:"lastError"`
-	CertNotAfter    *time.Time `json:"certNotAfter"`
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	StatsEnabled    bool      `json:"statsEnabled"`
+	TrafficQuotaGB  int       `json:"trafficQuotaGb"`
+	TrafficResetDay int       `json:"trafficResetDay"`
+	TrafficMode     string    `json:"trafficMode"`
+	WarnPercents    []int     `json:"warnPercents"`
+	PeriodStart     time.Time `json:"periodStart"`
+	PeriodEnd       time.Time `json:"periodEnd"`
+	PeriodRx        int64     `json:"periodRx"`
+	PeriodTx        int64     `json:"periodTx"`
+	PeriodUsed      int64     `json:"periodUsed"` // by trafficMode
+	Pct             float64   `json:"pct"`
+	Level           string    `json:"level"`
+	// PeriodTraffic equals PeriodUsed (v0.16: counted by trafficMode).
+	PeriodTraffic int64      `json:"periodTraffic"`
+	Projected     int64      `json:"projected"`
+	RangeUsers    int64      `json:"rangeUsers"` // subscriber + owner traffic in the range
+	LastOKAt      *time.Time `json:"lastOkAt"`
+	LastError     string     `json:"lastError"`
+	CertNotAfter  *time.Time `json:"certNotAfter"`
 }
 
 func (s *Server) handleUsageServers(w http.ResponseWriter, r *http.Request) {
@@ -559,6 +546,7 @@ func (s *Server) handleUsageServers(w http.ResponseWriter, r *http.Request) {
 	extras, _ := s.st.GetServerExtras(ctx)
 	cursors, _ := s.st.UsageCursors(ctx)
 	byServer, _ := s.st.UsageTotals(ctx, rg.From, "server")
+	sc := splitCache{s: s}
 	out := []usageServerRow{}
 	for _, x := range rls {
 		if !x.IsExit() {
@@ -566,19 +554,17 @@ func (s *Server) handleUsageServers(w http.ResponseWriter, r *http.Request) {
 		}
 		e, ok := extras[x.ID]
 		if !ok {
-			e = store.ServerExtras{TrafficResetDay: 1, StatsEnabled: true}
+			e = store.DefaultServerExtras()
 		}
-		rd := e.TrafficResetDay
-		if rd < 1 {
-			rd = 1
-		}
-		start := periodStartFor(now, rd)
-		used, _ := s.st.ServerTrafficSince(ctx, start)
-		row := usageServerRow{ID: x.ID, Name: x.Name, StatsEnabled: e.StatsEnabled, TrafficQuotaGB: e.TrafficQuotaGB, TrafficResetDay: rd,
-			PeriodStart: start, PeriodTraffic: used[x.ID], RangeUsers: byServer[x.ID][0] + byServer[x.ID][1]}
-		if el := now.Sub(start).Hours(); el > 24 {
-			row.Projected = int64(float64(used[x.ID]) / el * start.AddDate(0, 1, 0).Sub(start).Hours())
-		}
+		qs := serverQuotaSettings(e)
+		start, _ := periodFor(now, qs.ResetDay)
+		v := sc.get(ctx, start)[x.ID]
+		q := computeQuota(now, qs, v[0], v[1])
+		row := usageServerRow{ID: x.ID, Name: x.Name, StatsEnabled: e.StatsEnabled, TrafficQuotaGB: e.TrafficQuotaGB,
+			TrafficResetDay: max(e.TrafficResetDay, 1), TrafficMode: q.Mode, WarnPercents: q.WarnPcts,
+			PeriodStart: q.PeriodStart, PeriodEnd: q.PeriodEnd, PeriodRx: q.Rx, PeriodTx: q.Tx, PeriodUsed: q.Used,
+			Pct: q.Pct, Level: q.Level, PeriodTraffic: q.Used, Projected: q.Projected,
+			RangeUsers: byServer[x.ID][0] + byServer[x.ID][1]}
 		if c, ok := cursors[x.ID]; ok {
 			row.LastOKAt, row.LastError = c.LastOKAt, c.LastError
 		}
@@ -657,4 +643,5 @@ func (s *Server) handleResolveAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+	s.publishAlertsIfChanged(ctxNoCancel(r))
 }

@@ -183,6 +183,16 @@ var migrations = []string{
 	// referenced server is refused (relayRefParts).
 	`ALTER TABLE external_subs ADD COLUMN fetch_server_id INTEGER;
 	ALTER TABLE external_subs ADD COLUMN nodes_relay_id INTEGER;`,
+	// v0.16: 备用节点 (ordered failover members after the primary), JSON
+	// arrays of canonical refs ("[]" = none). Deleting a node / relay used
+	// as a backup is refused like a primary reference.
+	`ALTER TABLE devices      ADD COLUMN backup_outbounds TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE rules        ADD COLUMN backups TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE node_rules   ADD COLUMN backups TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE global_rules ADD COLUMN backups TEXT NOT NULL DEFAULT '[]';`,
+	// v0.16: gateway / per-node / this host's NIC traffic (traffic.go) and
+	// the server quota counting mode + warning thresholds.
+	migrationV18,
 }
 
 const (
@@ -505,7 +515,7 @@ func (s *Store) listNodes(ctx context.Context) ([]model.Node, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rrows, err := tx.QueryContext(ctx, `SELECT id, node_id, enabled, match, outbound, note
+	rrows, err := tx.QueryContext(ctx, `SELECT id, node_id, enabled, match, outbound, note, backups
 		FROM node_rules ORDER BY node_id, position, id`)
 	if err != nil {
 		return nil, err
@@ -541,7 +551,7 @@ func getNodeQ(ctx context.Context, q queryer, id int64) (model.Node, error) {
 	if err != nil {
 		return n, err
 	}
-	n.Rules, err = loadRuleList(ctx, q, `SELECT id, node_id, enabled, match, outbound, note
+	n.Rules, err = loadRuleList(ctx, q, `SELECT id, node_id, enabled, match, outbound, note, backups
 		FROM node_rules WHERE node_id=? ORDER BY position, id`, id)
 	return n, err
 }
@@ -626,71 +636,20 @@ func (s *Store) deleteNode(ctx context.Context, id int64) error {
 		if exists == 0 {
 			return fmt.Errorf("%w: node %d", ErrNotFound, id)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT name, default_outbound FROM devices WHERE default_outbound LIKE 'node:%'
-			UNION ALL SELECT d.name, r.outbound FROM devices d JOIN rules r ON r.device_id = d.id WHERE r.outbound LIKE 'node:%'`)
+		match := func(r string) bool { return refersTo(r, id) }
+		// Devices (default outbound, 备用节点, rules); a device referring
+		// only through 备用节点 is named with （备用）.
+		names, err := deviceRefNames(ctx, tx, "node:%", match)
 		if err != nil {
 			return err
 		}
-		seen := map[string]bool{}
-		var names []string
-		for rows.Next() {
-			var nm, out string
-			if err := rows.Scan(&nm, &out); err != nil {
-				rows.Close()
-				return err
-			}
-			if refersTo(out, id) && !seen[nm] {
-				seen[nm] = true
-				names = append(names, nm)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		sort.Strings(names)
 		// Other nodes' rules (the node's own rules cascade away with it).
-		nrows, err := tx.QueryContext(ctx, `SELECT n.id, n.name, r.outbound FROM nodes n
-			JOIN node_rules r ON r.node_id = n.id WHERE n.id <> ? AND r.outbound LIKE 'node:%'
-			ORDER BY n.id`, id)
+		nodeNames, err := nodeRuleRefOwners(ctx, tx, "node:%", id, match)
 		if err != nil {
 			return err
 		}
-		seenNode := map[int64]bool{}
-		var nodeNames []string
-		for nrows.Next() {
-			var nid int64
-			var nm, out string
-			if err := nrows.Scan(&nid, &nm, &out); err != nil {
-				nrows.Close()
-				return err
-			}
-			if refersTo(out, id) && !seenNode[nid] {
-				seenNode[nid] = true
-				nodeNames = append(nodeNames, nm)
-			}
-		}
-		nrows.Close()
-		if err := nrows.Err(); err != nil {
-			return err
-		}
-		inGlobal := false
-		grows, err := tx.QueryContext(ctx, `SELECT outbound FROM global_rules WHERE outbound LIKE 'node:%'`)
+		inGlobal, err := globalRulesRefer(ctx, tx, "node:%", match)
 		if err != nil {
-			return err
-		}
-		for grows.Next() {
-			var out string
-			if err := grows.Scan(&out); err != nil {
-				grows.Close()
-				return err
-			}
-			if refersTo(out, id) {
-				inGlobal = true
-			}
-		}
-		grows.Close()
-		if err := grows.Err(); err != nil {
 			return err
 		}
 		st, err := getSettingsQ(ctx, tx)
@@ -743,7 +702,7 @@ func (s *Store) setNodeLatency(ctx context.Context, id int64, ms int) error {
 // ---------------------------------------------------------------------------
 
 const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at, last_check,
-	inherit_node_rules, inherit_global_rules, excluded_global`
+	inherit_node_rules, inherit_global_rules, excluded_global, backup_outbounds`
 
 func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	var (
@@ -754,12 +713,14 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 		lastCheck          sql.NullString
 		inhNode, inhGlobal int
 		excluded           string
+		backups            string
 	)
 	if err := sc.Scan(&d.ID, &d.Name, &d.Note, &access, &d.Username, &d.Password, &defOut,
-		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal, &excluded); err != nil {
+		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal, &excluded, &backups); err != nil {
 		return d, err
 	}
 	d.ExcludedGlobalRules = decodeIDs(excluded)
+	d.BackupOutbounds = decodeRefs(backups)
 	if lastCheck.Valid && lastCheck.String != "" {
 		var c model.DeviceCheck
 		// A corrupt value is treated as "never checked" rather than
@@ -781,7 +742,7 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	return d, nil
 }
 
-// scanRule scans (id, owner_id, enabled, match, outbound, note); owner is the
+// scanRule scans (id, owner_id, enabled, match, outbound, note, backups); owner is the
 // device or node id (the caller selects a constant for global rules).
 func scanRule(sc interface{ Scan(...any) error }) (int64, model.Rule, error) {
 	var (
@@ -790,12 +751,14 @@ func scanRule(sc interface{ Scan(...any) error }) (int64, model.Rule, error) {
 		enabled  int
 		match    string
 		outbound string
+		backups  string
 	)
-	if err := sc.Scan(&r.ID, &devID, &enabled, &match, &outbound, &r.Note); err != nil {
+	if err := sc.Scan(&r.ID, &devID, &enabled, &match, &outbound, &r.Note, &backups); err != nil {
 		return 0, r, err
 	}
 	r.Enabled = enabled != 0
 	r.Outbound = model.OutboundRef(outbound)
+	r.Backups = decodeRuleRefs(backups)
 	if err := json.Unmarshal([]byte(match), &r.Match); err != nil {
 		return 0, r, fmt.Errorf("rule %d: bad match JSON: %w", r.ID, err)
 	}
@@ -803,7 +766,7 @@ func scanRule(sc interface{ Scan(...any) error }) (int64, model.Rule, error) {
 }
 
 func loadRules(ctx context.Context, q queryer, deviceID int64) ([]model.Rule, error) {
-	return loadRuleList(ctx, q, `SELECT id, device_id, enabled, match, outbound, note
+	return loadRuleList(ctx, q, `SELECT id, device_id, enabled, match, outbound, note, backups
 		FROM rules WHERE device_id=? ORDER BY position, id`, deviceID)
 }
 
@@ -851,7 +814,7 @@ func (s *Store) listDevices(ctx context.Context) ([]model.Device, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rrows, err := tx.QueryContext(ctx, `SELECT id, device_id, enabled, match, outbound, note
+	rrows, err := tx.QueryContext(ctx, `SELECT id, device_id, enabled, match, outbound, note, backups
 		FROM rules ORDER BY device_id, position, id`)
 	if err != nil {
 		return nil, err
@@ -969,20 +932,20 @@ func getDeviceQ(ctx context.Context, q queryer, id int64) (model.Device, error) 
 }
 
 func insertRules(ctx context.Context, tx *sql.Tx, deviceID int64, rules []model.Rule) error {
-	return insertRuleList(ctx, tx, `INSERT INTO rules(device_id, position, enabled, match, outbound, note)
-		VALUES (?,?,?,?,?,?)`, &deviceID, rules)
+	return insertRuleList(ctx, tx, `INSERT INTO rules(device_id, position, enabled, match, outbound, note, backups)
+		VALUES (?,?,?,?,?,?,?)`, &deviceID, rules)
 }
 
 // insertRuleList inserts rules in order. With owner != nil the statement takes
-// (owner, position, enabled, match, outbound, note); otherwise it takes
-// (position, enabled, match, outbound, note).
+// (owner, position, enabled, match, outbound, note, backups); otherwise it
+// takes (position, enabled, match, outbound, note, backups).
 func insertRuleList(ctx context.Context, tx *sql.Tx, stmt string, owner *int64, rules []model.Rule) error {
 	for i, r := range rules {
 		m, err := json.Marshal(r.Match)
 		if err != nil {
 			return err
 		}
-		args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note}
+		args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note, encodeRefs(r.Backups)}
 		if owner != nil {
 			args = append([]any{*owner}, args...)
 		}
@@ -999,10 +962,11 @@ func (s *Store) createDevice(ctx context.Context, d model.Device) (model.Device,
 		t := fmtTime(now())
 		res, err := tx.ExecContext(ctx, `INSERT INTO devices
 			(name, note, access, username, password, default_outbound, enabled, created_at, updated_at,
-			 inherit_node_rules, inherit_global_rules, excluded_global)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 inherit_node_rules, inherit_global_rules, excluded_global, backup_outbounds)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
-			b2i(d.Enabled), t, t, b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules))
+			b2i(d.Enabled), t, t, b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules),
+			encodeRefs(d.BackupOutbounds))
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -1026,9 +990,11 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 	var result model.Device
 	err := s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE devices SET name=?, note=?, access=?, username=?, password=?,
-			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, excluded_global=?, updated_at=? WHERE id=?`,
+			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, excluded_global=?,
+			backup_outbounds=?, updated_at=? WHERE id=?`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
-			b2i(d.Enabled), b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules), fmtTime(now()), d.ID)
+			b2i(d.Enabled), b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules),
+			encodeRefs(d.BackupOutbounds), fmtTime(now()), d.ID)
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -1376,12 +1342,12 @@ func (s *Store) setNodeRules(ctx context.Context, nodeID int64, rules []model.Ru
 		if _, err := tx.ExecContext(ctx, `DELETE FROM node_rules WHERE node_id=?`, nodeID); err != nil {
 			return err
 		}
-		if err := insertRuleList(ctx, tx, `INSERT INTO node_rules(node_id, position, enabled, match, outbound, note)
-			VALUES (?,?,?,?,?,?)`, &nodeID, rules); err != nil {
+		if err := insertRuleList(ctx, tx, `INSERT INTO node_rules(node_id, position, enabled, match, outbound, note, backups)
+			VALUES (?,?,?,?,?,?,?)`, &nodeID, rules); err != nil {
 			return err
 		}
 		var err error
-		result, err = loadRuleList(ctx, tx, `SELECT id, node_id, enabled, match, outbound, note
+		result, err = loadRuleList(ctx, tx, `SELECT id, node_id, enabled, match, outbound, note, backups
 			FROM node_rules WHERE node_id=? ORDER BY position, id`, nodeID)
 		return err
 	})
@@ -1390,7 +1356,7 @@ func (s *Store) setNodeRules(ctx context.Context, nodeID int64, rules []model.Ru
 
 // globalRulesQuery returns the global rules in evaluation order: every
 // 前置 rule (stage "pre") first, then the 后置 ones, each by position.
-const globalRulesQuery = `SELECT id, enabled, match, outbound, note, stage FROM global_rules
+const globalRulesQuery = `SELECT id, enabled, match, outbound, note, stage, backups FROM global_rules
 	ORDER BY CASE stage WHEN 'pre' THEN 0 ELSE 1 END, position, id`
 
 func loadGlobalRules(ctx context.Context, q queryer) ([]model.Rule, error) {
@@ -1405,11 +1371,13 @@ func loadGlobalRules(ctx context.Context, q queryer) ([]model.Rule, error) {
 			r                      model.Rule
 			enabled                int
 			match, outbound, stage string
+			backups                string
 		)
-		if err := rows.Scan(&r.ID, &enabled, &match, &outbound, &r.Note, &stage); err != nil {
+		if err := rows.Scan(&r.ID, &enabled, &match, &outbound, &r.Note, &stage, &backups); err != nil {
 			return nil, err
 		}
 		r.Enabled, r.Outbound = enabled != 0, model.OutboundRef(outbound)
+		r.Backups = decodeRuleRefs(backups)
 		if stage == model.StagePre {
 			r.Stage = model.StagePre
 		}
@@ -1441,6 +1409,162 @@ func decodeIDs(s string) []int64 {
 		out = []int64{}
 	}
 	return out
+}
+
+// encodeRefs (v0.16) stores a 备用节点 list as a JSON array of canonical
+// refs; "[]" when empty.
+func encodeRefs(refs []model.OutboundRef) string {
+	if len(refs) == 0 {
+		return "[]"
+	}
+	out := make([]model.OutboundRef, len(refs))
+	for i, r := range refs {
+		out[i] = canonRef(r)
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
+// decodeRefs decodes a stored 备用节点 list; never nil (devices).
+func decodeRefs(s string) []model.OutboundRef {
+	out := []model.OutboundRef{}
+	_ = json.Unmarshal([]byte(s), &out)
+	if out == nil {
+		out = []model.OutboundRef{}
+	}
+	return out
+}
+
+// decodeRuleRefs is decodeRefs for rules: nil when empty, so the rule JSON
+// (omitempty) is unchanged when no backups are set.
+func decodeRuleRefs(s string) []model.OutboundRef {
+	if s == "" || s == "[]" {
+		return nil
+	}
+	out := decodeRefs(s)
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// refScan (v0.16) is one stored reference holder: its primary ref and its
+// encoded 备用节点 list.
+type refScan struct {
+	primary string
+	backups string
+}
+
+// refKind reports how a holder refers to a target: primary, only through
+// its backups, or not at all.
+func (h refScan) refKind(match func(string) bool) (primary, backup bool) {
+	if match(h.primary) {
+		return true, false
+	}
+	for _, b := range decodeRefs(h.backups) {
+		if match(string(b)) {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// deviceRefNames (v0.16) returns the sorted names of devices whose default
+// outbound, 备用节点 or rules (outbound or backups) refer to a ref match
+// accepts. like is the LIKE prefilter for the primary ("node:%"). A device
+// that refers to it only through 备用节点 gets the suffix （备用）.
+func deviceRefNames(ctx context.Context, tx *sql.Tx, like string, match func(string) bool) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name, default_outbound, backup_outbounds FROM devices
+			WHERE default_outbound LIKE ?1 OR backup_outbounds <> '[]'
+		UNION ALL SELECT d.name, r.outbound, r.backups FROM devices d JOIN rules r ON r.device_id = d.id
+			WHERE r.outbound LIKE ?1 OR r.backups <> '[]'`, like)
+	if err != nil {
+		return nil, err
+	}
+	type how struct{ primary, backup bool }
+	found := map[string]*how{}
+	for rows.Next() {
+		var nm string
+		var h refScan
+		if err := rows.Scan(&nm, &h.primary, &h.backups); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		p, b := h.refKind(match)
+		if !p && !b {
+			continue
+		}
+		e := found[nm]
+		if e == nil {
+			e = &how{}
+			found[nm] = e
+		}
+		e.primary = e.primary || p
+		e.backup = e.backup || b
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(found))
+	for nm := range found {
+		names = append(names, nm)
+	}
+	sort.Strings(names)
+	for i, nm := range names {
+		if !found[nm].primary {
+			names[i] = nm + "（备用）"
+		}
+	}
+	return names, nil
+}
+
+// nodeRuleRefOwners (v0.16) returns the names of nodes (other than skip, in
+// id order) whose rules refer to a ref match accepts, as outbound or backup.
+func nodeRuleRefOwners(ctx context.Context, tx *sql.Tx, like string, skip int64, match func(string) bool) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT n.id, n.name, r.outbound, r.backups FROM nodes n
+		JOIN node_rules r ON r.node_id = n.id WHERE n.id <> ?2 AND (r.outbound LIKE ?1 OR r.backups <> '[]')
+		ORDER BY n.id`, like, skip)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[int64]bool{}
+	var names []string
+	for rows.Next() {
+		var nid int64
+		var nm string
+		var h refScan
+		if err := rows.Scan(&nid, &nm, &h.primary, &h.backups); err != nil {
+			return nil, err
+		}
+		if p, b := h.refKind(match); (p || b) && !seen[nid] {
+			seen[nid] = true
+			names = append(names, nm)
+		}
+	}
+	return names, rows.Err()
+}
+
+// globalRulesRefer (v0.16) reports whether any global rule refers to a ref
+// match accepts, as outbound or backup.
+func globalRulesRefer(ctx context.Context, tx *sql.Tx, like string, match func(string) bool) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT outbound, backups FROM global_rules WHERE outbound LIKE ?1 OR backups <> '[]'`, like)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	in := false
+	for rows.Next() {
+		var h refScan
+		if err := rows.Scan(&h.primary, &h.backups); err != nil {
+			return false, err
+		}
+		if p, b := h.refKind(match); p || b {
+			in = true
+		}
+	}
+	return in, rows.Err()
 }
 
 // setGlobalRules replaces the global list. v0.11: a rule sent with the id of
@@ -1477,11 +1601,11 @@ func (s *Store) setGlobalRules(ctx context.Context, rules []model.Rule) ([]model
 			if r.Stage == model.StagePre {
 				stage = model.StagePre
 			}
-			args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note, stage}
-			q := `INSERT INTO global_rules(position, enabled, match, outbound, note, stage) VALUES (?,?,?,?,?,?)`
+			args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note, stage, encodeRefs(r.Backups)}
+			q := `INSERT INTO global_rules(position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?)`
 			if r.ID > 0 && old[r.ID] && !used[r.ID] {
 				used[r.ID] = true
-				q = `INSERT INTO global_rules(id, position, enabled, match, outbound, note, stage) VALUES (?,?,?,?,?,?,?)`
+				q = `INSERT INTO global_rules(id, position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?,?)`
 				args = append([]any{r.ID}, args...)
 			}
 			if _, err := tx.ExecContext(ctx, q, args...); err != nil {

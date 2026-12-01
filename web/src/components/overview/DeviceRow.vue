@@ -3,8 +3,10 @@ import type { Device, DeviceActivity } from '@/api/types'
 import { ApartmentOutlined, LaptopOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
-import { detectMode, routeExit, routeSentence } from '@/components/onboarding/onboarding'
+import FailoverTags from '@/components/common/FailoverTags.vue'
+import { detectMode, routeBackups, routeExit, routeSentence } from '@/components/onboarding/onboarding'
 import { useNodesStore } from '@/stores/nodes'
+import { speedActive, speedPair } from '@/utils/speed'
 import { deviceTone } from '@/utils/status'
 
 /** One line in 首页 「我的设备」: name · status · how it goes out · 检测. */
@@ -18,6 +20,11 @@ const route = computed(() => {
   return routeSentence(detectMode(d.rules, d.defaultOutbound), exit ? nodesStore.label(exit) : '')
 })
 const gateway = computed(() => props.device.access === 'gateway')
+/** v0.16: current speed while the device has traffic */
+const speed = computed(() => speedActive(props.activity) ? speedPair(props.activity) : null)
+/** v0.16: 「当前使用：备用1 · B」 when the exit has failed over */
+const exitRef = computed(() => routeExit(props.device.rules, props.device.defaultOutbound))
+const exitBackups = computed(() => routeBackups(props.device.rules, props.device.defaultOutbound, props.device.backupOutbounds))
 </script>
 
 <template>
@@ -29,7 +36,12 @@ const gateway = computed(() => props.device.access === 'gateway')
     <RouterLink :to="{ name: 'device', params: { id: device.id } }" class="sy-dr-main">
       <span class="sy-dr-name">{{ device.name }}</span>
       <span class="text-caption sy-dr-route">{{ route }}</span>
+      <FailoverTags v-if="exitBackups.length" :primary="exitRef" :backups="exitBackups" active-only class="sy-dr-fo" />
     </RouterLink>
+    <span v-if="speed" class="text-caption sy-dr-speed" aria-label="当前网速">
+      <span class="sy-dr-down">↓ {{ speed.down }}</span>
+      <span>↑ {{ speed.up }}</span>
+    </span>
     <StatusBadge :tone="tone.tone" :label="tone.label" variant="dot" :pulse="tone.tone === 'ok'" class="sy-dr-status" />
     <RouterLink :to="{ name: 'device', params: { id: device.id }, query: { tab: 'connect' } }" class="text-body-sm sy-dr-check">
       检测
@@ -86,10 +98,27 @@ const gateway = computed(() => props.device.access === 'gateway')
 .sy-dr-status {
   flex: none;
 }
+.sy-dr-fo {
+  align-self: flex-start;
+  margin-top: 2px;
+}
 .sy-dr-check {
   flex: none;
 }
+.sy-dr-speed {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  color: var(--sy-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sy-dr-down {
+  color: var(--sy-fg);
+}
 @media (max-width: 479px) {
   .sy-dr-status { display: none; }
+  .sy-dr-speed { display: none; }
 }
 </style>

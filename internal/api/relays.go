@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -725,35 +724,7 @@ func relayRefMessage(id int64, devs []model.Device, nodes []model.Node, global [
 		got, ok := r.RelayID()
 		return ok && got == id
 	}
-	var names []string
-	for _, d := range devs {
-		used := refers(d.DefaultOutbound)
-		for _, r := range d.Rules {
-			used = used || refers(r.Outbound)
-		}
-		if used {
-			names = append(names, d.Username)
-		}
-	}
-	sort.Strings(names)
-	var parts []string
-	if len(names) > 0 {
-		parts = append(parts, "设备 "+strings.Join(names, ", "))
-	}
-	for _, n := range nodes {
-		for _, r := range n.Rules {
-			if refers(r.Outbound) {
-				parts = append(parts, "「节点 "+n.Name+" 的规则」")
-				break
-			}
-		}
-	}
-	for _, r := range global {
-		if refers(r.Outbound) {
-			parts = append(parts, "「全局规则」")
-			break
-		}
-	}
+	parts := ruleRefParts(refers, 0, devs, nodes, global)
 	if slices.ContainsFunc(st.RuleSetDownloadRefs(), refers) {
 		parts = append(parts, "设置「规则集下载出口」")
 	}

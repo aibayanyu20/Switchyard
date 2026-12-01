@@ -21,6 +21,23 @@ import (
 
 var errUnavailable = errors.New("sing-box binary not available")
 
+// ErrDelayFailed (v0.16) is wrapped by Delay when the Clash API answered
+// that the test itself failed or timed out (HTTP 503 / 504): the outbound
+// is unusable right now. Transport errors (API down, sing-box restarting)
+// are not wrapped, so callers can tell "member dead" from "cannot ask".
+var ErrDelayFailed = errors.New("delay test failed")
+
+// delayFailedError keeps the delay error text unchanged while matching
+// ErrDelayFailed.
+type delayFailedError struct{ msg string }
+
+func (e delayFailedError) Error() string        { return e.msg }
+func (e delayFailedError) Is(target error) bool { return target == ErrDelayFailed }
+
+// ErrNoSuchProxy (v0.16) is returned by Proxy / SelectProxy when the
+// running config has no outbound with that tag (HTTP 404).
+var ErrNoSuchProxy = errors.New("no such proxy")
+
 const (
 	configName      = "config.json"
 	checkConfigName = "config.check.json"
@@ -417,6 +434,10 @@ func delayAt(ctx context.Context, api, secret, tag, testURL string, timeout time
 		if msg == "" {
 			msg = resp.Status
 		}
+		if resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+			// Same text as before; errors.Is(err, ErrDelayFailed) holds.
+			return 0, delayFailedError{fmt.Sprintf("delay test %q: %s", tag, msg)}
+		}
 		return 0, fmt.Errorf("delay test %q: %s", tag, msg)
 	}
 	if r.Delay <= 0 {
@@ -425,6 +446,84 @@ func delayAt(ctx context.Context, api, secret, tag, testURL string, timeout time
 		return 1, nil
 	}
 	return r.Delay, nil
+}
+
+// clashCall sends one Clash API request with the manager's secret and a
+// short timeout; it returns the status and (limited) body.
+func (m *Manager) clashCall(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+m.opts.ClashAPI+path, rd)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	m.auth(req)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	return resp.StatusCode, b, nil
+}
+
+// clashMessage returns the Clash API error message of body, else status.
+func clashMessage(status int, body []byte) string {
+	var r struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &r)
+	if r.Message != "" {
+		return r.Message
+	}
+	if t := strings.TrimSpace(string(body)); t != "" {
+		return t
+	}
+	return http.StatusText(status)
+}
+
+func (m *Manager) selectProxy(ctx context.Context, group, member string) error {
+	body, _ := json.Marshal(map[string]string{"name": member})
+	status, b, err := m.clashCall(ctx, http.MethodPut, "/proxies/"+url.PathEscape(group), body)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNoContent, http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("select %q in %q: %w", member, group, ErrNoSuchProxy)
+	}
+	return fmt.Errorf("select %q in %q: %s", member, group, clashMessage(status, b))
+}
+
+func (m *Manager) proxy(ctx context.Context, group string) (string, []string, error) {
+	status, b, err := m.clashCall(ctx, http.MethodGet, "/proxies/"+url.PathEscape(group), nil)
+	if err != nil {
+		return "", nil, err
+	}
+	switch status {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return "", nil, fmt.Errorf("proxy %q: %w", group, ErrNoSuchProxy)
+	default:
+		return "", nil, fmt.Errorf("proxy %q: %s", group, clashMessage(status, b))
+	}
+	var r struct {
+		Now string   `json:"now"`
+		All []string `json:"all"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return "", nil, fmt.Errorf("proxy %q: %w", group, err)
+	}
+	return r.Now, r.All, nil
 }
 
 // ---------------------------------------------------------------------------

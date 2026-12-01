@@ -4,7 +4,8 @@
 
 import type { Device, ExplainLayer, Node, OutboundRef, Rule, RuleSource } from '../api/types.ts'
 import type { RulePack } from './presets.ts'
-import { decodeMatchJson, matchToTree, treeToMatch } from './ruleTree.ts'
+import { isExitRef, MAX_BACKUPS } from './failover.ts'
+import { decodeMatchJson, matchToTree, ruleWarnings, treeToMatch } from './ruleTree.ts'
 
 /** Where a rule list lives / which editor is open. */
 export type RuleContext = 'device' | 'node' | 'global'
@@ -85,7 +86,8 @@ export function uncertainNotes(reason: string | null | undefined): string[] {
 
 /** Rule list as editable JSON: ids are server-assigned, so they are left out. */
 export function rulesToJson(rules: readonly Rule[]): string {
-  const plain = rules.map(r => ({ enabled: r.enabled, match: r.match, outbound: r.outbound, note: r.note }))
+  // v0.16: backups only when set, so lists without 备用节点 read exactly as before
+  const plain = rules.map(r => ({ enabled: r.enabled, match: r.match, outbound: r.outbound, ...(r.backups?.length ? { backups: r.backups } : {}), note: r.note }))
   return JSON.stringify(plain, null, 2)
 }
 
@@ -101,6 +103,245 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/** v0.16: one structured problem of a rule document (path into the parsed value) */
+export interface RuleValueProblem {
+  severity: 'error' | 'warning'
+  message: string
+  /** e.g. ['rules', 2, 'match', 'port', 0]; [] = the whole document */
+  path: (string | number)[]
+  /** 0-based rule index in the document, null for document-level problems */
+  ruleIndex: number | null
+  /** the problem is about a key itself (unknown field), not its value */
+  onKey?: boolean
+}
+
+export interface RulesValueOptions {
+  /**
+   * v0.16 code mode: the editor scope. When set, the stricter document checks apply:
+   * top level must be `rules` (or a bare list), rule-level unknown keys warn, `stage`
+   * is checked (global only), invert-only matches and blocking rule warnings are errors.
+   */
+  scope?: RuleContext
+  nodeIds?: ReadonlySet<number>
+  relayIds?: ReadonlySet<number>
+  ruleSets?: readonly string[]
+  /** device rules: reached through 旁路由 / has a proxy account (ruleWarnings) */
+  gateway?: boolean
+  proxy?: boolean
+}
+
+/** rule-level keys the server understands (`id` is ignored) */
+export const RULE_KEYS: readonly string[] = ['note', 'enabled', 'stage', 'match', 'outbound', 'backups', 'id']
+
+const QUOTED_RE = /[“"]([^”"]+)[”"]/g
+
+/** every [path, value] in a raw match (keys and list items), depth first */
+function matchPaths(raw: unknown, base: (string | number)[], out: { path: (string | number)[], key: string, value: unknown }[] = []) {
+  if (!isObj(raw))
+    return out
+  for (const [k, v] of Object.entries(raw)) {
+    out.push({ path: [...base, k], key: k, value: v })
+    if (k === 'logical' && isObj(v)) {
+      for (const lk of Object.keys(v))
+        out.push({ path: [...base, k, lk], key: lk, value: v[lk] })
+      if (Array.isArray(v.rules))
+        v.rules.forEach((c, i) => matchPaths(c, [...base, k, 'rules', i], out))
+    }
+    else if (Array.isArray(v)) {
+      v.forEach((x, i) => out.push({ path: [...base, k, i], key: String(i), value: x }))
+    }
+  }
+  return out
+}
+
+/**
+ * Best-effort location of a match problem (decodeMatchJson / treeToMatch return plain
+ * sentences): the quoted value or key it names, else the key it starts with, else `match`.
+ */
+function locateMatchProblem(raw: unknown, base: (string | number)[], msg: string): { path: (string | number)[], onKey?: boolean } {
+  const all = matchPaths(raw, base)
+  for (const q of msg.matchAll(QUOTED_RE)) {
+    const token = q[1]!
+    const val = all.find(e => (typeof e.value === 'string' || typeof e.value === 'number') && String(e.value) === token)
+    if (val)
+      return { path: val.path }
+    const key = all.find(e => e.key === token && typeof e.path[e.path.length - 1] === 'string')
+    if (key)
+      return { path: key.path, onKey: true }
+  }
+  for (const e of all) {
+    if (typeof e.path[e.path.length - 1] === 'string' && (msg.startsWith(`${e.key} `) || msg.startsWith(`${e.key}：`)))
+      return { path: e.path, onKey: true }
+  }
+  if (/组合|logical/.test(msg)) {
+    const l = all.find(e => e.key === 'logical')
+    if (l)
+      return { path: l.path, onKey: true }
+  }
+  if (/规则集/.test(msg)) {
+    const l = all.find(e => e.key === 'ruleSet')
+    if (l)
+      return { path: l.path, onKey: true }
+  }
+  return { path: base, onKey: true }
+}
+
+/**
+ * v0.16 structured core of the rule list checks (JSON mode, YAML / JSON code mode): the
+ * same checks the form does, as {path, message, severity}. The server stays the
+ * authority (e.g. for regexes). `rules` is null when there is any error.
+ * Accepts a bare list, {rules: [...]}, or null / undefined (no rules).
+ */
+export function validateRulesValue(data: unknown, o: RulesValueOptions = {}): { rules: Rule[] | null, problems: RuleValueProblem[] } {
+  const strict = o.scope !== undefined
+  const problems: RuleValueProblem[] = []
+  const err = (message: string, path: (string | number)[], ruleIndex: number | null, onKey?: boolean) =>
+    problems.push({ severity: 'error', message, path, ruleIndex, ...(onKey ? { onKey } : {}) })
+  const warn = (message: string, path: (string | number)[], ruleIndex: number | null, onKey?: boolean) =>
+    problems.push({ severity: 'warning', message, path, ruleIndex, ...(onKey ? { onKey } : {}) })
+
+  let base: (string | number)[] = []
+  if (isObj(data)) {
+    if (strict) {
+      for (const k of Object.keys(data)) {
+        if (k !== 'rules')
+          err(`顶层只能有 rules，不认识 "${k}"`, [k], null, true)
+      }
+      if (!('rules' in data)) {
+        if (!problems.length)
+          err('顶层要写 rules:，下面列出规则', [], null)
+        return { rules: null, problems }
+      }
+      data = data.rules
+      base = ['rules']
+    }
+    else if ('rules' in data) {
+      data = data.rules
+      base = ['rules']
+    }
+  }
+  if (data === null || data === undefined)
+    return { rules: problems.length ? null : [], problems }
+  if (!Array.isArray(data)) {
+    err(strict ? 'rules 应该是一个列表（每条规则以 - 开头）' : '最外层应该是规则数组 [...]，或 {"rules": [...]}', base, null)
+    return { rules: null, problems }
+  }
+  if (data.length > MAX_RULES)
+    err(`规则太多：最多 ${MAX_RULES} 条，现在 ${data.length} 条`, base, null)
+
+  const rules: Rule[] = []
+  data.forEach((raw, i) => {
+    const at = [...base, i]
+    if (!isObj(raw)) {
+      err('每条规则应该是一个对象 {...}', at, i)
+      return
+    }
+    if (strict) {
+      for (const k of Object.keys(raw)) {
+        if (!RULE_KEYS.includes(k))
+          warn(`不认识的字段 "${k}"，保存时会被忽略`, [...at, k], i, true)
+      }
+    }
+    const outbound = raw.outbound
+    if (typeof outbound !== 'string' || !OUTBOUND_RE.test(outbound)) {
+      err('outbound 应为 "direct"、"block"、"drop"、"node:<编号>" 或 "relay:<编号>"', 'outbound' in raw ? [...at, 'outbound'] : at, i)
+    }
+    else {
+      const id = nodeIdOf(outbound)
+      if (o.nodeIds && id !== null && !o.nodeIds.has(id))
+        err(`节点 #${id} 不存在`, [...at, 'outbound'], i)
+      const rid = /^relay:(\d+)$/.exec(outbound)
+      if (o.relayIds && rid && !o.relayIds.has(Number(rid[1])))
+        err(`中转机 #${rid[1]} 不存在`, [...at, 'outbound'], i)
+    }
+    // v0.16 备用节点: node:/relay: only, never the main exit, no repeats, at most MAX_BACKUPS
+    let backups: OutboundRef[] = []
+    if (raw.backups !== undefined && raw.backups !== null) {
+      const bp = [...at, 'backups']
+      if (!Array.isArray(raw.backups) || raw.backups.some(b => typeof b !== 'string' || !isExitRef(b))) {
+        err('backups 应为 ["node:<编号>", "relay:<编号>", …]', bp, i)
+      }
+      else if (raw.backups.length) {
+        const list = raw.backups as OutboundRef[]
+        if (typeof outbound !== 'string' || !isExitRef(outbound))
+          err('只有走节点或中转机的规则才能设置备用节点（backups）', bp, i, true)
+        else if (list.includes(outbound))
+          err('备用节点不能和主节点相同', [...bp, list.indexOf(outbound)], i)
+        else if (new Set(list).size !== list.length)
+          err('备用节点有重复', [...bp, list.findIndex((b, j) => list.indexOf(b) !== j)], i)
+        else if (list.length > MAX_BACKUPS)
+          err(`备用节点最多 ${MAX_BACKUPS} 个`, bp, i, true)
+        list.forEach((b, j) => {
+          const id = nodeIdOf(b)
+          if (o.nodeIds && id !== null && !o.nodeIds.has(id))
+            err(`备用节点 #${id} 不存在`, [...bp, j], i)
+          const rid = /^relay:(\d+)$/.exec(b)
+          if (o.relayIds && rid && !o.relayIds.has(Number(rid[1])))
+            err(`备用中转机 #${rid[1]} 不存在`, [...bp, j], i)
+        })
+        backups = list
+      }
+    }
+    if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean' && !(strict && raw.enabled === null))
+      err('enabled 只能是 true 或 false', [...at, 'enabled'], i)
+    if (raw.note !== undefined && typeof raw.note !== 'string' && !(strict && raw.note === null))
+      err('note 应为文字', [...at, 'note'], i)
+    let stage: 'pre' | '' = ''
+    if (strict && raw.stage !== undefined && raw.stage !== null) {
+      if (o.scope !== 'global')
+        warn('只有全局规则有 stage，这里会被忽略', [...at, 'stage'], i, true)
+      else if (raw.stage === 'pre')
+        stage = 'pre'
+      else if (raw.stage !== '' && raw.stage !== 'post')
+        err('stage 只能是 pre 或不写', [...at, 'stage'], i)
+    }
+
+    const m = raw.match
+    const mp = [...at, 'match']
+    if (!isObj(m)) {
+      err('缺少 match 匹配条件', 'match' in raw ? mp : at, i)
+      return
+    }
+    if (strict && Object.keys(m).length && Object.keys(m).every(k => k === 'invert')) {
+      err('只有 invert 没有条件：至少要写一个匹配条件', [...mp, 'invert'], i, true)
+      return
+    }
+    const decodeProblems: string[] = []
+    const decoded = decodeMatchJson(m, decodeProblems)
+    for (const p of decodeProblems) {
+      const loc = locateMatchProblem(m, mp, p)
+      err(p, loc.path, i, loc.onKey)
+    }
+    if (!decoded)
+      return
+    const checked = treeToMatch(matchToTree(decoded), { ruleSets: o.ruleSets })
+    for (const p of checked.problems) {
+      const loc = locateMatchProblem(m, mp, p)
+      err(p, loc.path, i, loc.onKey)
+    }
+    if (!checked.match)
+      return
+    if (strict) {
+      for (const w of ruleWarnings(checked.match, { context: o.scope!, gateway: o.gateway, proxy: o.proxy })) {
+        if (w.level === 'error') {
+          const loc = locateMatchProblem(m, mp, w.text.includes('ICMP') ? '"icmp"' : w.text)
+          err(w.text, loc.path, i, loc.onKey)
+        }
+      }
+    }
+    rules.push({
+      id: 0,
+      enabled: raw.enabled === undefined || raw.enabled === null ? true : !!raw.enabled,
+      match: checked.match,
+      outbound: (typeof outbound === 'string' ? outbound : 'direct') as OutboundRef,
+      ...(backups.length ? { backups: [...backups] } : {}),
+      note: typeof raw.note === 'string' ? raw.note.trim() : '',
+      ...(strict && o.scope === 'global' && stage === 'pre' ? { stage } : {}),
+    })
+  })
+  return { rules: problems.some(p => p.severity === 'error') ? null : rules, problems }
+}
+
 /**
  * Parse the JSON editor text: an array of rules, or {"rules": [...]}.
  * `enabled` defaults to true, `note` to "". Reports problems as "#n: …" (1-based), the
@@ -108,11 +349,11 @@ function isObj(v: unknown): v is Record<string, unknown> {
  * `nodeIds`, when given, is the set of existing node ids for `node:<id>` outbounds;
  * `relayIds` (v0.7) the same for `relay:<id>`; `ruleSets` (v0.9) the known rule-set names.
  * v0.9: every condition of COND_META, `invert` and nested `logical` are accepted.
+ * v0.16: a thin wrapper over validateRulesValue.
  */
 export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, relayIds?: ReadonlySet<number>, ruleSets?: readonly string[]): JsonParseResult {
-  const problems: string[] = []
   if (!text.trim())
-    return { rules: [], problems }
+    return { rules: [], problems: [] }
   let data: unknown
   try {
     data = JSON.parse(text)
@@ -120,64 +361,11 @@ export function parseRulesJson(text: string, nodeIds?: ReadonlySet<number>, rela
   catch (e) {
     return { rules: [], problems: [`JSON 格式错误：${e instanceof Error ? e.message : String(e)}`] }
   }
-  if (isObj(data) && 'rules' in data)
-    data = data.rules
-  if (data === null)
-    return { rules: [], problems }
-  if (!Array.isArray(data))
-    return { rules: [], problems: ['最外层应该是规则数组 [...]，或 {"rules": [...]}'] }
-  if (data.length > MAX_RULES)
-    problems.push(`规则太多：最多 ${MAX_RULES} 条，现在 ${data.length} 条`)
-
-  const rules: Rule[] = []
-  data.forEach((raw, i) => {
-    const at = `#${i + 1}`
-    if (!isObj(raw)) {
-      problems.push(`${at}: 每条规则应该是一个对象 {...}`)
-      return
-    }
-    const outbound = raw.outbound
-    if (typeof outbound !== 'string' || !OUTBOUND_RE.test(outbound)) {
-      problems.push(`${at}: outbound 应为 "direct"、"block"、"drop"、"node:<编号>" 或 "relay:<编号>"`)
-    }
-    else {
-      const id = nodeIdOf(outbound)
-      if (nodeIds && id !== null && !nodeIds.has(id))
-        problems.push(`${at}: 节点 #${id} 不存在`)
-      const rid = /^relay:(\d+)$/.exec(outbound)
-      if (relayIds && rid && !relayIds.has(Number(rid[1])))
-        problems.push(`${at}: 中转机 #${rid[1]} 不存在`)
-    }
-    if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
-      problems.push(`${at}: enabled 只能是 true 或 false`)
-    if (raw.note !== undefined && typeof raw.note !== 'string')
-      problems.push(`${at}: note 应为文字`)
-
-    const m = raw.match
-    if (!isObj(m)) {
-      problems.push(`${at}: 缺少 match 匹配条件`)
-      return
-    }
-    const decodeProblems: string[] = []
-    const decoded = decodeMatchJson(m, decodeProblems)
-    for (const p of decodeProblems)
-      problems.push(`${at}: ${p}`)
-    if (!decoded)
-      return
-    const checked = treeToMatch(matchToTree(decoded), { ruleSets })
-    for (const p of checked.problems)
-      problems.push(`${at}: ${p}`)
-    if (!checked.match)
-      return
-    rules.push({
-      id: 0,
-      enabled: raw.enabled === undefined ? true : !!raw.enabled,
-      match: checked.match,
-      outbound: (typeof outbound === 'string' ? outbound : 'direct') as OutboundRef,
-      note: typeof raw.note === 'string' ? raw.note.trim() : '',
-    })
-  })
-  return { rules: problems.length ? [] : rules, problems }
+  const r = validateRulesValue(data, { nodeIds, relayIds, ruleSets })
+  const problems = r.problems
+    .filter(p => p.severity === 'error')
+    .map(p => (p.ruleIndex === null ? p.message : `#${p.ruleIndex + 1}: ${p.message}`))
+  return { rules: problems.length ? [] : r.rules ?? [], problems }
 }
 
 // ---------------------------------------------------------------------------
@@ -298,7 +486,7 @@ export function devicesOnNode<D extends Pick<Device, 'defaultOutbound'> & Inheri
  */
 export function layeredNodeRefs(
   nodes: readonly Pick<Node, 'id' | 'name' | 'rules'>[],
-  global: readonly Pick<Rule, 'outbound' | 'stage'>[] | null | undefined,
+  global: readonly Pick<Rule, 'outbound' | 'stage' | 'backups'>[] | null | undefined,
 ): Map<number, string[]> {
   const out = new Map<number, string[]>()
   const add = (id: number, who: string) => {
@@ -309,15 +497,20 @@ export function layeredNodeRefs(
   }
   for (const n of nodes) {
     for (const r of n.rules ?? []) {
-      const id = nodeIdOf(r.outbound)
-      if (id !== null && id !== n.id)
-        add(id, `节点 ${n.name} 的规则`)
+      // 备用节点 count too: the server refuses the delete for them as well.
+      for (const ref of [r.outbound, ...(r.backups ?? [])]) {
+        const id = nodeIdOf(ref)
+        if (id !== null && id !== n.id)
+          add(id, `节点 ${n.name} 的规则`)
+      }
     }
   }
   for (const r of global ?? []) {
-    const id = nodeIdOf(r.outbound)
-    if (id !== null)
-      add(id, isPreRule(r) ? '前置全局规则' : '全局规则')
+    for (const ref of [r.outbound, ...(r.backups ?? [])]) {
+      const id = nodeIdOf(ref)
+      if (id !== null)
+        add(id, isPreRule(r) ? '前置全局规则' : '全局规则')
+    }
   }
   return out
 }
@@ -376,7 +569,10 @@ export function deviceHighlightIndex(r: Pick<LayerHit, 'layer' | 'ruleIndex'>): 
  * unchanged list is not "dirty".
  */
 export function rulesSnapshot(rules: readonly Rule[]): string {
-  return JSON.stringify(rules.map(r => [r.enabled, r.outbound, r.note ?? '', canonicalMatch(r.match ?? {})]))
+  // v0.16: 备用节点 count only when set, so snapshots of lists without them are unchanged
+  return JSON.stringify(rules.map(r => r.backups?.length
+    ? [r.enabled, r.outbound, r.note ?? '', canonicalMatch(r.match ?? {}), r.backups]
+    : [r.enabled, r.outbound, r.note ?? '', canonicalMatch(r.match ?? {})]))
 }
 
 /** match with sorted keys and empty values dropped, recursively (logical children too) */

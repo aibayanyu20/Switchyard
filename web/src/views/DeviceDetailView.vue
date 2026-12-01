@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { DeviceCheckResult, ExplainResult, OutboundRef, Rule, RuleCheckFinding, RuleCheckRef } from '@/api/types'
 import { DeleteOutlined } from '@antdv-next/icons'
-import { computed, nextTick, ref, shallowRef, toRef, useTemplateRef, watch } from 'vue'
+import { computed, h, nextTick, ref, shallowRef, toRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { devicesApi } from '@/api'
+import { ApiError, devicesApi } from '@/api'
 import AccessCard from '@/components/device/AccessCard.vue'
 import ConnectGuide from '@/components/device/ConnectGuide.vue'
 import DeviceCheck from '@/components/device/DeviceCheck.vue'
@@ -12,12 +12,12 @@ import EffectiveRules from '@/components/device/EffectiveRules.vue'
 import GatewayAccessCard from '@/components/device/GatewayAccessCard.vue'
 import InheritRulesCard from '@/components/device/InheritRulesCard.vue'
 import RouteSummary from '@/components/device/RouteSummary.vue'
-import RuleEditor from '@/components/device/RuleEditor.vue'
 import RuleTester from '@/components/device/RuleTester.vue'
 import DeviceEditModal from '@/components/devices/DeviceEditModal.vue'
 import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
 import { deviceWorking } from '@/components/onboarding/onboarding'
 import RuleCheckPanel from '@/components/rules/RuleCheckPanel.vue'
+import RulesWorkbench from '@/components/rules/RulesWorkbench.vue'
 import DeviceRouteMap from '@/components/topology/DeviceRouteMap.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
@@ -26,19 +26,25 @@ import { useDevice } from '@/composables/useDevice'
 import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useSpeedHistory } from '@/composables/useSpeedHistory'
 import { useUndoToast } from '@/composables/useUndoToast'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useAdvanced, useAdvancedForced } from '@/stores/prefs'
 import { toDeviceCheck } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
-import { deviceHighlightIndex, inheritedCounts, toggleExcluded } from '@/utils/layers'
+import { deviceHighlightIndex, inheritedCounts, rulesSnapshot, toggleExcluded } from '@/utils/layers'
 import { RULE_PACKS } from '@/utils/presets'
 
 const props = defineProps<{ id: number }>()
 const { device, loading, notFound, set, update, saveRules, writeRoute, regeneratePassword, remove } = useDevice(toRef(props, 'id'))
-const activity = useDeviceActivity(10_000)
+// v0.16: 2 s refresh (?fast=1 lease) while this page is open, for the live speed
+const activity = useDeviceActivity(2_000, { fast: true })
 const act = computed(() => device.value ? activity.of(device.value.username) : undefined)
+const speedHistory = useSpeedHistory(
+  () => act.value ? { up: act.value.upRate ?? 0, down: act.value.downRate ?? 0, at: activity.data.value?.polledAt ?? null } : null,
+  () => props.id,
+)
 const route = useRoute()
 const router = useRouter()
 const mobile = useMediaQuery('(max-width: 767px)')
@@ -57,9 +63,9 @@ const inheritedText = computed(() => {
   const { pre, global } = inheritedSplit.value
   const parts: string[] = []
   if (pre)
-    parts.push(`${pre} 条前置（排在例外之前）`)
+    parts.push(`${pre} 条前置（排在这些规则之前）`)
   if (global)
-    parts.push(`${global} 条后置（排在例外之后）`)
+    parts.push(`${global} 条后置（排在这些规则之后）`)
   return `另外还有 ${parts.join('、')}全局规则对这台设备生效 →`
 })
 const proxy = computed(() => !!device.value && hasProxyAccess(device.value))
@@ -86,13 +92,21 @@ const advanced = useAdvanced(usesAdvanced)
 const forced = useAdvancedForced(usesAdvanced)
 
 // ---- tabs (?tab=) ----
-type Tab = 'connect' | 'route' | 'diagnose' | 'advanced'
+type Tab = 'connect' | 'route' | 'rules' | 'diagnose' | 'advanced'
+const ruleCount = computed(() => device.value?.rules?.length ?? 0)
 const tabs = computed(() => [
   { key: 'connect' as const, label: '接入' },
   { key: 'route' as const, label: '上网方式' },
+  { key: 'rules' as const, label: '分流规则', count: ruleCount.value },
   { key: 'diagnose' as const, label: '诊断' },
   ...(advanced.value ? [{ key: 'advanced' as const, label: '高级' }] : []),
 ])
+/** v0.16: 「分流规则 5」 count badge on the tab */
+const tabLabel = (t: { label: string, count?: number }) => t.count
+  ? h('span', { class: 'sy-dd-tab' }, [t.label, h('span', { 'class': 'sy-dd-count text-caption', 'aria-label': `${t.count} 条` }, String(t.count))])
+  : t.label
+const tabItems = computed(() => tabs.value.map(t => ({ key: t.key, label: tabLabel(t) })))
+const segOptions = computed(() => tabs.value.map(t => ({ label: t.count ? `${t.label} ${t.count}` : t.label, value: t.key })))
 /** 接入 until the device worked once, then 上网方式 */
 const defaultTab = computed<Tab>(() => device.value && deviceWorking(device.value, act.value) ? 'route' : 'connect')
 const tab = computed<Tab>({
@@ -104,11 +118,39 @@ const tab = computed<Tab>({
     void router.replace({ query: { ...route.query, tab: v } })
   },
 })
-// old links: /devices/:id#connect / #rules
-watch(() => route.hash, (h) => {
-  if (h === '#connect' || h === '#rules')
-    void router.replace({ query: { ...route.query, tab: h === '#rules' ? 'route' : 'connect' }, hash: '' })
+// old links: /devices/:id#connect / #rules (e.g. 线路图)
+watch(() => route.hash, (hash) => {
+  if (hash === '#connect' || hash === '#rules')
+    void router.replace({ query: { ...route.query, tab: hash === '#rules' ? 'rules' : 'connect' }, hash: '' })
 }, { immediate: true })
+
+// ---- 分流规则 tab (v0.16) ----
+const rulesEditor = useTemplateRef<InstanceType<typeof RulesWorkbench>>('rulesEditor')
+/** mounted on the first visit, then kept (v-show) so unsaved edits survive tab switches */
+const rulesMounted = ref(false)
+watch(tab, (t) => {
+  if (t === 'rules')
+    rulesMounted.value = true
+}, { immediate: true })
+/** ?view=code|visual (deep link); the workbench may refuse a switch and puts the old value back */
+const viewQuery = computed<'visual' | 'code' | undefined>({
+  get: () => (route.query.view === 'code' ? 'code' : route.query.view === 'visual' ? 'visual' : undefined),
+  set: (v) => { void router.replace({ query: { ...route.query, view: v } }) },
+})
+/** ?add=1 (「添加第一条」): focus the quick-add input once, then drop it from the URL */
+watch(() => [route.query.add, !!device.value, tab.value] as const, async ([add, ready, t]) => {
+  if (add === undefined || !ready || t !== 'rules')
+    return
+  const { add: _drop, ...rest } = route.query
+  void router.replace({ query: rest })
+  await nextTick()
+  setTimeout(() => rulesEditor.value?.focusInput(), 0)
+}, { immediate: true })
+async function openRulesTab() {
+  if (tab.value !== 'rules')
+    tab.value = 'rules'
+  await nextTick()
+}
 
 // ---- 检测连接 ----
 const checkRef = useTemplateRef<InstanceType<typeof DeviceCheck>>('checkRef')
@@ -168,15 +210,34 @@ async function removeDevice() {
 
 // ---- 上网方式 ----
 const rulesDirty = ref(false)
-const { confirmDiscard } = useLeaveGuard(rulesDirty)
+useLeaveGuard(rulesDirty)
 const routeSaving = ref(false)
-async function applyRoute(next: { rules: Rule[], defaultOutbound: OutboundRef }, label: string) {
+/**
+ * Unsaved edits on the (hidden) 分流规则 tab only matter when this change rewrites the
+ * device's rules (mode switch, quick packs): then ask, and really discard them on yes.
+ * Exit / 备用节点 changes leave the rules alone, so the draft simply stays.
+ */
+async function confirmRulesOverwrite(next: readonly Rule[], saved: readonly Rule[]): Promise<boolean> {
+  if (!rulesDirty.value || rulesSnapshot(next) === rulesSnapshot(saved))
+    return true
+  const ok = await confirm({
+    title: '「分流规则」里有未保存的修改',
+    content: '这次改动会重写设备的分流规则，「分流规则」页里还没保存的修改会被丢弃。想先保留它们，请点「取消」后到「分流规则」页保存。',
+    okText: '丢弃那些修改并继续',
+    cancelText: '取消',
+    danger: true,
+  })
+  if (ok)
+    rulesEditor.value?.undo()
+  return ok
+}
+async function applyRoute(next: { rules: Rule[], defaultOutbound: OutboundRef, backupOutbounds?: OutboundRef[] }, label: string) {
   const d = device.value
   if (!d || routeSaving.value)
     return
-  if (rulesDirty.value && !(await confirmDiscard()))
+  if (!(await confirmRulesOverwrite(next.rules, d.rules ?? [])))
     return
-  const prev = { rules: [...(d.rules ?? [])], defaultOutbound: d.defaultOutbound }
+  const prev = { rules: [...(d.rules ?? [])], defaultOutbound: d.defaultOutbound, backupOutbounds: d.backupOutbounds ? [...d.backupOutbounds] : undefined }
   routeSaving.value = true
   try {
     await apply(label, () => writeRoute(next), () => writeRoute(prev))
@@ -188,9 +249,21 @@ async function applyRoute(next: { rules: Rule[], defaultOutbound: OutboundRef },
   }
 }
 
+/** problems of the last failed save (ApiError.problems), shown on the rows / lines */
+const rulesProblems = ref<string[]>([])
 const rulesAction = useAction(async (rules: Rule[]) => {
-  await saveRules(rules)
+  try {
+    await saveRules(rules)
+    rulesProblems.value = []
+  }
+  catch (e) {
+    rulesProblems.value = e instanceof ApiError ? e.problems : []
+    throw e
+  }
   explain.value = null
+})
+watch(() => JSON.stringify(device.value?.rules ?? []), () => {
+  rulesProblems.value = []
 })
 const pwAction = useAction(regeneratePassword)
 const inheritSaving = ref<'node' | 'global' | null>(null)
@@ -249,22 +322,23 @@ async function loadRuleCheck() {
 }
 const effectiveCard = useTemplateRef<InstanceType<typeof SectionCard>>('effectiveCard')
 const effectiveRef = useTemplateRef<InstanceType<typeof EffectiveRules>>('effectiveRef')
-/** device-layer refs: highlight that row in the 例外 editor for a few seconds */
-const jumpDevice = ref<number | null>(null)
-let jumpTimer: ReturnType<typeof setTimeout> | undefined
+/** open the 分流规则 tab and flash saved device rule #index (also from 查看完整生效顺序) */
+async function editDeviceRule(index: number) {
+  await openRulesTab()
+  const saved = device.value?.rules?.[index]
+  const found = await rulesEditor.value?.flashRule(saved?.id ?? null, index)
+  if (!found)
+    feedback.message.info('这条规则已被删除（还没保存）')
+}
+/** device-layer refs: flash that row in the 分流规则 tab; other layers: the merged preview in 诊断 */
 async function jumpTo(r: RuleCheckRef) {
   if (r.layer === 'device') {
-    if (tab.value !== 'route')
-      tab.value = 'route'
-    jumpDevice.value = r.index
-    clearTimeout(jumpTimer)
-    jumpTimer = setTimeout(() => (jumpDevice.value = null), 4000)
-    // the tab content mounts on the next render
-    await nextTick()
-    setTimeout(() => {
-      document.querySelectorAll('#rules .sy-rule')[r.index]?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    }, 0)
+    await editDeviceRule(r.index)
     return
+  }
+  if (tab.value !== 'diagnose') {
+    tab.value = 'diagnose'
+    await nextTick()
   }
   effectiveCard.value?.open()
   await nextTick()
@@ -275,8 +349,6 @@ async function jumpTo(r: RuleCheckRef) {
 const explain = ref<ExplainResult | null>(null)
 /** device rule editor: only the device layer (or the default outbound) is highlighted */
 const highlight = computed(() => {
-  if (jumpDevice.value !== null)
-    return { matched: jumpDevice.value, uncertain: [] }
   const r = explain.value
   return r ? { matched: deviceHighlightIndex(r), uncertain: r.uncertain ?? [] } : null
 })
@@ -292,19 +364,19 @@ const effectiveHighlight = computed(() => {
 })
 /** reload the merged preview when anything feeding it on this page was saved */
 const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${(device.value.excludedGlobalRules ?? []).join(',')}|${JSON.stringify(device.value.rules)}` : '')
-// 规则体检 follows every save that changes the merged list (loaded once the 诊断 tab is opened)
+// 规则体检 follows every save that changes the merged list (loaded once 诊断 or 分流规则 is opened)
 let checkedVersion = ''
-watch(() => [effectiveVersion.value, tab.value === 'diagnose'] as const, ([v, onTab]) => {
+watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === 'rules'] as const, ([v, onTab]) => {
   if (!v || !onTab || v === checkedVersion)
     return
   checkedVersion = v
   void loadRuleCheck()
 }, { immediate: true })
-const ruleCount = computed(() => device.value?.rules?.length ?? 0)
 </script>
 
 <template>
-  <div class="sy-narrow">
+  <!-- the 分流规则 tab gets more width for its side column (tester / 规则体检) and the code editor -->
+  <div :class="tab === 'rules' && !notFound ? 'sy-dd-wide' : 'sy-narrow'">
     <a-result v-if="notFound" status="404" title="设备不存在" sub-title="它可能已被删除。">
       <template #extra>
         <RouterLink :to="{ name: 'devices' }">
@@ -319,6 +391,10 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
       <DeviceHeader
         :device="device"
         :activity="act"
+        :history="speedHistory"
+        :live="activity.available.value"
+        :stale="activity.stale.value"
+        :wide="tab === 'rules'"
         :toggling="toggleAction.pending.value"
         :checking="checking"
         @rename="rename"
@@ -328,8 +404,8 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
         @remove="removeDevice"
       />
 
-      <a-segmented v-if="mobile" v-model:value="tab" block :options="tabs.map(t => ({ label: t.label, value: t.key }))" class="mb-4" />
-      <a-tabs v-else v-model:active-key="tab" :items="tabs" class="sy-dd-tabs" />
+      <a-segmented v-if="mobile" v-model:value="tab" block :options="segOptions" class="mb-4" />
+      <a-tabs v-else v-model:active-key="tab" :items="tabItems" class="sy-dd-tabs" />
 
       <div v-if="forced && tab === 'advanced'" class="text-caption sy-dd-forced">
         检测到你用了高级规则，已自动显示高级功能
@@ -359,24 +435,22 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
       <!-- 上网方式 -->
       <div v-else-if="tab === 'route'" class="sy-stack">
         <RouteSummary :device="device" :saving="routeSaving" @apply="applyRoute" />
-        <RuleEditor
-          id="rules"
-          :rules="device.rules ?? []"
-          :default-outbound="device.defaultOutbound"
-          :saving="rulesAction.pending.value"
-          :highlight="highlight"
-          :gateway="viaGateway"
-          :proxy="proxy"
-          :simple="!advanced"
-          :title="`例外（${ruleCount} 条）`"
-          subtitle="特定网站单独指定怎么走，越靠上越优先"
-          :inherited-count="inheritedGlobal"
-          @save="rulesAction.exec"
-          @dirty-change="(v: boolean) => (rulesDirty = v)"
-        />
-        <RouterLink v-if="inheritedGlobal > 0" :to="{ name: 'rules' }" class="sy-dd-inherited text-body-sm">
-          {{ inheritedText }}
-        </RouterLink>
+        <SectionCard title="分流规则" variant="plain">
+          <div class="sy-dd-rules-sum text-body-sm">
+            <template v-if="ruleCount">
+              <span>{{ ruleCount }} 条分流规则：特定网站单独指定怎么走，越靠上越优先</span>
+              <RouterLink :to="{ query: { ...route.query, tab: 'rules' } }">
+                去设置 →
+              </RouterLink>
+            </template>
+            <template v-else>
+              <span>还没有分流规则：想让某些网站直连、走别的节点或拦截，就在这里加</span>
+              <RouterLink :to="{ query: { ...route.query, tab: 'rules', add: '1' } }">
+                添加第一条 →
+              </RouterLink>
+            </template>
+          </div>
+        </SectionCard>
       </div>
 
       <!-- 诊断 -->
@@ -400,12 +474,13 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
             :dirty="rulesDirty"
             :excluding="excluding"
             @exclude="setExcluded"
+            @edit-device-rule="editDeviceRule"
           />
         </SectionCard>
       </div>
 
       <!-- 高级 -->
-      <div v-else class="sy-stack">
+      <div v-else-if="tab === 'advanced'" class="sy-stack">
         <InheritRulesCard :device="device" :saving="inheritSaving" @change="inheritAction.exec" />
         <SectionCard title="删除设备" description="删除后这台设备不能再通过 Switchyard 上网，这一步不能撤销">
           <a-button danger @click="removeDevice">
@@ -417,12 +492,56 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
         </SectionCard>
       </div>
 
+      <!-- 分流规则 (v0.16): kept mounted once visited so unsaved edits survive tab switches -->
+      <div v-if="rulesMounted" v-show="tab === 'rules'" class="sy-stack">
+        <RulesWorkbench
+          id="rules"
+          ref="rulesEditor"
+          v-model:view="viewQuery"
+          scope="device"
+          :label="device.name"
+          :rules="device.rules ?? []"
+          :default-outbound="device.defaultOutbound"
+          :default-backups="device.backupOutbounds"
+          :saving="rulesAction.pending.value"
+          :highlight="highlight"
+          :gateway="viaGateway"
+          :proxy="proxy"
+          :inherited-count="inheritedGlobal"
+          :server-problems="rulesProblems"
+          subtitle="特定网站单独指定怎么走：从上往下检查，命中第一条就停"
+          @save="rulesAction.exec"
+          @dirty-change="(v: boolean) => (rulesDirty = v)"
+          @edit-default="tab = 'route'"
+        >
+          <template #side>
+            <RuleTester :device-id="device.id" :dirty="rulesDirty" @result="(r: ExplainResult | null) => (explain = r)" />
+            <RuleCheckPanel
+              :findings="checkFindings"
+              :loading="checkLoading"
+              :error="checkError"
+              description="找出被前面规则挡住、永远不会生效的规则（含继承的规则）。只做提示，怎么改由你决定。"
+              @refresh="loadRuleCheck"
+              @jump="jumpTo"
+            />
+          </template>
+        </RulesWorkbench>
+        <RouterLink v-if="inheritedGlobal > 0" :to="{ name: 'rules' }" class="sy-dd-inherited text-body-sm">
+          {{ inheritedText }}
+        </RouterLink>
+      </div>
+
       <DeviceEditModal v-model:open="editOpen" :device="device" @saved="set" />
     </template>
   </div>
 </template>
 
 <style scoped>
+.sy-dd-wide {
+  width: 100%;
+  max-width: 1280px;
+  margin-inline: auto;
+}
 .sy-dd-inherited {
   display: block;
   padding: 10px 12px;
@@ -431,6 +550,29 @@ const ruleCount = computed(() => device.value?.rules?.length ?? 0)
   color: var(--sy-muted);
 }
 .sy-dd-inherited:hover { color: var(--sy-accent); }
+.sy-dd-rules-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--sy-muted);
+}
+.sy-dd-tabs :deep(.sy-dd-tab) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sy-dd-tabs :deep(.sy-dd-count) {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--sy-sunken);
+  color: var(--sy-muted);
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 .sy-dd-tabs :deep(.ant-tabs-nav) {
   margin-bottom: 16px;
 }

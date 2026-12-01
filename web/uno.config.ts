@@ -5,7 +5,7 @@ import { defineConfig, presetWind3 } from 'unocss'
 const SY_KEYS = [
   'bg', 'surface', 'raised', 'sunken', 'code-bg', 'line', 'line-strong', 'fg', 'muted', 'faint',
   'accent', 'accent-hover', 'accent-soft', 'ok', 'ok-soft', 'warn', 'warn-soft', 'bad', 'bad-soft',
-  'neutral-soft', 'signal', 'signal-soft',
+  'neutral-soft', 'signal', 'signal-soft', 'up', 'down',
 ] as const
 const syColors = Object.fromEntries(SY_KEYS.map(k => [k, `var(--sy-${k})`]))
 
@@ -36,9 +36,5 @@ export default defineConfig({
     'sy-row': 'flex items-center gap-2',
 
     'font-mono-sy': 'font-[var(--sy-font-mono)]',
-    // legacy page-head shortcuts (PageHeader replaces them)
-    'page-head': 'flex flex-wrap items-center gap-3 mb-4',
-    'page-title': 'text-page m-0 color-ant-text-heading',
-    'page-sub': 'text-body-sm color-ant-text-tertiary',
   },
 })

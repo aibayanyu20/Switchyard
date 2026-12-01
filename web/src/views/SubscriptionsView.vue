@@ -29,6 +29,15 @@ const users = useTemplateRef<InstanceType<typeof SubscribersPanel>>('users')
 const profiles = useTemplateRef<InstanceType<typeof RuleProfilesPanel>>('profiles')
 const externals = useTemplateRef<InstanceType<typeof ExternalSubsPanel>>('externals')
 const primary = computed(() => ({ users: '添加订阅用户', profiles: '新建规则方案', external: '添加外部订阅' })[tab.value])
+// v0.16: an empty tab shows its own 「添加…」 button in the empty state; no second one in the header
+const tabEmpty = computed(() => {
+  const l = store.loaded
+  if (tab.value === 'users')
+    return l.subscribers && !store.subscribers.length
+  if (tab.value === 'profiles')
+    return l.profiles && !store.profiles.length
+  return l.externals && !store.externals.length
+})
 function add() {
   if (tab.value === 'users')
     users.value?.add()
@@ -49,35 +58,39 @@ onMounted(async () => {
 </script>
 
 <template>
-  <PageHeader title="订阅" sub="把你的服务器分享给家人朋友：每人一个订阅链接，可以限流量、设到期">
-    <template #primary>
-      <a-button type="primary" @click="add">
-        <template #icon>
-          <PlusOutlined />
-        </template>
-        {{ primary }}
-      </a-button>
-    </template>
-  </PageHeader>
+  <div class="sy-stack">
+    <PageHeader title="订阅" sub="把你的服务器分享给家人朋友：每人一个订阅链接，可以限流量、设到期">
+      <template v-if="!tabEmpty" #primary>
+        <a-button type="primary" @click="add">
+          <template #icon>
+            <PlusOutlined />
+          </template>
+          {{ primary }}
+        </a-button>
+      </template>
 
-  <a-tabs v-model:active-key="tab" :items="tabItems" class="sy-sv-tabs" />
+      <template #tabs>
+        <a-tabs v-model:active-key="tab" :items="tabItems" class="sy-sv-tabs" />
+      </template>
+    </PageHeader>
 
-  <a-alert v-if="tab === 'users' && baseUrl === ''" type="info" show-icon class="mb-4" closable>
-    <template #title>
-      手机在家里的网络里能更新订阅；在外面也要更新，需要订阅端口能从外网访问。
-    </template>
-    <template #description>
-      <span class="text-body-sm">有公网 IP 加端口映射、DDNS、反向代理或内网穿透后，到
-        <RouterLink :to="{ name: 'system', query: { focus: 'subscriptionBaseUrl' } }">系统设置 → 订阅地址</RouterLink>
-        填上外网地址。</span>
-    </template>
-  </a-alert>
+    <a-alert v-if="tab === 'users' && baseUrl === ''" type="info" show-icon closable>
+      <template #title>
+        手机在家里的网络里能更新订阅；在外面也要更新，需要订阅端口能从外网访问。
+      </template>
+      <template #description>
+        <span class="text-body-sm">有公网 IP 加端口映射、DDNS、反向代理或内网穿透后，到
+          <RouterLink :to="{ name: 'system', query: { focus: 'subscriptionBaseUrl' } }">系统设置 → 订阅地址</RouterLink>
+          填上外网地址。</span>
+      </template>
+    </a-alert>
 
-  <SubscribersPanel v-if="tab === 'users'" ref="users" />
-  <RuleProfilesPanel v-else-if="tab === 'profiles'" ref="profiles" />
-  <ExternalSubsPanel v-else ref="externals" />
+    <SubscribersPanel v-if="tab === 'users'" ref="users" />
+    <RuleProfilesPanel v-else-if="tab === 'profiles'" ref="profiles" />
+    <ExternalSubsPanel v-else ref="externals" />
+  </div>
 </template>
 
 <style scoped>
-.sy-sv-tabs :deep(.ant-tabs-nav) { margin-bottom: 16px; }
+.sy-sv-tabs :deep(.ant-tabs-nav) { margin-bottom: 0; }
 </style>

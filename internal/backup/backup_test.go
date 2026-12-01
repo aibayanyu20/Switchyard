@@ -7,10 +7,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -528,5 +530,132 @@ func TestFileName(t *testing.T) {
 	}
 	if got := FileName("..", now); got != "switchyard-backup-switchyard-20261130-0905.sybak" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// v0.16 备用节点: a device's and a rule's backups survive export / restore,
+// and an archive made before them (schema 12) restores and migrates with
+// empty lists.
+func TestBackupsSurviveRestore(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "schema12"}[old], func(t *testing.T) {
+			ctx := context.Background()
+			a := newInstance(t, "a.example", "alice")
+			addData(t, a)
+			nodes, _ := a.st.ListNodes(ctx)
+			n1, n2 := model.NodeRef(nodes[0].ID), model.NodeRef(nodes[1].ID)
+			if _, err := a.st.CreateDevice(ctx, model.Device{Name: "tv", Username: "tv", Password: "pw", Access: model.AccessSOCKS5,
+				DefaultOutbound: n1, BackupOutbounds: []model.OutboundRef{n2}, Enabled: true,
+				Rules: []model.Rule{{Enabled: true, Match: model.RuleMatch{Domain: []string{"x"}}, Outbound: n2,
+					Backups: []model.OutboundRef{n1}}}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.st.SetGlobalRules(ctx, []model.Rule{{Enabled: true, Match: model.RuleMatch{Domain: []string{"g"}},
+				Outbound: n1, Backups: []model.OutboundRef{n2}}}); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := TakeSnapshot(ctx, a.st, a.dir, "v1.2.3", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer snap.Close()
+			if old {
+				db, err := sql.Open("sqlite", snap.dbPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// (the 流量统计 migration is undone too: schema 12 predates both v0.16 migrations)
+				for _, q := range []string{`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
+					`ALTER TABLE node_rules DROP COLUMN backups`, `ALTER TABLE global_rules DROP COLUMN backups`,
+					`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
+					`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-2)} {
+					if _, err := db.Exec(q); err != nil {
+						t.Fatalf("%s: %v", q, err)
+					}
+				}
+				db.Close()
+				snap.Manifest.Schema = store.SchemaVersion() - 2
+			}
+			var buf bytes.Buffer
+			if err := snap.WriteTo(&buf, testPW); err != nil {
+				t.Fatal(err)
+			}
+
+			b := newInstance(t, "b.example", "bob")
+			if _, p, err := Stage(ctx, b.st, b.dir, bytes.NewReader(buf.Bytes()), testPW, StageOptions{}, time.Now()); err != nil || p != "" {
+				t.Fatalf("stage: %v %q", err, p)
+			}
+			b.st.Close()
+			if res, err := ApplyPending(b.dir, quiet, time.Now()); err != nil || res == nil || !res.OK {
+				t.Fatalf("apply: %+v %v", res, err)
+			}
+			b.reopen(t)
+			devs, err := b.st.ListDevices(ctx)
+			if err != nil || len(devs) != 1 {
+				t.Fatalf("devices %v %v", devs, err)
+			}
+			g, _ := b.st.GetGlobalRules(ctx)
+			d := devs[0]
+			if old {
+				if d.BackupOutbounds == nil || len(d.BackupOutbounds) != 0 || d.Rules[0].Backups != nil || g[0].Backups != nil {
+					t.Fatalf("migrated backups: %+v %+v", d, g)
+				}
+				return
+			}
+			if !slices.Equal(d.BackupOutbounds, []model.OutboundRef{n2}) || !slices.Equal(d.Rules[0].Backups, []model.OutboundRef{n1}) ||
+				!slices.Equal(g[0].Backups, []model.OutboundRef{n2}) {
+				t.Fatalf("restored backups: %+v %+v", d, g)
+			}
+		})
+	}
+}
+
+// Host NIC traffic belongs to the machine: a restore keeps this machine's
+// rows, settings and NIC counter state, never the backup's.
+func TestRestoreKeepsHostTraffic(t *testing.T) {
+	ctx := context.Background()
+	hr := time.Now().UTC().Truncate(time.Hour).Unix()
+	a := newInstance(t, "a.example", "alice")
+	if err := a.st.AddTraffic(ctx, store.TrafficBatch{Host: map[int64]store.HostBucket{hr: {Iface: "ens4", RX: 600 << 30, TX: 600 << 30}}},
+		&store.TrafficState{GwUp: 5, GwDown: 6, GwOK: true, HostIface: "ens4", HostBootID: "boot-a", HostRx: 1, HostTx: 2, HostOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.st.SetHostTrafficSettings(ctx, store.HostTrafficSettings{Iface: "ens4", QuotaGB: 1000, TrafficMode: store.TrafficModeOut, WarnPercents: []int{80, 95}, ResetDay: 1}); err != nil {
+		t.Fatal(err)
+	}
+	data := exportTo(t, a)
+
+	b := newInstance(t, "b.example", "bob")
+	if err := b.st.AddTraffic(ctx, store.TrafficBatch{Host: map[int64]store.HostBucket{hr - 3600: {Iface: "eth0", RX: 7, TX: 8}}},
+		&store.TrafficState{GwUp: 9, GwOK: true, HostIface: "eth0", HostBootID: "boot-b", HostRx: 70, HostTx: 80, HostOK: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.st.SetHostTrafficSettings(ctx, store.HostTrafficSettings{QuotaGB: 200, TrafficMode: store.TrafficModeBoth, WarnPercents: []int{90}, ResetDay: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Stage(ctx, b.st, b.dir, bytes.NewReader(data), testPW, StageOptions{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	b.st.Close()
+	if res, err := ApplyPending(b.dir, quiet, time.Now()); err != nil || res == nil || !res.OK {
+		t.Fatalf("apply: %+v %v", res, err)
+	}
+	b.reopen(t)
+	rx, tx, err := b.st.HostTrafficSince(ctx, time.Unix(hr-7200, 0))
+	if err != nil || rx != 7 || tx != 8 {
+		t.Fatalf("host rows: %d %d %v (the backup's rows leaked in?)", rx, tx, err)
+	}
+	set, _ := b.st.HostTrafficSettings(ctx)
+	if set.Iface != "" || set.QuotaGB != 200 || set.TrafficMode != store.TrafficModeBoth || set.ResetDay != 5 {
+		t.Fatalf("host settings not kept: %+v", set)
+	}
+	st, ok, _ := b.st.TrafficState(ctx)
+	if !ok || !st.HostOK || st.HostIface != "eth0" || st.HostBootID != "boot-b" || st.HostRx != 70 || st.GwOK {
+		t.Fatalf("traffic state: %+v %v", st, ok)
+	}
+	// Other data still comes from the backup.
+	if set, _ := b.st.GetSettings(ctx); set.LogLevel != "info-a.example" {
+		t.Fatalf("settings %q", set.LogLevel)
 	}
 }

@@ -35,12 +35,15 @@ import { jsonDefaults } from 'monaco-editor/languages/features/json/register'
 import 'monaco-editor/languages/definitions/shell/register'
 import 'monaco-editor/languages/definitions/powershell/register'
 import 'monaco-editor/languages/definitions/bat/register'
+// v0.16: YAML grammar for the rules code mode (completion / hover come from ./rulesAssist)
+import 'monaco-editor/languages/definitions/yaml/register'
 // 6. Workers.
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker'
 import JsonWorker from 'monaco-editor/languages/features/json/json.worker?worker'
 import { watch } from 'vue'
 import { useThemeStore } from '@/stores/theme'
 import { buildMonacoTheme, THEME_VARS } from '@/utils/monaco'
+import { installRulesAssist, setRulesAssist, setRulesMarkers, setYamlHelpers } from './rulesAssist'
 
 globalThis.MonacoEnvironment = {
   // must answer every label: when getWorker exists monaco never falls back to its own URL
@@ -48,6 +51,8 @@ globalThis.MonacoEnvironment = {
 }
 
 export { monaco }
+export { setRulesAssist, setRulesMarkers, setYamlHelpers }
+installRulesAssist(monaco)
 
 export const THEME_LIGHT = 'sy-light'
 export const THEME_DARK = 'sy-dark'
@@ -93,7 +98,7 @@ export function setSchema(uri: string, schema: object | null) {
 }
 
 let seq = 0
-const EXT: Record<string, string> = { json: 'json', shell: 'sh', powershell: 'ps1', bat: 'bat', plaintext: 'txt' }
+const EXT: Record<string, string> = { json: 'json', yaml: 'yaml', shell: 'sh', powershell: 'ps1', bat: 'bat', plaintext: 'txt' }
 
 /** A unique in-memory model uri, e.g. inmemory://switchyard/json-3.json */
 export function nextModelUri(kind: string): string {

@@ -64,6 +64,9 @@ func (s *Store) UpdateNode(ctx context.Context, n model.Node) (model.Node, error
 // an error wrapping ErrConflict that names every referrer (devices by name,
 // 「节点 <name> 的规则」, 「全局规则」, settings), and deletes nothing.
 // References from the node's OWN rules do not block deletion.
+// v0.16: 备用节点 (Device.BackupOutbounds, Rule.Backups in every layer)
+// count as references too; a device that refers to the node only through
+// its 备用节点 is named with the suffix （备用）.
 func (s *Store) DeleteNode(ctx context.Context, id int64) error { return s.deleteNode(ctx, id) }
 
 // SetNodeRules replaces the full ordered rule list of a node in one

@@ -5,6 +5,7 @@ import { devicesApi } from '@/api'
 import { useDevicesStore } from '@/stores/devices'
 import { useStatusStore } from '@/stores/status'
 import { deviceInput } from '@/utils/device'
+import { sanitizeBackups, sameBackups } from '@/utils/failover'
 import { rulesSnapshot } from '@/utils/layers'
 
 /** Loads one device and exposes the mutations used by the detail page. */
@@ -51,13 +52,20 @@ export function useDevice(id: Ref<number>) {
     set((await devicesApi.saveRules(device.value.id, rules)).device)
   }
 
-  /** 上网方式: write default outbound and / or rules, only what changed */
-  async function writeRoute(next: { rules: Rule[], defaultOutbound: OutboundRef }) {
+  /**
+   * 上网方式: write default outbound (v0.16 with its 备用节点) and / or rules, only what changed.
+   * Without `backupOutbounds` the server keeps the device's list (sanitized).
+   */
+  async function writeRoute(next: { rules: Rule[], defaultOutbound: OutboundRef, backupOutbounds?: OutboundRef[] }) {
     const d = device.value
     if (!d)
       return
-    if (next.defaultOutbound !== d.defaultOutbound)
-      await update({ defaultOutbound: next.defaultOutbound })
+    const backupsChanged = next.backupOutbounds !== undefined && !sameBackups(next.backupOutbounds, d.backupOutbounds)
+    if (next.defaultOutbound !== d.defaultOutbound || backupsChanged) {
+      await update(next.backupOutbounds !== undefined
+        ? { defaultOutbound: next.defaultOutbound, backupOutbounds: sanitizeBackups(next.defaultOutbound, next.backupOutbounds) }
+        : { defaultOutbound: next.defaultOutbound })
+    }
     if (rulesSnapshot(next.rules) !== rulesSnapshot(d.rules ?? []))
       await saveRules(next.rules)
   }

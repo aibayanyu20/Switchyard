@@ -109,22 +109,27 @@ func (s *Server) failMsg(err error) string {
 	}
 }
 
-// nodeRefMessage explains why node id cannot be deleted, from the snapshot
-// of devices, nodes (their rules), global rules and settings. "" when nothing
-// references it. The node's own rules do not count (they are deleted with it).
-func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []model.Rule, st model.Settings) string {
-	refers := func(r model.OutboundRef) bool {
-		got, ok := r.NodeID()
-		return ok && got == id
+// ruleRefParts lists the devices (by username; （备用） when they refer only
+// through 备用节点), other nodes' rules (skipNode's own rules do not count)
+// and global rules that refer to a ref refers accepts, as outbound or (v0.16)
+// as 备用节点.
+func ruleRefParts(refers func(model.OutboundRef) bool, skipNode int64, devs []model.Device, nodes []model.Node, global []model.Rule) []string {
+	inRule := func(r model.Rule) (primary, backup bool) {
+		return refers(r.Outbound), slices.ContainsFunc(r.Backups, refers)
 	}
 	var names []string
 	for _, d := range devs {
-		used := refers(d.DefaultOutbound)
+		primary := refers(d.DefaultOutbound)
+		backup := slices.ContainsFunc(d.BackupOutbounds, refers)
 		for _, r := range d.Rules {
-			used = used || refers(r.Outbound)
+			p, b := inRule(r)
+			primary, backup = primary || p, backup || b
 		}
-		if used {
+		switch {
+		case primary:
 			names = append(names, d.Username)
+		case backup:
+			names = append(names, d.Username+"（备用）")
 		}
 	}
 	sort.Strings(names)
@@ -133,22 +138,34 @@ func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []
 		parts = append(parts, "设备 "+strings.Join(names, ", "))
 	}
 	for _, n := range nodes {
-		if n.ID == id {
+		if skipNode != 0 && n.ID == skipNode {
 			continue
 		}
 		for _, r := range n.Rules {
-			if refers(r.Outbound) {
+			if p, b := inRule(r); p || b {
 				parts = append(parts, "「节点 "+n.Name+" 的规则」")
 				break
 			}
 		}
 	}
 	for _, r := range global {
-		if refers(r.Outbound) {
+		if p, b := inRule(r); p || b {
 			parts = append(parts, "「全局规则」")
 			break
 		}
 	}
+	return parts
+}
+
+// nodeRefMessage explains why node id cannot be deleted, from the snapshot
+// of devices, nodes (their rules), global rules and settings. "" when nothing
+// references it. The node's own rules do not count (they are deleted with it).
+func nodeRefMessage(id int64, devs []model.Device, nodes []model.Node, global []model.Rule, st model.Settings) string {
+	refers := func(r model.OutboundRef) bool {
+		got, ok := r.NodeID()
+		return ok && got == id
+	}
+	parts := ruleRefParts(refers, id, devs, nodes, global)
 	if slices.ContainsFunc(st.RuleSetDownloadRefs(), refers) {
 		parts = append(parts, "设置「规则集下载出口」")
 	}

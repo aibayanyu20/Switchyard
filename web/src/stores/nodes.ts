@@ -11,6 +11,8 @@ export const useNodesStore = defineStore('nodes', () => {
   const nodes = ref<Node[]>([])
   const loaded = ref(false)
   const loading = ref(false)
+  /** v0.16: why the last load() failed (null after a successful one): pages show LoadError */
+  const error = ref<string | null>(null)
   const relaysStore = useRelaysStore()
 
   async function load() {
@@ -22,6 +24,11 @@ export const useNodesStore = defineStore('nodes', () => {
       const res = await nodesApi.list()
       nodes.value = res.nodes ?? []
       loaded.value = true
+      error.value = null
+    }
+    catch (e) {
+      error.value = e instanceof Error ? e.message : String(e)
+      throw e
     }
     finally {
       loading.value = false
@@ -91,5 +98,5 @@ export const useNodesStore = defineStore('nodes', () => {
   /** default node for a "走代理" choice; see preferredNodeRef */
   const preferredRef = (preferred?: string | null) => preferredNodeRef(nodes.value, preferred)
 
-  return { nodes, loaded, loading, load, ensure, upsert, remove, applyLatency, testing, testLatency, outboundOptions, sources, protocols, label, fastest, enabledCount, preferredRef }
+  return { nodes, loaded, loading, error, load, ensure, upsert, remove, applyLatency, testing, testLatency, outboundOptions, sources, protocols, label, fastest, enabledCount, preferredRef }
 })

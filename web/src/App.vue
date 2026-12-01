@@ -50,7 +50,8 @@ const themeConfig = computed<ConfigProviderProps['theme']>(() => {
         itemSelectedColor: p.accent,
       },
       Card: { bodyPadding: 20 },
-      Table: { headerBg: p.sunken, cellPaddingBlock: 12 },
+      // size="small" tables (data-dense lists) get 8px rows; default tables keep 12px
+      Table: { headerBg: p.sunken, cellPaddingBlock: 12, cellPaddingBlockSM: 8 },
       Modal: { borderRadiusLG: radius.xl },
       Drawer: { borderRadiusLG: radius.xl },
       Segmented: { trackBg: p.sunken },

@@ -118,6 +118,9 @@ outbound refs valid and pointing at existing nodes; each rule non-empty, valid
 CIDRs, compilable regexes, ports 1–65535, port ranges `a:b` / `:b` / `a:`,
 network in {"", "tcp", "udp"}, geosite/geoip names `^[a-z0-9!@._-]+$`.
 
+v0.16: `Device.backupOutbounds` (备用节点 for `defaultOutbound`) and
+`Rule.backups`; see "备用节点 / failover (v0.16)".
+
 ## Settings & config
 
 | Method & path | Body | Response |
@@ -230,6 +233,10 @@ connection now or `lastSeen` within the last 5 minutes. `upload`/`download`
 are bytes of currently open connections. `lastSeen` is kept in memory only
 (resets on restart). Devices never seen are absent from the map.
 
+v0.16 live speed (see "实时网速 / live device speed (v0.16)"): every device
+also carries `upRate` / `downRate` (bytes/s), the top level carries
+`intervalSec` and `polledAt`, and `?fast=1` asks for a 2 s poll cadence.
+
 ### Routing topology
 
 `GET /api/topology` (optional `?device=<id>`) → the data behind the 路由拓扑
@@ -327,7 +334,8 @@ implementation is `model.EffectiveRules(d, nodes, global)`; every consumer
 Rule shape and matching semantics are exactly `Rule` / `RuleMatch` (see
 `internal/model`) in every layer: destination matchers OR-ed; `port` /
 `portRange` OR-ed together and AND-ed with destination; `network` AND-ed.
-Outbounds: `direct` | `block` | `node:<id>`.
+Outbounds: `direct` | `block` | `node:<id>`. Every layer's rules may carry
+`backups` (v0.16, see "备用节点 / failover (v0.16)").
 
 ### Changed / new fields
 
@@ -350,7 +358,7 @@ Outbounds: `direct` | `block` | `node:<id>`.
 | `PUT /api/nodes/{id}/rules` | `{"rules": [Rule]}` | `{"node": Node, "apply"}` — replaces the node's whole ordered list (ids reassigned; `enabled` omitted → true). 404 unknown node |
 | `GET /api/rules/global` | – | `{"rules": [Rule]}` (`[]` when none) |
 | `PUT /api/rules/global` | `{"rules": [Rule]}` | `{"rules": [Rule], "apply"}` — replaces the whole list |
-| `GET /api/devices/{id}/effective-rules` | – | `{"rules": [EffectiveRule], "defaultOutbound": OutboundRef, "inheritNodeRules": bool, "inheritGlobalRules": bool}` |
+| `GET /api/devices/{id}/effective-rules` | – | `{"rules": [EffectiveRule], "defaultOutbound": OutboundRef, "backupOutbounds"?: [OutboundRef], "inheritNodeRules": bool, "inheritGlobalRules": bool}` (v0.16: `backupOutbounds` = the default's 备用节点, omitted when none) |
 
 `PUT /api/settings` is unchanged; global rules are NOT part of `Settings`.
 
@@ -817,6 +825,7 @@ parse `source_*` out of the rule string. New fields per device:
 heuristic must ignore `tun/` connections (unknown LAN clients are not
 "unattributed proxy traffic"). Proxy attribution (`auth_user=<name>`) is
 unchanged.
+v0.16: `upRate` / `downRate` add both paths (proxy + captured).
 
 ### Device check for gateway devices
 
@@ -1395,6 +1404,203 @@ proxy device, `gateway` a device with IP / MAC identifiers (400 otherwise).
   outbound, note?}]`: every enabled rule evaluated up to the verdict, at most
   300 (`stepsTruncated`).
 
+## 实时网速 / live device speed (v0.16)
+
+`GET /api/devices/activity[?fast=1]` →
+```json
+{ "available": true, "gatewayActive": false,
+  "intervalSec": 2,
+  "polledAt": "2026-11-30T10:00:00Z",
+  "devices": { "my-laptop": {
+     "online": true, "connections": 3, "upload": 123, "download": 4567, "lastSeen": "2026-11-30T10:00:00Z",
+     "proxyConnections": 3, "gatewayConnections": 0, "sourceIp": "", "gatewayLastSeen": null,
+     "upRate": 1270, "downRate": 1258291 } } }
+```
+
+- `upRate` / `downRate` (always present, integer bytes/s): the device's
+  speed over the last poll window, proxy + 旁路由 paths together. For every
+  live connection with an `id` the poller takes the bytes moved since the
+  previous poll (a new connection counts in full; a counter that went
+  backwards counts as 0), sums them per device, and divides by the seconds
+  between the two polls. Connections that closed between polls are no longer
+  listed, so their last bytes are not counted; a device with no live
+  connections reports 0. Connections whose outbound cannot be mapped (topology
+  `unmapped`) still count for the device. The first poll after start and the
+  first poll after a failed poll report 0. Rates are integers (truncated).
+- `intervalSec`: the poll interval in effect right now, in whole seconds:
+  `2` while a fast lease is live, otherwise `10`. `GET /api/topology`'s
+  `live.intervalSec` reports the same value.
+- `polledAt`: time of the last successful poll (`null` before the first
+  one); it is kept across a failed poll, which sets `available:false`.
+- `?fast=1` (or `?fast=true`): starts or renews a 15 s **lease** during which
+  the background poller reads the Clash API `/connections` every 2 s instead
+  of every 10 s. The request itself never polls or waits for a poll: it
+  answers with the current snapshot at once. When the lease was not already
+  live the poller is woken to poll right away (unless it polled within the
+  last second). Polls run on one goroutine, so many fast requests never poll
+  more often than every 2 s and never overlap. A device page renews the lease
+  with every 2 s refresh and stops when hidden or closed; the cadence then
+  falls back to 10 s within 15 s. Other clients see the faster `polledAt`
+  updates while any lease is live.
+
+The web UI rules editor's code mode (YAML or JSON) edits exactly the body of
+`PUT /api/devices/{id}/rules`, `PUT /api/nodes/{id}/rules` and
+`PUT /api/rules/global`: `{"rules": [Rule]}` with the same field names
+(`match`, `outbound`, `backups`, `enabled`, `note`, and `stage` for global
+rules). The UI converts YAML to JSON before sending; the server accepts JSON
+only. Validation errors keep their `设备 <name> 规则 #N:` / `节点 <name> 规则
+#N:` / `前置全局规则 #N:` / `全局规则 #N:` prefixes so the UI can point at the
+rule.
+
+Changelog v0.16: `upRate`, `downRate`, `intervalSec`, `polledAt` and `?fast=1`
+on `GET /api/devices/activity` (additive; without `?fast` the poll cadence is
+unchanged at 10 s). No schema migration.
+
+## 备用节点 / failover (v0.16)
+
+A device default outbound and any rule outbound (device rules, node rules,
+global 前置 / 后置 rules) can carry an ordered list of **备用节点**:
+`[primary, backup1 … backupN]`, N ≤ 8. When the primary is unusable the
+traffic moves to the first healthy backup; when a higher-priority member is
+healthy again it moves back. With no backups nothing changes: the compiled
+config is byte-identical to v0.15. Out of scope: `gateway.unknownOutbound`,
+rule-set download detours, subscription profiles and external-subscription
+rules (those keep one outbound).
+
+### Fields
+
+- `Device.backupOutbounds: OutboundRef[]` — always present (`[]` when none).
+- `Rule.backups: OutboundRef[]` — every rule layer; **omitted** when empty.
+- Entries are `node:<id>` or `relay:<id>` only (stored canonical), and only
+  when the primary itself is `node:` / `relay:`.
+
+`POST /api/devices`, `PUT /api/devices/{id}`:
+
+| `backupOutbounds` in the body | create | update |
+|---|---|---|
+| absent / `null` | `[]` | the stored list is kept, then silently sanitized against the (possibly new) `defaultOutbound`: cleared when it is not node/relay, entries equal to the primary and repeats dropped |
+| present (even `[]`) | the list | replaces the list; strictly validated |
+
+So a client that PUTs `defaultOutbound` alone (e.g. 全部直连) keeps working.
+Rule lists are full replacements (`PUT /api/devices/{id}/rules`,
+`PUT /api/nodes/{id}/rules`, `PUT /api/rules/global`): a client that drops
+the `backups` key drops the backups, so clients must echo it.
+
+### Validation (400, also for disabled devices / rules)
+
+Problems use the usual location prefix (`设备 X 默认出口:`, `设备 X 规则 #i:`,
+`节点 X 规则 #i:`, `全局规则 …`) and are returned in `problems`:
+
+| Condition | Message |
+|---|---|
+| backups set but the primary is direct / block / drop | `只有走节点（或中转机）时才能设置备用节点，直连 / 拦截不能设置` |
+| more than 8 | `备用节点最多 8 个` |
+| an entry that is not `node:` / `relay:` | `备用节点 i（"x"）无效：只能选节点或中转机，不能是直连 / 拦截` |
+| an entry equal to the primary | `备用节点 i 和主节点相同` |
+| a repeated entry | `备用节点 i 与备用节点 j 重复` |
+| unknown node / relay | `备用节点 i 引用的节点 #N 不存在` / `备用节点 i 引用的中转机 #N 不存在` |
+
+A backup server without the relay role is reported like a primary
+(`服务器 X 没有开启中转功能 …`).
+
+### Compiled config
+
+Each distinct ordered member list becomes one sing-box `selector`, appended
+after the node and relay outbounds (sorted by tag); identical lists share
+one selector, a different order is a different selector:
+
+```json
+{"type":"selector","tag":"fo-3a9c0e1b2d4f","outbounds":["node-1","node-4","relay-2"],"default":"node-1","interrupt_exist_connections":true}
+```
+
+- Tag: `fo-` + the first 12 hex chars of sha256 over the member tags joined
+  by `,`. It is never a node / relay tag (`RefFromTag` rejects it).
+- The route rule (and the device fallback) routes to the selector instead of
+  the primary. Block / drop rules are unchanged.
+- Backup nodes and relays are emitted even when disabled (like a disabled
+  primary); a referenced node never silently goes direct.
+- `interrupt_exist_connections`: a switch cuts the connections of the member
+  left, so clients reconnect at once (also when switching back).
+- Gateway DNS: a node-routed rule / fallback with backups resolves through
+  `dns-via-fo-<hash>` (detour `fo-<hash>`), so DNS follows the active member.
+  With every member down, DNS fails too; it never falls back to dns-direct.
+
+### Failover controller
+
+The control plane (not sing-box) decides. Every 20 s (and ~1 s after each
+apply) it runs a Clash API delay test (`Settings.latencyTestUrl`, 5 s
+timeout) on every distinct member, then for each selector picks the **first**
+member in order that is not `down` (a disabled backup is never picked; a disabled
+primary keeps its meaning) and switches with `PUT /proxies/{tag}` — sing-box
+is never restarted.
+
+- A member goes `down` after 2 consecutive failed tests and `up` after 2
+  consecutive good ones; a new member (after a restart / upgrade, or a newly
+  added backup) starts `unknown` and needs the same 2 results. An `unknown`
+  member is not proven bad: it may be chosen, but the selector never leaves
+  a member that is not `down` just to reach an `unknown` one.
+- When every member is `down`, the selector stays on (or returns to) the
+  **primary**: traffic fails, never direct.
+- If the Clash API cannot be asked (sing-box restarting), nothing changes.
+- When an apply fails (or the boot apply fails and the previous
+  `config.json` is started), the controller follows the `fo-*` selectors of
+  the `config.json` on disk.
+- The selector is read every round, so a choice restored from sing-box's
+  cache file, a restart, an upgrade handover or a rollback is corrected
+  within one round.
+- Every switch is logged: `failover: switched group=fo-… from=node:1
+  to=node:4 reason=主节点不可用|备用节点不可用|已恢复，切回更高优先级|所有节点都不可用，回到主节点|同步运行状态`;
+  `failover: all members down, staying on primary` once per episode.
+
+`GET /api/failover`:
+
+```json
+{
+  "intervalSec": 20,
+  "groups": [
+    {
+      "tag": "fo-3a9c0e1b2d4f",
+      "members": ["node:1", "node:4", "relay:2"],
+      "key": "node:1,node:4,relay:2",
+      "active": "node:4",
+      "activeIndex": 1,
+      "allDown": false,
+      "since": "2026-11-30T10:00:00Z",
+      "health": [
+        {"ref": "node:1", "state": "down", "latencyMs": -1, "error": "delay test \"node-1\": An error occurred in the delay test", "checkedAt": "…"},
+        {"ref": "node:4", "state": "up", "latencyMs": 182, "error": "", "checkedAt": "…"},
+        {"ref": "relay:2", "state": "unknown", "latencyMs": -1, "error": "", "checkedAt": null}
+      ]
+    }
+  ]
+}
+```
+
+`groups` lists the selectors of the last applied config (`[]` when none).
+Find the status of a device / rule with `key == [primary, ...backups].join(",")`
+(a list edited but not applied yet has no entry). `active` is `""` and
+`activeIndex` `-1` while unknown (e.g. sing-box not running); `activeIndex`
+0 = primary, 1 = 备用1 …; `since` is when `active` last changed.
+
+### Explain / simulate
+
+`ExplainResult.backups` and `steps[].backups` (omitted when empty): the
+matched rule's backups, or the device's `backupOutbounds` on the `default`
+layer. `outbound` is always the primary.
+
+### Delete protection
+
+A node / relay used as a backup anywhere cannot be deleted, exactly like a
+primary reference (409, same wording). A device that refers to it only
+through backups is named with `（备用）`, e.g. `设备 tv（备用）, study`.
+External-subscription refreshes and server inbound removal keep such nodes.
+
+### Migration (user_version 13)
+
+Adds `devices.backup_outbounds` and `backups` on `rules`, `node_rules` and
+`global_rules` (JSON arrays, default `[]`). Older `.sybak` archives restore
+and migrate with empty lists; a new archive carries the backups.
+
 ## 我的服务器 / servers (v0.9)
 
 A VPS the user bought becomes an exit (and optionally a relay) in one
@@ -1618,9 +1824,15 @@ subscription port.
   connect), `camouflage` 伪装站 (before config), `agent` 用量采集 (after
   firewall; never fatal). Use the job's `steps` list as before.
 - `POST /api/servers/{id}/deploy` body adds `adoptLegacy: bool`.
-- `GET /api/server-extras` → `{"<serverId>": {trafficQuotaGb, trafficResetDay, statsEnabled}}`
-  (defaults when absent: 0, 1, true).
-- `PUT /api/server-extras/{id}` body `{trafficQuotaGb?, trafficResetDay? (1-28), statsEnabled?}` → the extras.
+- `GET /api/server-extras` → `{"<serverId>": {trafficQuotaGb, trafficResetDay, statsEnabled, trafficMode, warnPercents}}`
+  (defaults when absent: 0, 1, true, `"both"`, `[80,95]`).
+- `PUT /api/server-extras/{id}` body `{trafficQuotaGb?, trafficResetDay? (1-28), statsEnabled?, trafficMode?, warnPercents?}` → the extras.
+  v0.16: `trafficMode` is `"both"` (入站+出站合计) | `"out"` (仅出站, e.g. Google
+  Cloud bills egress only) | `"in"` (仅入站), else 400 `计费方式无效`.
+  `warnPercents` are 0–4 unique integers 1..99, stored ascending, else 400
+  `提醒阈值只能是 1-99 的整数，最多 4 个`; `[]` keeps only the 100 % and the
+  projection alerts. Saving re-evaluates the `server_quota` alert at once.
+  See 「流量统计 / 流量额度」.
   Turning statistics on/off makes the server pending (agent installed /
   removed on the next deploy).
 - `POST /api/servers/{id}/adopt` body `{credentials?, apply: bool, acmeEmail?}`:
@@ -1775,13 +1987,19 @@ be missed). Subscriber key `0` = 本机 (Switchyard's own nodes).
   `{range, from, to, step, by, kpi: {today, month, rangeTotal, activeSubscribers, openAlerts}, series: [{key, name, total, points: [{at, key, up, down, conns, ips}]}]}` (series sorted by total desc).
 - `GET /api/usage/subscribers?range=` → `{rows: [{id, name, enabled, active, pausedReason, quotaBytes, periodStart, periodUsed, rangeUp, rangeDown, expiresAt, lastActive, peakIps24h, fetchIps24h, lastFetchAt, lastFetchUa}], owner: {up, down}}`.
 - `GET /api/usage/subscribers/{id}?range=` → `{subscriber, step, series (key = server id), fetchLog: FetchLog[]}`.
-- `GET /api/usage/servers?range=` → `{rows: [{id, name, statsEnabled, trafficQuotaGb, trafficResetDay, periodStart, periodTraffic, projected, rangeUsers, lastOkAt, lastError}], traffic: [{at, serverId, rx, tx}], step}`.
+- `GET /api/usage/servers?range=` → `{rows: [{id, name, statsEnabled, trafficQuotaGb, trafficResetDay, trafficMode, warnPercents, periodStart, periodEnd, periodRx, periodTx, periodUsed, pct, level, periodTraffic, projected, rangeUsers, lastOkAt, lastError}], traffic: [{at, serverId, rx, tx}], step}`.
+  v0.16: `periodRx` / `periodTx` are the period's NIC totals (rx = into the
+  server, tx = out of it); `periodUsed` counts them by `trafficMode`;
+  **`periodTraffic` now equals `periodUsed`** (it was always rx+tx);
+  `projected` is linear over the period once more than 24 h passed (0
+  before); `pct` is `periodUsed / quota × 100` (0 without a quota); `level`
+  `ok | warn | crit`.
 - `GET /api/usage/fetch-log?subscriber=&limit=` → `[{id, subscriberId, at, ip, ua, target, status}]`.
 - `POST /api/usage/refresh` → `{results: [{serverId, name, ok, hours, error?}]}` (pulls now, then re-evaluates quotas / alerts).
 - `GET /api/usage/export.csv?range=&by=` → CSV (UTF-8 BOM).
 - `GET /api/alerts[?all=1]` → `[{id, kind, ref, level: info|warn|crit, message, createdAt, updatedAt, resolvedAt}]`.
-  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low`;
-  `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`.
+  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low host_quota` (v0.16);
+  `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`, `host` (this machine).
 - `POST /api/alerts/{id}/resolve` → 204.
 
 ## 检查版本 / 一键升级 (v0.13)
@@ -1859,7 +2077,7 @@ All `/api/system/backup/*` routes need login. Upload routes take `multipart/form
 
 **POST /api/system/backup/restore** fields `adminPassword` (the current admin password, required, sent before `file`; 403 `bad_admin_password`, rate limited like export), `password`, `keepLocal` ("1" default / "0"), `keepAccount` ("1" default / "0"), `file` (last)
 - Checks the backup like inspect (same errors; also 400 `incompatible`, 409 `busy`) and stages it in `<data>/restore-staging/`. The next start of Switchyard applies it.
-- `keepLocal=1` keeps this machine's proxy listen address, public host, subscription address, trusted proxies, 旁路由 settings, auto-upgrade and web listen address. Everything else (servers, nodes, devices, rules, subscriptions, usage history, other settings) comes from the backup. The Clash API secret of this machine is always kept.
+- `keepLocal=1` keeps this machine's proxy listen address, public host, subscription address, trusted proxies, 旁路由 settings, auto-upgrade and web listen address. Everything else (servers, nodes, devices, rules, subscriptions, usage history, other settings) comes from the backup. The Clash API secret of this machine is always kept, and so is its 本机流量 (v0.16: the `host_traffic_hourly` rows, the host quota settings of `/api/traffic/host/settings` and the NIC counter state): it meters this machine's own network card, so neither another VPS's figures nor an older copy of this one's replace it. A restore into an empty data dir keeps the backup's.
 - `keepAccount=1` keeps this machine's admin username and password.
 - 202 `{"restarting":bool,"mode":"panel"|"docker"|"systemd-legacy"|"manual","message":"…"}`. With `restarting:true`, Switchyard exits shortly after the response (exit code 75) and systemd or Docker starts it again; all browsers have to log in again. With `restarting:false`, the user must restart Switchyard; nothing changes until then.
 
@@ -1876,3 +2094,220 @@ All `/api/system/backup/*` routes need login. Upload routes take `multipart/form
 - On setup/restore the account always comes from the backup, `keepLocal` is optional (default "1"), and the setup link is used up.
 
 Safety: the archive may only contain plain USTAR regular files (`manifest.json`, `switchyard.db` ≤ 512 MiB, `relay-secret.key`). The boot-time apply records which files it moved aside and retires its markers before anything else, so a crash at any point (even during a rollback) never deletes the previous database or key; if a rollback cannot complete, Switchyard refuses to start and logs the paths to recover from instead of starting with an empty database. The systemd unit treats exit 75 as a deliberate restart (`SuccessExitStatus=75`, `RestartForceExitStatus=75`).
+
+## 实时推送 /api/live (v0.16)
+
+One authenticated WebSocket per browser tab replaces polling for live data.
+Every topic also has an HTTP endpoint (the fallback the UI uses when the
+socket cannot be opened, e.g. a reverse proxy without WebSocket upgrade).
+The UI switches to that fallback only when no socket has opened on the page
+yet (two failed handshakes in a row) or the server refuses what it sends
+(1008); once a socket worked, a drop is treated as an outage (restart,
+upgrade, sleep) and it keeps reconnecting with backoff (1 s … 30 s). The
+fallback keeps at most one request per endpoint in flight. Numbers that
+stopped updating (reconnecting, or the fallback requests fail) are dimmed
+and marked 「数据已过期」.
+
+### Handshake
+
+`GET /api/live` with `Upgrade: websocket`.
+
+| Check | Failure |
+|---|---|
+| Session cookie `sy_session` (same as the API) | 401 `未登录` |
+| `Upgrade: websocket` header | 426 `需要 WebSocket` |
+| `Sec-Fetch-Site` empty / `same-origin` / `none`; `Origin` **required** and equal to `Host` or one of `X-Forwarded-Host` | 403 `跨站请求被拒绝…` |
+| At most 32 sockets in total and 8 per session | 429 `实时连接过多` |
+
+No compression. Client frames are limited to 4 KiB (the socket is closed
+with 1009 above that).
+
+### Protocol v1 (JSON text frames)
+
+Server → client: `{"t": "<topic>|hello|error|pong", "at": "RFC3339 UTC", "data": {…}}`.
+
+```jsonc
+{"t":"hello","at":"…","data":{"v":1,"topics":["devices","gateway","nodes","failover","host","alerts"],
+  "heartbeatSec":25,"fastIntervalSec":2,"slowIntervalSec":10}}
+{"t":"error","at":"…","data":{"code":"unknown_topic","message":"…","topic":"x"}}   // socket stays open
+```
+
+Client → server:
+
+```jsonc
+{"op":"sub","topics":["devices","gateway"]}
+{"op":"unsub","topics":["gateway"]}
+{"op":"ping"}          // answered with {"t":"pong"}
+```
+
+- Every `sub` is answered with the current snapshot of each newly
+  subscribed topic (built from memory; `available:false` before the first
+  poll). Unknown topics give an `error` frame; known ones still apply.
+- Invalid JSON, a binary frame or an unknown `op` closes the socket with 1008.
+- `hello.data.v` is the major version; v1 only gains fields / topics. A
+  client that sees another `v` falls back to HTTP.
+- Units: bytes are integers, rates bytes/s, times RFC3339 UTC. `up` =
+  client → remote, `down` = remote → client; for NICs `rx` = into the NIC,
+  `tx` = out of it.
+- The server pings every 25 s (closes with **4408** when the ping fails)
+  and re-checks the session; logout, a password change or an expired
+  session close the socket with **4401** (the UI goes to /login). 1001 =
+  server shutting down, 1011 = write failed.
+- A client that does not read only delays itself: each socket keeps at most
+  the newest unsent frame per topic and is closed after a 5 s write stall;
+  publishing never waits for a socket.
+
+### Topics
+
+| Topic | Pushed | `data` |
+|---|---|---|
+| `devices` | after every activity poll | same keys as `GET /api/devices/activity`: `{available, devices, gatewayActive, intervalSec, polledAt}` |
+| `gateway` | after every activity poll | `GatewayLive` |
+| `nodes` | after every activity poll | `NodesLive` |
+| `failover` | when the status changed (checked after every controller round and every 60 s) | same as `GET /api/failover` |
+| `host` | every 10 s while subscribed | `HostTrafficStatus` |
+| `alerts` | when the open set changed (after evaluations, a resolve, and a 60 s safety check) | `{alerts: Alert[]}` (open alerts) |
+
+While at least one socket is subscribed to `devices`, `gateway` or `nodes`
+the activity poller (the only reader of the sing-box Clash API) runs every
+2 s; otherwise every 10 s. `?fast=1` on the HTTP fallbacks keeps working
+as before (a 15 s lease).
+
+```ts
+GatewayLive = {
+  available: boolean, polledAt: string|null, intervalSec: number,
+  upRate: number, downRate: number,        // exact: Δ sing-box uploadTotal/downloadTotal ÷ elapsed
+  connections: number,
+  today: { up, down },                     // since local midnight
+  split: { direct: {upRate, downRate}, proxied: {upRate, downRate}, other: {upRate, downRate} },
+  sinceStart: { up, down }                 // raw sing-box totals since it started
+}
+NodesLive = {
+  available, polledAt, intervalSec,
+  nodes: { [ref]: { connections, upRate, downRate, today: {up, down},
+                    hop?: { upRate, downRate, today: {up, down} } } },   // ref: node:N | relay:N | direct
+  unattributed: { upRate, downRate, today: {up, down} }
+}
+```
+
+- `split.proxied` = node and relay exits, `other` = total − direct − proxied
+  (connections that opened and closed between two polls, unmapped
+  outbounds, block).
+- Per node, bytes are credited to the outbound a connection leaves through:
+  a 备用节点 group credits its active member, never the group. `hop` (relays
+  only) counts the bytes of nodes dialled **through** that relay; they are
+  not added to the gateway totals.
+- The bytes a connection moves after the last poll that saw it are only in
+  the gateway total. That residual is credited to the nodes (and the device
+  rates) of the connections that closed since the previous poll, weighted by
+  what each moved in its last window — exact when they all used one node.
+  Nothing is credited after a sing-box restart or a failed poll.
+- `unattributed` (短连接 / 未归属) is the rest: connections that opened and
+  closed between two polls, or unknown outbounds. Small at the 2 s cadence.
+
+### HTTP fallbacks
+
+`GET /api/devices/activity[?fast=1]`, `GET /api/traffic/live[?fast=1]`
+(`{gateway, nodes}`), `GET /api/traffic/host`, `GET /api/failover`,
+`GET /api/alerts`.
+
+### Reverse proxies
+
+The proxy must forward the upgrade, e.g. nginx:
+
+```nginx
+location /api/live {
+    proxy_pass http://127.0.0.1:8880;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 120s;
+}
+```
+
+## 流量统计 / 流量额度 (v0.16)
+
+All routes need a login; `range` is `24h` | `7d` (hourly) | `30d` | `90d`
+(daily, UTC days), like the usage workbench.
+
+- `GET /api/traffic/live[?fast=1]` → `{gateway: GatewayLive, nodes: NodesLive}`.
+- `GET /api/traffic/gateway?range=` →
+  `{step, from, to, points: [{at, up, down, directUp, directDown, proxiedUp, proxiedDown}], totals: {range: {up, down}, today: {up, down}, month: {up, down}}}`
+  (`month` = since the 1st, local time).
+- `GET /api/traffic/nodes?range=` →
+  `{from, to, rows: [{ref, name, kind: node|relay|direct|unattributed, deleted, serverId, up, down, hopUp, hopDown, today: {up, down}}]}`
+  sorted by up+down. Deleted nodes keep their rows (`已删除的节点 #N`).
+- `GET /api/traffic/nodes/series?ref=node:3&range=` → `{step, points: [{at, up, down, hopUp, hopDown}]}`;
+  `ref` must be `node:N`, `relay:N`, `direct` or `unattributed` (else 400).
+- `GET /api/traffic/host?range=` → `HostTrafficStatus` plus `{step, points: [{at, rx, tx}]}`.
+- `GET /api/traffic/host/settings` → `HostTrafficSettings`;
+  `PUT /api/traffic/host/settings` (partial body) → the saved settings.
+  `iface` must be `""` (auto) or an interface of this machine (400
+  `找不到网卡`); `quotaGb` 0..1048576; `resetDay` 1–28; `trafficMode` and
+  `warnPercents` as for server extras.
+
+All responses include the deltas not yet written to the database.
+
+```ts
+HostTrafficSettings = { iface: string, quotaGb: number, trafficMode: 'both'|'out'|'in', warnPercents: number[], resetDay: number }
+HostTrafficStatus = {
+  available: boolean, reason?: string,     // "本机流量统计只支持 Linux" | "找不到网卡 X"
+  iface: string, ifaceAuto: boolean, interfaces: string[],
+  rxRate: number, txRate: number, today: { rx, tx },
+  settings: HostTrafficSettings, quota: QuotaStatus
+}
+QuotaStatus = {
+  mode, quotaBytes /* 0 = no quota */, periodStart, periodEnd, rx, tx,
+  used /* by mode */, pct, projected /* 0 until 24 h of the period passed */,
+  crossed /* highest warn percent reached, 0 = none */, level: 'ok'|'warn'|'crit', daysLeft, warnPercents
+}
+```
+
+### How it is counted
+
+- **Gateway total**: the delta of sing-box's cumulative `uploadTotal` /
+  `downloadTotal` (from the same `/connections` body the poller reads; a
+  smaller total means sing-box restarted and counts as new).
+- **Per node**: each live connection's byte delta since the previous poll.
+  The first poll after a start or a failed poll only sets a baseline.
+- **This host**: `/proc/net/dev` of the chosen interface (auto: the
+  default-route interface, else the 旁路由 LAN interface; never `sy-tun0`,
+  `lo` or `docker*`), sampled every 10 s while the `host` topic is watched,
+  else every 60 s. A counter that goes backwards or a new boot id counts
+  the new value; an interface change starts a new baseline. On a one-armed
+  旁路由 LAN traffic enters and leaves the same NIC, so rx and tx both include
+  proxied traffic: the figure is the NIC total a provider meters.
+  Not Linux: `available:false`.
+- Deltas are written in hourly buckets every 10 minutes, on an hour change
+  and at shutdown. The counters stored with each write let a restarted
+  Switchyard count its own downtime when sing-box (or the machine) kept
+  running. A restored backup never bridges from the source machine's
+  counters.
+- Retention: node hours 35 days, node days / gateway / host hours 400 days.
+
+### Quotas and alerts
+
+Servers (`server-extras`) and this host (`host/settings`) share one
+calculator. The period starts at 00:00 UTC on the reset day. `used` is
+rx+tx (`both`), tx (`out`) or rx (`in`); quota bytes = GB × 1024³.
+
+| Condition | Alert |
+|---|---|
+| no quota, statistics off, not a pulled server | cleared |
+| used ≥ quota | crit `「X」本期流量已用完：已用 A / 额度 N GB（只计出站）` |
+| the highest threshold reached | crit `「X」本期流量已用 P%（A / N GB），还剩 D 天` |
+| a lower threshold reached | warn (same text) |
+| projected > quota | warn `「X」按目前速度本期约用 B，会超过额度 N GB` |
+
+Kinds: `server_quota` (`server:N`), `host_quota` (`host`). Evaluated every
+15 minutes with the usage pull, after every traffic write (host), and right
+after the settings are saved.
+
+### Migration (user_version 14)
+
+New tables `gateway_traffic_hourly`, `node_traffic_hourly`,
+`node_traffic_daily`, `host_traffic_hourly`; `server_extras` gains
+`traffic_mode` (default `'both'`) and `warn_pcts` (default `'[80,95]'`).
+kv keys `traffic_state` (counter state) and `host_traffic` (host settings).
+Backups carry them; older backups migrate on restore.

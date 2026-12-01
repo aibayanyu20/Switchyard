@@ -9,6 +9,7 @@ import { useUiStore } from '@/stores/ui'
  * Page title row. Slots: primary (at most ONE primary button), extra (secondary actions;
  * folded into a ⋯ popover on phones), tabs (below the title). On phones the title itself is
  * shown by MobileTopBar, so only sub + actions render here.
+ * Spacing: 20px below the header whether or not it sits inside a `sy-stack`.
  */
 const props = defineProps<{
   title: string
@@ -78,6 +79,10 @@ onBeforeUnmount(() => {
 <style scoped>
 .sy-ph {
   margin-bottom: 20px;
+}
+/* inside a sy-stack (gap 16) keep the same 20px rhythm under the header */
+:global(.sy-stack) > .sy-ph {
+  margin-bottom: 4px;
 }
 .sy-ph--narrow {
   max-width: 880px;

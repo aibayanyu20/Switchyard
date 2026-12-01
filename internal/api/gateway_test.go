@@ -497,6 +497,40 @@ func TestGatewayActivityAndDiscovery(t *testing.T) {
 	}
 }
 
+// v0.16: a device reached both through the proxy and as a 旁路由 client
+// reports one live speed, the sum of both paths; discovered clients do not
+// leak into it.
+func TestGatewayActivityRateSum(t *testing.T) {
+	e := newAuthedEnv(t)
+	h, _, _ := fakeLinuxHost()
+	e.srv.host = h
+	ctx := context.Background()
+	tv := e.mkDevice(map[string]any{"name": "tv", "access": "gateway", "sourceIps": []string{"192.168.1.10"}})
+	e.srv.gw.set(true, "", []string{"192.168.1.0/24"})
+	conns := func(gwUp, gwDown, pxUp, pxDown, discUp int64) []clashConnection {
+		return []clashConnection{
+			{ID: "g1", Rule: "inbound=in-tun => route(direct)", Upload: gwUp, Download: gwDown,
+				Metadata: clashMetadata{Type: "tun/in-tun", SourceIP: "192.168.1.10"}},
+			{ID: "p1", Rule: "auth_user=" + tv.Username + " => route(direct)", Upload: pxUp, Download: pxDown,
+				Metadata: clashMetadata{Type: "mixed/in-proxy", SourceIP: "192.168.1.10"}},
+			{ID: "d1", Rule: "inbound=in-tun => route(direct)", Upload: discUp, Download: discUp,
+				Metadata: clashMetadata{Type: "tun/in-tun", SourceIP: "192.168.1.37"}},
+		}
+	}
+	t0 := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	c0 := conns(100, 1000, 10, 10, 0)
+	e.srv.act.recordAll(t0, c0, e.srv.gatewayAttribution(ctx, c0))
+	t1 := t0.Add(2 * time.Second)
+	c1 := conns(300, 5000, 50, 1010, 1<<20)
+	e.srv.act.recordAll(t1, c1, e.srv.gatewayAttribution(ctx, c1))
+	_, m := e.srv.act.snapshot(t1, nil)
+	d := m[tv.Username]
+	// gateway 200/4000 + proxy 40/1000 over 2 s.
+	if d.GatewayConnections != 1 || d.ProxyConnections != 1 || d.UpRate != 120 || d.DownRate != 2500 {
+		t.Fatalf("tv = %+v", d)
+	}
+}
+
 func TestDiscoveredCapAndTTL(t *testing.T) {
 	a := newActivityTracker()
 	gw := &gatewayAttribution{lan: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, neigh: (&hostEnv{goos: "darwin"}).newNeighbours()}

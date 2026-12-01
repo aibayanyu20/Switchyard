@@ -22,7 +22,6 @@ package api
 // "discovered clients" (GET /api/gateway/clients).
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +29,6 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,12 +45,24 @@ const (
 	maxConnectionsBody  = 32 << 20
 )
 
+// v0.16: poll interval while a device page asks for live speed
+// (GET /api/devices/activity?fast=1) and how long one such request keeps
+// the fast cadence alive.
+const (
+	activityFastInterval  = 2 * time.Second
+	activityFastLeaseTime = 15 * time.Second
+)
+
 // reAuthUser extracts the single auth_user of a Clash API rule string.
 // A multi-user rule is printed as "auth_user=[a b]" and is not attributed.
 var reAuthUser = regexp.MustCompile(`(?:^|\s)auth_user=([a-z0-9][a-z0-9_-]{0,63})(?:\s|$)`)
 
 type clashConnections struct {
 	Connections []clashConnection `json:"connections"`
+	// v0.16: cumulative bytes since sing-box started, closed connections
+	// included (reset when sing-box restarts).
+	UploadTotal   int64 `json:"uploadTotal"`
+	DownloadTotal int64 `json:"downloadTotal"`
 }
 
 type clashConnection struct {
@@ -114,6 +124,9 @@ func userFromRule(rule string) (string, bool) {
 type liveStats struct {
 	conns            int
 	upload, download int64
+	// v0.16: bytes/s over the last poll window, from per-connection byte
+	// deltas (0 on the first poll after start or a failed poll).
+	upRate, downRate int64
 }
 
 func (l *liveStats) add(c clashConnection) {
@@ -194,6 +207,10 @@ type activityTracker struct {
 	// poll, with approximate rates from per-connection byte deltas.
 	flows    map[flowKey]*flowStat
 	prevConn map[string][2]int64 // conn id -> {upload, download} at last poll
+	// prevMeta: conn id -> where the connection's bytes went at the last
+	// poll (traffic accounting only), for crediting the last bytes of
+	// connections that closed since (see trafficPoll.vanish).
+	prevMeta map[string]connMeta
 	prevAt   time.Time
 	polledAt time.Time
 	unmapped int // live conns whose outbound tag could not be mapped
@@ -207,6 +224,23 @@ type flowKey struct{ client, out, via string }
 type flowConn struct {
 	key flowKey
 	c   clashConnection
+}
+
+// rateConn is one connection attributed to a device for its live speed.
+type rateConn struct {
+	user string
+	gw   bool // captured (旁路由) path, else proxy
+	c    clashConnection
+}
+
+// connMeta is one live connection's attribution at a poll: its outbound
+// ref ("" = unknown / reject), the device it belongs to ("" = none) and its
+// weight, the bytes it moved in that poll's window plus one.
+type connMeta struct {
+	ref  string
+	user string
+	gw   bool
+	w    int64
 }
 
 type flowStat struct {
@@ -229,6 +263,13 @@ func (a *activityTracker) record(now time.Time, conns []clashConnection) {
 // recordAll stores one successful poll. gw is nil when gateway mode is not
 // active (captured connections are then ignored).
 func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *gatewayAttribution) {
+	a.recordPoll(now, conns, gw, nil)
+}
+
+// recordPoll is recordAll that also hands every connection's byte delta
+// since the previous poll to tp (v0.16 traffic accounting), computed
+// against the same prevConn the device rates use.
+func (a *activityTracker) recordPoll(now time.Time, conns []clashConnection, gw *gatewayAttribution, tp *trafficPoll) {
 	live := map[string]liveStats{}
 	gwLive := map[string]liveStats{}
 	gwSource := map[string]string{}
@@ -237,6 +278,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 	// Flows are built in the same pass; the per-connection byte deltas
 	// against the previous poll need prevConn, read under the lock.
 	var fcs []flowConn
+	var rcs []rateConn
 	unmapped := 0
 	addFlow := func(client, via string, c clashConnection) {
 		ref, ok := compiler.RefFromTag(c.outboundTag())
@@ -263,6 +305,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 				l.add(c)
 				gwLive[u] = l
 				gwSource[u] = ip.String()
+				rcs = append(rcs, rateConn{u, true, c})
 				addFlow("u:"+u, string(model.PathGateway), c)
 				continue
 			}
@@ -289,6 +332,7 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 		l := live[u]
 		l.add(c)
 		live[u] = l
+		rcs = append(rcs, rateConn{u, false, c})
 		addFlow("u:"+u, string(model.PathProxy), c)
 	}
 	var leases map[netip.Addr]string
@@ -302,7 +346,59 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 	a.live = live
 	a.gwLive = gwLive
 	a.gwActive = gw != nil
+	// Per-device rates and the flow rates share the pre-poll prevConn;
+	// the new prevConn covers every live connection with an id (also
+	// unmapped-outbound and unattributed ones), so a connection that is
+	// attributed only later is not counted from zero again.
+	next := make(map[string][2]int64, len(conns))
+	for _, c := range conns {
+		if c.ID != "" {
+			next[c.ID] = [2]int64{max(c.Upload, 0), max(c.Download, 0)}
+		}
+	}
+	a.recordRates(now, rcs, live, gwLive)
 	a.recordFlows(now, fcs, unmapped)
+	var meta map[string]connMeta
+	if tp != nil {
+		_, rated := a.rateWindow(now)
+		tp.rated = tp.rated || rated // also with no live connection left
+		owner := make(map[string]rateConn, len(rcs))
+		for _, r := range rcs {
+			if r.c.ID != "" {
+				owner[r.c.ID] = r
+			}
+		}
+		meta = make(map[string]connMeta, len(conns))
+		for _, c := range conns {
+			var up, down int64
+			if rated && c.ID != "" {
+				up, down = a.connDelta(c)
+			}
+			tp.conn(c, up, down, rated && c.ID != "")
+			if c.ID == "" {
+				continue
+			}
+			m := connMeta{w: up + down + 1}
+			if ref, ok := compiler.RefFromTag(c.outboundTag()); ok && !ref.IsReject() {
+				m.ref = string(ref)
+			}
+			if r, ok := owner[c.ID]; ok {
+				m.user, m.gw = r.user, r.gw
+			}
+			meta[c.ID] = m
+		}
+		if rated {
+			for id, m := range a.prevMeta {
+				if _, still := next[id]; !still {
+					tp.vanish(m)
+				}
+			}
+		}
+	}
+	a.prevMeta = meta
+	a.prevConn = next
+	a.prevAt = now
+	a.polledAt = now
 	for u := range live {
 		a.lastSeen[u] = now
 	}
@@ -353,15 +449,73 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 	}
 }
 
+// connDelta returns the bytes a connection moved since the previous poll:
+// its whole count when the id is new, never negative (a counter that went
+// backwards counts as 0). Must be called with a.mu held.
+func (a *activityTracker) connDelta(c clashConnection) (up, down int64) {
+	up, down = max(c.Upload, 0), max(c.Download, 0)
+	if p, ok := a.prevConn[c.ID]; ok {
+		up, down = max(up-p[0], 0), max(down-p[1], 0)
+	}
+	return up, down
+}
+
+// rateWindow returns the seconds since the previous successful poll and
+// whether rates can be computed (false on the first poll after start or
+// after a failed poll). Must be called with a.mu held.
+func (a *activityTracker) rateWindow(now time.Time) (float64, bool) {
+	el := now.Sub(a.prevAt).Seconds()
+	return el, !a.prevAt.IsZero() && el > 0
+}
+
+// recordRates sets upRate/downRate of the poll's per-device stats: the
+// device's summed byte deltas (proxy and gateway kept apart) divided by the
+// elapsed time. Connections closed since the previous poll are gone from
+// the list, so their last bytes are not counted. Must be called with a.mu
+// held, before prevConn is replaced.
+func (a *activityTracker) recordRates(now time.Time, rcs []rateConn, live, gwLive map[string]liveStats) {
+	el, rated := a.rateWindow(now)
+	if !rated {
+		return
+	}
+	type sum struct{ up, down int64 }
+	proxy, gw := map[string]*sum{}, map[string]*sum{}
+	for _, r := range rcs {
+		if r.c.ID == "" {
+			continue
+		}
+		m := proxy
+		if r.gw {
+			m = gw
+		}
+		s := m[r.user]
+		if s == nil {
+			s = &sum{}
+			m[r.user] = s
+		}
+		up, down := a.connDelta(r.c)
+		s.up += up
+		s.down += down
+	}
+	apply := func(dst map[string]liveStats, src map[string]*sum) {
+		for u, s := range src {
+			l := dst[u]
+			l.upRate = int64(float64(s.up) / el)
+			l.downRate = int64(float64(s.down) / el)
+			dst[u] = l
+		}
+	}
+	apply(live, proxy)
+	apply(gwLive, gw)
+}
+
 // recordFlows replaces the flow state with one poll's attributed
 // connections. Rates are byte deltas per connection id since the previous
 // poll divided by the elapsed time (0 on the first poll). Must be called
-// with a.mu held.
+// with a.mu held, before prevConn is replaced (recordAll does that).
 func (a *activityTracker) recordFlows(now time.Time, fcs []flowConn, unmapped int) {
-	el := now.Sub(a.prevAt).Seconds()
-	rated := !a.prevAt.IsZero() && el > 0
+	el, rated := a.rateWindow(now)
 	flows := map[flowKey]*flowStat{}
-	prev := make(map[string][2]int64, len(fcs))
 	for _, f := range fcs {
 		st := flows[f.key]
 		if st == nil {
@@ -372,24 +526,15 @@ func (a *activityTracker) recordFlows(now time.Time, fcs []flowConn, unmapped in
 		st.conns++
 		st.up += up
 		st.down += down
-		if f.c.ID == "" {
+		if f.c.ID == "" || !rated {
 			continue
 		}
-		dUp, dDown := up, down
-		if p, ok := a.prevConn[f.c.ID]; ok {
-			dUp, dDown = max(up-p[0], 0), max(down-p[1], 0)
-		}
-		if rated {
-			st.upRate += int64(float64(dUp) / el)
-			st.downRate += int64(float64(dDown) / el)
-		}
-		prev[f.c.ID] = [2]int64{up, down}
+		dUp, dDown := a.connDelta(f.c)
+		st.upRate += int64(float64(dUp) / el)
+		st.downRate += int64(float64(dDown) / el)
 	}
 	a.flows = flows
-	a.prevConn = prev
 	a.unmapped = unmapped
-	a.prevAt = now
-	a.polledAt = now
 }
 
 // fail records a poll that could not read the connection list.
@@ -402,8 +547,31 @@ func (a *activityTracker) fail() {
 	a.gwLive = map[string]liveStats{}
 	a.flows = map[flowKey]*flowStat{}
 	a.prevConn = map[string][2]int64{}
+	a.prevMeta = nil
 	a.prevAt = time.Time{}
 	a.unmapped = 0
+}
+
+// creditVanished adds the bytes credited to devices whose connections
+// closed since the previous poll (trafficAcc.record's share of the
+// residual) to their live rates over el seconds. Called right after the
+// poll that recorded them.
+func (a *activityTracker) creditVanished(shares map[deviceKey][2]int64, el float64) {
+	if len(shares) == 0 || el <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for k, b := range shares {
+		m := a.live
+		if k.gw {
+			m = a.gwLive
+		}
+		l := m[k.user]
+		l.upRate += int64(float64(b[0]) / el)
+		l.downRate += int64(float64(b[1]) / el)
+		m[k.user] = l
+	}
 }
 
 // flowSnapshot returns a copy of the last poll's flows. available is false
@@ -433,6 +601,10 @@ type deviceActivity struct {
 	GatewayConnections int        `json:"gatewayConnections"`
 	SourceIP           string     `json:"sourceIp"`
 	GatewayLastSeen    *time.Time `json:"gatewayLastSeen"`
+	// v0.16: live speed in bytes/s over the last poll window, proxy +
+	// gateway; 0 without live connections.
+	UpRate   int64 `json:"upRate"`
+	DownRate int64 `json:"downRate"`
 }
 
 // snapshot returns (available, per-username activity). When known is
@@ -459,6 +631,8 @@ func (a *activityTracker) snapshot(now time.Time, known map[string]bool) (bool, 
 			ProxyConnections:   l.conns,
 			GatewayConnections: g.conns,
 			SourceIP:           a.gwSource[u],
+			UpRate:             l.upRate + g.upRate,
+			DownRate:           l.downRate + g.downRate,
 		}
 		if gs, ok := a.gwLastSeen[u]; ok {
 			gt := gs.UTC()
@@ -467,6 +641,14 @@ func (a *activityTracker) snapshot(now time.Time, known map[string]bool) (bool, 
 		out[u] = da
 	}
 	return true, out
+}
+
+// lastPolled returns the time of the last successful poll (zero before
+// the first one).
+func (a *activityTracker) lastPolled() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.polledAt
 }
 
 type gatewayDeviceInfo struct {
@@ -514,48 +696,66 @@ func (a *activityTracker) dismiss(ip netip.Addr) bool {
 }
 
 // fetchConnections reads GET /connections from the sing-box Clash API.
-func (s *Server) fetchConnections(ctx context.Context) ([]clashConnection, error) {
+func (s *Server) fetchConnections(ctx context.Context) (clashConnections, error) {
+	var body clashConnections
 	ctx, cancel := context.WithTimeout(ctx, activityPollTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.clash+"/connections", nil)
 	if err != nil {
-		return nil, err
+		return body, err
 	}
 	if s.secret != "" {
 		req.Header.Set("Authorization", "Bearer "+s.secret)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return body, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4<<10))
-		return nil, fmt.Errorf("clash api /connections: HTTP %d", res.StatusCode)
+		return body, fmt.Errorf("clash api /connections: HTTP %d", res.StatusCode)
 	}
-	var body clashConnections
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxConnectionsBody)).Decode(&body); err != nil {
-		return nil, fmt.Errorf("clash api /connections: %w", err)
+		return clashConnections{}, fmt.Errorf("clash api /connections: %w", err)
 	}
-	return body.Connections, nil
+	return body, nil
 }
 
-// pollActivity runs one poll and updates the tracker.
-func (s *Server) pollActivity(ctx context.Context) {
+// pollActivity runs one poll, updates the tracker and the traffic
+// accounting, and reports whether the traffic hour bucket rolled over.
+func (s *Server) pollActivity(ctx context.Context) (rolled bool) {
 	// No sing-box running simply fails the request (connection refused).
 	if s.clash == "" {
 		s.act.fail()
-		return
+		s.traffic.fail()
+		return false
 	}
-	conns, err := s.fetchConnections(ctx)
+	body, err := s.fetchConnections(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Debug("activity poll", "err", err)
 		}
 		s.act.fail()
-		return
+		s.traffic.fail()
+		return false
 	}
-	s.act.recordAll(s.now(), conns, s.gatewayAttribution(ctx, conns))
+	now := s.now()
+	_, relayOf, _ := s.cachedCfg(ctx)
+	tp := newTrafficPoll(relayOf)
+	s.act.recordPoll(now, body.Connections, s.gatewayAttribution(ctx, body.Connections), tp)
+	rolled = s.traffic.record(ctx, now, body.UploadTotal, body.DownloadTotal, len(body.Connections), tp)
+	s.act.creditVanished(tp.deviceShares, tp.el)
+	return rolled
+}
+
+// publishPoll pushes the poll's results to live subscribers (no-op for
+// topics nobody watches).
+func (s *Server) publishPoll() {
+	iv := s.activityIntervalSec()
+	s.live.publish(topicDevices, func() any { return s.deviceActivityPayload() })
+	s.live.publish(topicGateway, func() any { return s.traffic.gatewayLive(iv) })
+	s.live.publish(topicNodes, func() any { return s.traffic.nodesLive(iv) })
 }
 
 // gatewayAttribution builds the attribution context for captured
@@ -568,13 +768,13 @@ func (s *Server) gatewayAttribution(ctx context.Context, conns []clashConnection
 	}
 	g := &gatewayAttribution{lan: lanPrefixes(lan), neigh: s.host.newNeighbours(), leases: s.host.leaseHostnames}
 	// Devices are loaded even when nothing was captured: recordAll also
-	// drops discovered clients that now belong to a device.
-	devs, err := s.st.ListDevices(ctx)
+	// drops discovered clients that now belong to a device. v0.16: from
+	// the config cache, so the 2 s cadence does not read SQLite each time.
+	devs, _, err := s.cachedCfg(ctx)
 	if err != nil {
 		s.log.Debug("activity: list devices", "err", err)
 		return g
 	}
-	slices.SortStableFunc(devs, func(a, b model.Device) int { return cmp.Compare(a.ID, b.ID) })
 	for _, d := range devs {
 		if d.GatewayIdentified() {
 			g.devices = append(g.devices, d)
@@ -583,20 +783,106 @@ func (s *Server) gatewayAttribution(ctx context.Context, conns []clashConnection
 	return g
 }
 
-// RunActivityPoller polls the sing-box Clash API every 10 s (once
-// immediately) until ctx is cancelled. It is not started by New: call it
-// in its own goroutine.
+// RunActivityPoller polls the sing-box Clash API every activityEvery
+// (10 s; once immediately) until ctx is cancelled, and every
+// activityFastEvery (2 s) while a ?fast=1 lease is live (v0.16). It is not
+// started by New: call it in its own goroutine. Polls run on this one
+// goroutine, so they never overlap; ?fast=1 requests only extend the lease
+// and wake it, they never poll themselves.
 func (s *Server) RunActivityPoller(ctx context.Context) {
-	t := time.NewTicker(s.activityEvery)
+	tick := min(s.activityEvery, s.activityFastEvery)
+	slack := tick / 10
+	t := time.NewTicker(tick)
 	defer t.Stop()
+	flush := time.NewTicker(s.trafficFlush)
+	defer flush.Stop()
+	rolled := s.pollActivity(ctx)
+	s.publishPoll()
+	last := time.Now()
 	for {
-		s.pollActivity(ctx)
+		if rolled && ctx.Err() == nil {
+			s.flushTraffic(ctx)
+			rolled = false
+		}
+		var due bool
 		select {
 		case <-ctx.Done():
 			return
+		case <-flush.C:
+			s.flushTraffic(ctx)
+			continue
 		case <-t.C:
+			since := time.Since(last)
+			due = since >= s.activityEvery-slack || (s.activityFast() && since >= s.activityFastEvery-slack)
+		case <-s.actKick:
+			// A lease just started: poll now unless one ran very recently.
+			due = time.Since(last) >= s.activityFastEvery/2
+		}
+		if due && ctx.Err() == nil {
+			rolled = s.pollActivity(ctx)
+			s.publishPoll()
+			last = time.Now()
 		}
 	}
+}
+
+// activityFast reports whether a ?fast=1 lease is live or (v0.16) a live
+// socket watches a fast topic (devices, gateway, nodes).
+func (s *Server) activityFast() bool {
+	return s.live.fast() || s.now().UnixNano() < s.actFastUntil.Load()
+}
+
+// renewActivityFast extends the fast-poll lease and wakes the poller when
+// the lease was not live before. It never blocks.
+func (s *Server) renewActivityFast() {
+	now := s.now()
+	prev := s.actFastUntil.Swap(now.Add(s.activityFastLease).UnixNano())
+	if now.UnixNano() < prev {
+		return
+	}
+	select {
+	case s.actKick <- struct{}{}:
+	default:
+	}
+}
+
+// activityIntervalSec is the effective poll interval in whole seconds
+// (minimum 1): activityFastEvery while a lease is live, else activityEvery.
+func (s *Server) activityIntervalSec() int {
+	d := s.activityEvery
+	if s.activityFast() {
+		d = s.activityFastEvery
+	}
+	return max(1, int(d.Round(time.Second)/time.Second))
+}
+
+// deviceActivity is GET /api/devices/activity and the "devices" live topic.
+type deviceActivityPayload struct {
+	Available     bool                      `json:"available"`
+	Devices       map[string]deviceActivity `json:"devices"`
+	GatewayActive bool                      `json:"gatewayActive"`
+	IntervalSec   int                       `json:"intervalSec"`
+	PolledAt      *time.Time                `json:"polledAt"`
+}
+
+func (s *Server) activityPayload(known map[string]bool) deviceActivityPayload {
+	avail, m := s.act.snapshot(s.now(), known)
+	active, _, _ := s.gw.get()
+	return deviceActivityPayload{Available: avail, Devices: m, GatewayActive: active,
+		IntervalSec: s.activityIntervalSec(), PolledAt: optTime(s.act.lastPolled())}
+}
+
+// deviceActivityPayload builds the "devices" topic from the config cache.
+func (s *Server) deviceActivityPayload() deviceActivityPayload {
+	devs, _, err := s.cachedCfg(context.Background())
+	var known map[string]bool
+	if err == nil {
+		known = make(map[string]bool, len(devs))
+		for _, d := range devs {
+			known[d.Username] = true
+		}
+	}
+	return s.activityPayload(known)
 }
 
 func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
@@ -609,7 +895,8 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	for _, d := range devs {
 		known[d.Username] = true
 	}
-	avail, m := s.act.snapshot(s.now(), known)
-	active, _, _ := s.gw.get()
-	writeJSON(w, http.StatusOK, map[string]any{"available": avail, "devices": m, "gatewayActive": active})
+	if f := r.URL.Query().Get("fast"); f == "1" || f == "true" {
+		s.renewActivityFast()
+	}
+	writeJSON(w, http.StatusOK, s.activityPayload(known))
 }

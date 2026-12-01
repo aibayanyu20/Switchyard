@@ -23,7 +23,7 @@ import { useGatewayStore } from '@/stores/gateway'
 import { useOnboardingStore } from '@/stores/onboarding'
 import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
-import { feedback } from '@/utils/feedback'
+import { confirm, feedback } from '@/utils/feedback'
 import { KILL_SWITCH_HINT, killSwitchCanRetry, killSwitchStatus, parseLanCidrs } from '@/utils/gateway'
 
 const gateway = useGatewayStore()
@@ -46,6 +46,16 @@ const active = computed(() => !!status.value?.active)
 const toggling = ref(false)
 
 async function toggle(v: boolean) {
+  // turning it off is felt by every device that uses this host as its gateway: say so first
+  if (!v && !(await confirm({
+    title: '关闭旁路由？',
+    content: gatewayDevices.value.length
+      ? `网关指向这台服务器的设备（已添加 ${gatewayDevices.value.length} 台）将不再按规则分流，可能上不了网。关闭后记得把它们的网关改回主路由。`
+      : '网关指向这台服务器的设备将不再按规则分流，可能上不了网。关闭后记得把它们的网关改回主路由。',
+    okText: '关闭旁路由',
+    danger: true,
+  })))
+    return
   toggling.value = true
   try {
     const res = await gateway.setEnabled(v)
@@ -185,21 +195,22 @@ function onAdded(d: Device) {
 </script>
 
 <template>
-  <PageHeader title="旁路由" sub="手机、电视改一下网关就能用，设备上不用装任何东西" />
+  <!-- v0.16: header and steps share the 880px column (the title lines up with the cards) -->
+  <PageHeader title="旁路由" sub="手机、电视改一下网关就能用，设备上不用装任何东西" narrow />
 
-  <SectionCard v-if="!supported">
-    <EmptyState :icon="ApartmentOutlined" tone="neutral" title="当前服务器版本不支持旁路由" description="请升级 Switchyard 到 v0.5 或更新版本。" />
-  </SectionCard>
+  <div v-if="!supported" class="sy-narrow">
+    <EmptyState framed :icon="ApartmentOutlined" tone="neutral" title="当前服务器版本不支持旁路由" description="请升级 Switchyard 到 v0.5 或更新版本。" />
+  </div>
 
-  <SectionCard v-else-if="unsupportedOs">
-    <EmptyState :icon="ApartmentOutlined" tone="neutral" title="这台服务器不能做旁路由" description="旁路由需要 Linux 服务器。你可以改用代理账号。">
+  <div v-else-if="unsupportedOs" class="sy-narrow">
+    <EmptyState framed :icon="ApartmentOutlined" tone="neutral" title="这台服务器不能做旁路由" description="旁路由需要 Linux 服务器。你可以改用代理账号。">
       <template #action>
         <a-button type="primary" @click="ui.openAddDevice({ mode: 'proxy' })">
           添加代理账号设备
         </a-button>
       </template>
     </EmptyState>
-  </SectionCard>
+  </div>
 
   <div v-else class="sy-narrow">
     <ol class="sy-gw-steps" aria-label="开启旁路由的步骤">
@@ -227,7 +238,7 @@ function onAdded(d: Device) {
               <StatusBadge v-if="!enabled" tone="neutral" label="未开启" />
               <StatusBadge v-else-if="active" tone="ok" label="已生效" />
               <StatusBadge v-else tone="warn" label="还没生效" />
-              <span v-if="!enabled && !preflightOk && preflight" class="text-caption sy-faint">先通过上面的主机检查</span>
+              <span v-if="!enabled && !preflightOk && preflight" class="text-caption text-sy-faint">先通过上面的主机检查</span>
             </div>
             <a-alert v-if="enabled && status && !active" type="warning" show-icon title="旁路由还没生效">
               <template #description>
@@ -247,7 +258,7 @@ function onAdded(d: Device) {
                   <div class="font-500">
                     断网保护（推荐）
                   </div>
-                  <div class="text-caption sy-faint">
+                  <div class="text-caption text-sy-faint">
                     {{ KILL_SWITCH_HINT }}
                   </div>
                 </div>
@@ -261,7 +272,7 @@ function onAdded(d: Device) {
               </div>
               <div v-if="ksStatus.label" class="sy-row flex-wrap mt-2">
                 <StatusBadge :tone="ksStatus.tone === 'off' ? 'neutral' : ksStatus.tone" :label="ksStatus.label" />
-                <span v-if="ksStatus.detail" class="text-caption sy-break" :class="ksStatus.tone === 'warn' ? 'color-ant-warning' : 'sy-faint'">{{ ksStatus.detail }}</span>
+                <span v-if="ksStatus.detail" class="text-caption sy-break" :class="ksStatus.tone === 'warn' ? 'color-ant-warning' : 'text-sy-faint'">{{ ksStatus.detail }}</span>
                 <a-button
                   v-if="killSwitchCanRetry(ksStatus)"
                   size="small"
@@ -295,7 +306,7 @@ function onAdded(d: Device) {
         <SectionCard class="sy-gw-card" title="看到设备出现，一键添加" description="添加后可以单独给它选节点和规则">
           <DiscoveredClients plain :devices="devicesStore.devices" @added="onAdded" @customize="c => ui.openAddDevice({ client: c })" />
           <div v-if="gatewayDevices.length" class="sy-gw-added">
-            <div class="text-caption sy-faint mb-1">
+            <div class="text-caption text-sy-faint mb-1">
               已添加的旁路由设备
             </div>
             <ul class="sy-gw-list">
@@ -303,7 +314,7 @@ function onAdded(d: Device) {
                 <RouterLink :to="{ name: 'device', params: { id: d.id } }" class="font-500">
                   {{ d.name }}
                 </RouterLink>
-                <span class="mono text-caption sy-faint sy-break">{{ [...(d.sourceIps ?? []), ...(d.sourceMacs ?? [])].join('、') }}</span>
+                <span class="mono text-caption text-sy-faint sy-break">{{ [...(d.sourceIps ?? []), ...(d.sourceMacs ?? [])].join('、') }}</span>
                 <StatusBadge v-if="!d.enabled" tone="neutral" label="已停用" />
               </li>
             </ul>
@@ -330,7 +341,7 @@ function onAdded(d: Device) {
               陌生设备的出口
             </div>
             <OutboundSelect v-model:value="draft.unknownOutbound" :warn-dead="false" class="w-full sm:max-w-[360px]" />
-            <div class="text-caption sy-faint mt-1">
+            <div class="text-caption text-sy-faint mt-1">
               一般选「直连」，确认是谁的设备后再单独给它选节点
             </div>
           </div>
@@ -430,7 +441,7 @@ function onAdded(d: Device) {
 .sy-gw-ks {
   padding: 12px;
   border: 1px solid var(--sy-line);
-  border-radius: 8px;
+  border-radius: var(--sy-radius-md);
 }
 .sy-gw-ks-head {
   display: flex;
@@ -455,9 +466,6 @@ function onAdded(d: Device) {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 8px;
-}
-.sy-faint {
-  color: var(--sy-faint);
 }
 @media (max-width: 479px) {
   .sy-gw-step { grid-template-columns: minmax(0, 1fr); }

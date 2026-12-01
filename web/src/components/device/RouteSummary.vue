@@ -5,12 +5,16 @@ import type { ChoiceValue } from '@/components/ui/choice'
 import type { ModeKey } from '@/utils/presets'
 import { CheckOutlined } from '@antdv-next/icons'
 import { computed, ref } from 'vue'
+import BackupOutboundsList from '@/components/common/BackupOutboundsList.vue'
+import FailoverTags from '@/components/common/FailoverTags.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
-import { detectMode, MODE_LABELS, proxyPackKeys, routeExit, routeSentence, setRouteExit, switchMode } from '@/components/onboarding/onboarding'
+import { detectMode, MODE_LABELS, proxyPackKeys, routeBackups, routeExit, routeSentence, setRouteExit, switchMode, withRouteBackups } from '@/components/onboarding/onboarding'
 import ChoiceCard from '@/components/ui/ChoiceCard.vue'
 import ChoiceCardGroup from '@/components/ui/ChoiceCardGroup.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
+import { useFailoverStatus } from '@/composables/useFailoverStatus'
 import { useNodesStore } from '@/stores/nodes'
+import { isExitRef, sanitizeBackups } from '@/utils/failover'
 import { addPack, getPack, MODES, RULE_PACKS } from '@/utils/presets'
 
 /**
@@ -18,7 +22,7 @@ import { addPack, getPack, MODES, RULE_PACKS } from '@/utils/presets'
  * whole {rules, defaultOutbound}; the page applies them instantly with an undo toast.
  */
 const props = defineProps<{ device: Device, saving?: boolean }>()
-const emit = defineEmits<{ apply: [next: { rules: Rule[], defaultOutbound: OutboundRef }, label: string] }>()
+const emit = defineEmits<{ apply: [next: { rules: Rule[], defaultOutbound: OutboundRef, backupOutbounds?: OutboundRef[] }, label: string] }>()
 
 const nodesStore = useNodesStore()
 const rules = computed(() => props.device.rules ?? [])
@@ -27,6 +31,16 @@ const exit = computed(() => routeExit(rules.value, props.device.defaultOutbound)
 const packs = computed(() => proxyPackKeys(rules.value))
 const exitLabel = computed(() => exit.value ? nodesStore.label(exit.value) : '')
 const sentence = computed(() => routeSentence(mode.value, exitLabel.value, packs.value))
+
+// v0.16 备用节点 of the exit shown here: the device's own list (default outbound), or in
+// only-sites the exit rules'. An older server sends no backupOutbounds: no editor then.
+const backupsSupported = computed(() => Array.isArray(props.device.backupOutbounds))
+const backupPrimary = computed<OutboundRef | null>(() => (mode.value === 'custom' ? props.device.defaultOutbound : exit.value))
+const backups = computed<OutboundRef[]>(() => mode.value === 'custom'
+  ? sanitizeBackups(props.device.defaultOutbound, props.device.backupOutbounds)
+  : routeBackups(rules.value, props.device.defaultOutbound, props.device.backupOutbounds))
+const failover = useFailoverStatus()
+const activeIndex = computed(() => failover.lookup(backupPrimary.value, backups.value)?.activeIndex ?? -1)
 
 const MODE_DESC: Record<ModeKey, string> = {
   'smart': '最常用，国内网站不绕路',
@@ -45,15 +59,22 @@ function onMode(v: ChoiceValue) {
   const node = exit.value ?? fallbackExit.value
   if (needsNode && !node)
     return
-  emit('apply', switchMode(rules.value, props.device.defaultOutbound, m, node), `已切换为 ${MODE_LABELS[m]}`)
+  emit('apply', withRouteBackups(switchMode(rules.value, props.device.defaultOutbound, m, node), backups.value), `已切换为 ${MODE_LABELS[m]}`)
 }
 
 function onExit(v: OutboundRef | undefined) {
   if (!v || v === exit.value)
     return
   if (mode.value === 'custom')
-    emit('apply', { rules: [...rules.value], defaultOutbound: v }, `默认出口改为 ${nodesStore.label(v)}`)
-  else emit('apply', setRouteExit(rules.value, props.device.defaultOutbound, v), `已改为走 ${nodesStore.label(v)}`)
+    emit('apply', { rules: [...rules.value], defaultOutbound: v, backupOutbounds: sanitizeBackups(v, backups.value) }, `默认出口改为 ${nodesStore.label(v)}`)
+  else emit('apply', withRouteBackups(setRouteExit(rules.value, props.device.defaultOutbound, v), backups.value), `已改为走 ${nodesStore.label(v)}`)
+}
+
+function onBackups(list: OutboundRef[]) {
+  const label = list.length ? `备用节点已更新（${list.length} 个）` : '已清空备用节点'
+  if (mode.value === 'custom')
+    emit('apply', { rules: [...rules.value], defaultOutbound: props.device.defaultOutbound, backupOutbounds: sanitizeBackups(props.device.defaultOutbound, list) }, label)
+  else emit('apply', withRouteBackups({ rules: rules.value, defaultOutbound: props.device.defaultOutbound }, list), label)
 }
 
 function togglePack(key: string) {
@@ -66,7 +87,7 @@ function togglePack(key: string) {
     return
   const notes = new Set(pack.rules.map(r => r.note))
   const next = has ? rules.value.filter(r => !notes.has(r.note)) : addPack(rules.value, pack, node)
-  emit('apply', { rules: next, defaultOutbound: props.device.defaultOutbound }, has ? `「${pack.label}」不再走代理` : `「${pack.label}」改为走代理`)
+  emit('apply', withRouteBackups({ rules: next, defaultOutbound: props.device.defaultOutbound }, backups.value), has ? `「${pack.label}」不再走代理` : `「${pack.label}」改为走代理`)
 }
 
 const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
@@ -114,7 +135,10 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
       </div>
 
       <div v-if="mode !== 'direct-all'" class="sy-rs-exit">
-        <label class="sy-rs-label" for="sy-rs-exit">{{ mode === 'custom' ? '没命中规则时走' : '走哪个节点' }}</label>
+        <div class="sy-rs-label-row">
+          <label class="sy-rs-label" for="sy-rs-exit">{{ mode === 'custom' ? '没命中规则时走' : '走哪个节点' }}</label>
+          <FailoverTags v-if="backupsSupported" :primary="backupPrimary" :backups="backups" active-only />
+        </div>
         <OutboundSelect
           id="sy-rs-exit"
           :value="mode === 'custom' ? device.defaultOutbound : (exit ?? undefined)"
@@ -125,6 +149,18 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
         />
         <div v-if="noNodes && mode !== 'custom'" class="text-caption sy-rs-muted">
           没有可用的节点了，导入新节点后在这里选。
+        </div>
+        <div v-if="backupsSupported && isExitRef(backupPrimary)" class="sy-rs-backups">
+          <div class="text-body-sm sy-rs-backups-title">
+            备用节点<span class="sy-rs-muted">（可选）</span>
+          </div>
+          <BackupOutboundsList
+            :value="backups"
+            :primary="backupPrimary ?? undefined"
+            :disabled="saving"
+            :active-index="activeIndex"
+            @update:value="onBackups"
+          />
         </div>
       </div>
     </div>
@@ -163,6 +199,20 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
 }
 .sy-rs-label {
   font-weight: 600;
+}
+.sy-rs-label-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.sy-rs-backups {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+.sy-rs-backups-title {
+  font-weight: 500;
 }
 .sy-rs-muted {
   color: var(--sy-muted);

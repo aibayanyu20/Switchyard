@@ -198,6 +198,33 @@ func TestTopologyLiveFlows(t *testing.T) {
 	if tj.Live.Unmapped != 1 {
 		t.Fatalf("unmapped %d", tj.Live.Unmapped)
 	}
+	// v0.16: the device's activity rate matches its flows here (conn 7's
+	// single byte truncates away over 10 s) ...
+	var act activityJSON
+	e.mustStatus(e.do("GET", "/api/devices/activity", nil), 200).json(t, &act)
+	if d := act.Devices["dev_2"]; d.UpRate != 4 || d.DownRate != 5 {
+		t.Fatalf("dev_2 activity rate %+v", d)
+	}
+	if d := act.Devices["dev-01"]; d.UpRate != 10 || d.DownRate != 200 {
+		t.Fatalf("dev-01 activity rate %+v", d)
+	}
+	// ... and it includes the unmapped conn 7, which no flow carries: +1 s,
+	// conn 7 moves 100 / 300 bytes, everything else is unchanged.
+	clock.Add(int64(time.Second))
+	fc.set(200, strings.Replace(connsJSON2, `"download":1,"id":"7","metadata":{"type":"mixed/in-mixed"},"rule":"auth_user=dev_2 => final","upload":1`,
+		`"download":301,"id":"7","metadata":{"type":"mixed/in-mixed"},"rule":"auth_user=dev_2 => final","upload":101`, 1))
+	e.srv.pollActivity(context.Background())
+	e.mustStatus(e.do("GET", "/api/devices/activity", nil), 200).json(t, &act)
+	if d := act.Devices["dev_2"]; d.UpRate != 100 || d.DownRate != 300 {
+		t.Fatalf("dev_2 activity rate with unmapped conn 7 %+v", d)
+	}
+	tj = e.topo("")
+	if c2 := tj.client("device:" + itoa(d2.ID)); len(c2.Live) != 1 || c2.Live[0].UpRate != 0 || c2.Live[0].DownRate != 0 {
+		t.Fatalf("d2 flows must not carry the unmapped conn %+v", c2.Live)
+	}
+	if d := act.Devices["dev-01"]; d.UpRate != 0 || d.DownRate != 0 {
+		t.Fatalf("dev-01 unchanged conns %+v", d)
+	}
 
 	// Poll failure: flows cleared, unavailable; static routes kept.
 	fc.set(500, "boom")

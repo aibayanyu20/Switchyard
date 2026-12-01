@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"switchyard/internal/model"
@@ -154,39 +153,28 @@ type GeneratedNode struct {
 func nodeRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) {
 	ref := string(model.NodeRef(id))
 	var parts []string
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM devices WHERE default_outbound=?1
-		UNION SELECT d.name FROM devices d JOIN rules r ON r.device_id = d.id WHERE r.outbound=?1`, ref)
+	match := func(r string) bool { return refersTo(r, id) }
+	// v0.16: 备用节点 count as references (a device referring only through
+	// them is named with （备用）).
+	names, err := deviceRefNames(ctx, tx, "node:%", match)
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for rows.Next() {
-		var nm string
-		if err := rows.Scan(&nm); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		names = append(names, nm)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	sort.Strings(names)
 	if len(names) > 0 {
 		parts = append(parts, "设备 "+strings.Join(names, ", "))
 	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_rules WHERE outbound=? AND node_id<>?`, ref, id).Scan(&n); err != nil {
+	others, err := nodeRuleRefOwners(ctx, tx, "node:%", id, match)
+	if err != nil {
 		return nil, err
 	}
-	if n > 0 {
+	if len(others) > 0 {
 		parts = append(parts, "「其他节点的规则」")
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM global_rules WHERE outbound=?`, ref).Scan(&n); err != nil {
+	inGlobal, err := globalRulesRefer(ctx, tx, "node:%", match)
+	if err != nil {
 		return nil, err
 	}
-	if n > 0 {
+	if inGlobal {
 		parts = append(parts, "「全局规则」")
 	}
 	st, err := getSettingsQ(ctx, tx)

@@ -1,28 +1,17 @@
 <script setup lang="ts">
 import type { Relay, UsageServerRow } from '@/api/types'
+import type { Ref } from 'vue'
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import { CloudServerOutlined, PlusOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { serversApi, usageApi } from '@/api'
 import ListToolbar from '@/components/common/ListToolbar.vue'
-import AddRelayWizard from '@/components/relays/AddRelayWizard.vue'
-import RelayBinariesCard from '@/components/relays/RelayBinariesCard.vue'
-import RelayDeleteModal from '@/components/relays/RelayDeleteModal.vue'
-import RelayEditModal from '@/components/relays/RelayEditModal.vue'
-import RelayJobModal from '@/components/relays/RelayJobModal.vue'
-import RelayNodesDrawer from '@/components/relays/RelayNodesDrawer.vue'
-import AddServerWizard from '@/components/servers/AddServerWizard.vue'
-import AdoptLegacyModal from '@/components/servers/AdoptLegacyModal.vue'
-import EditProtocolsModal from '@/components/servers/EditProtocolsModal.vue'
 import ServerCard from '@/components/servers/ServerCard.vue'
-import ServerDeleteModal from '@/components/servers/ServerDeleteModal.vue'
-import ServerDetailDrawer from '@/components/servers/ServerDetailDrawer.vue'
-import ServerJobModal from '@/components/servers/ServerJobModal.vue'
-import ShareNodeModal from '@/components/servers/ShareNodeModal.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import LoadError from '@/components/ui/LoadError.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNow } from '@/composables/useNow'
@@ -31,6 +20,21 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { inboundsOkText, isExitServer } from '@/utils/servers'
+
+// v0.16: dialogs, drawers and the 离线安装包 card load on first use (smaller first paint)
+const AddRelayWizard = defineAsyncComponent(() => import('@/components/relays/AddRelayWizard.vue'))
+const RelayBinariesCard = defineAsyncComponent(() => import('@/components/relays/RelayBinariesCard.vue'))
+const RelayDeleteModal = defineAsyncComponent(() => import('@/components/relays/RelayDeleteModal.vue'))
+const RelayEditModal = defineAsyncComponent(() => import('@/components/relays/RelayEditModal.vue'))
+const RelayJobModal = defineAsyncComponent(() => import('@/components/relays/RelayJobModal.vue'))
+const RelayNodesDrawer = defineAsyncComponent(() => import('@/components/relays/RelayNodesDrawer.vue'))
+const AddServerWizard = defineAsyncComponent(() => import('@/components/servers/AddServerWizard.vue'))
+const AdoptLegacyModal = defineAsyncComponent(() => import('@/components/servers/AdoptLegacyModal.vue'))
+const EditProtocolsModal = defineAsyncComponent(() => import('@/components/servers/EditProtocolsModal.vue'))
+const ServerDeleteModal = defineAsyncComponent(() => import('@/components/servers/ServerDeleteModal.vue'))
+const ServerDetailDrawer = defineAsyncComponent(() => import('@/components/servers/ServerDetailDrawer.vue'))
+const ServerJobModal = defineAsyncComponent(() => import('@/components/servers/ServerJobModal.vue'))
+const ShareNodeModal = defineAsyncComponent(() => import('@/components/servers/ShareNodeModal.vue'))
 
 /** 我的服务器 (v0.9): self-hosted exits and 中转机 — one record per VPS. Replaces 中转机 (/relays redirects here). */
 const relaysStore = useRelaysStore()
@@ -64,12 +68,29 @@ async function loadUsage() {
   catch {}
 }
 
+// v0.16: a failed first load shows LoadError (not an empty page)
+const loadError = ref<string | null>(null)
+const reloading = ref(false)
+async function reload() {
+  reloading.value = true
+  try {
+    await relaysStore.load()
+    loadError.value = null
+  }
+  catch (e) {
+    loadError.value = e instanceof Error ? e.message : String(e)
+  }
+  finally {
+    reloading.value = false
+  }
+}
+
 let timer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
-  void relaysStore.load().catch(() => {})
+  void reload()
   void loadUsage()
   void nodesStore.ensure()
-  timer = setInterval(() => void relaysStore.load().catch(() => {}), 15_000)
+  timer = setInterval(() => void reload(), 15_000)
   if (route.query.add) {
     wizardOpen.value = true
     void router.replace({ query: { ...route.query, add: undefined } })
@@ -78,6 +99,7 @@ onMounted(() => {
 onBeforeUnmount(() => timer && clearInterval(timer))
 
 const empty = computed(() => relaysStore.loaded && !servers.value.length)
+const loadFailed = computed(() => !!loadError.value && !relaysStore.loaded)
 const filtered = computed(() => servers.value.filter((r) => {
   switch (filter.value) {
     case 'exit':
@@ -119,6 +141,30 @@ const shareNode = ref<{ id: number, name: string } | null>(null)
 const adoptOpen = ref(false)
 /** the next ServerJobModal deploy takes over an old install */
 const adoptDeploy = ref(false)
+
+/** true from the first time `open` turns on (then stays mounted for the close animation) */
+function opened(open: Ref<boolean>): Ref<boolean> {
+  const seen = ref(open.value)
+  watch(open, (v) => {
+    if (v)
+      seen.value = true
+  })
+  return seen
+}
+const seen = {
+  wizard: opened(wizardOpen),
+  relayWizard: opened(relayWizardOpen),
+  edit: opened(editOpen),
+  protocols: opened(protocolsOpen),
+  detail: opened(detailOpen),
+  nodes: opened(nodesOpen),
+  job: opened(jobOpen),
+  relayJob: opened(relayJobOpen),
+  adopt: opened(adoptOpen),
+  delete: opened(deleteOpen),
+  relayDelete: opened(relayDeleteOpen),
+  share: opened(shareOpen),
+}
 
 type Action = 'edit' | 'protocols' | 'detail' | 'info' | 'share' | 'nodes' | 'deploy' | 'uninstall' | 'remove' | 'adopt'
 function act(r: Relay, which: Action) {
@@ -228,7 +274,7 @@ async function test(ids: number[]) {
 
 <template>
   <PageHeader title="我的服务器" sub="把你买的 VPS 一键搭成翻墙出口，或者做中转">
-    <template #primary>
+    <template v-if="!empty" #primary>
       <a-button type="primary" @click="wizardOpen = true">
         <template #icon>
           <PlusOutlined />
@@ -238,9 +284,11 @@ async function test(ids: number[]) {
     </template>
   </PageHeader>
   <div class="sy-stack">
-    <ListSkeleton v-if="loading && !relaysStore.loaded" :rows="2" />
+    <LoadError v-if="loadFailed" title="服务器列表加载失败" :message="loadError" :loading="reloading" @retry="reload" />
+    <ListSkeleton v-else-if="loading && !relaysStore.loaded" :rows="2" />
     <EmptyState
       v-else-if="empty"
+      framed
       :icon="CloudServerOutlined"
       title="还没有服务器"
       description="有一台自己的 VPS？填上 SSH 信息，一键搭成出口或中转"
@@ -303,11 +351,12 @@ async function test(ids: number[]) {
       <RelayBinariesCard />
     </SectionCard>
   </div>
-  <AddServerWizard v-model:open="wizardOpen" @relay-only="relayWizardOpen = true" @manage="(r: Relay) => act(r, isExitServer(r) ? 'protocols' : 'edit')" />
-  <AddRelayWizard v-model:open="relayWizardOpen" />
-  <RelayEditModal v-model:open="editOpen" :relay="live" />
-  <EditProtocolsModal v-model:open="protocolsOpen" :server="live" @deploy="deployAfterSave" />
+  <AddServerWizard v-if="seen.wizard.value" v-model:open="wizardOpen" @relay-only="relayWizardOpen = true" @manage="(r: Relay) => act(r, isExitServer(r) ? 'protocols' : 'edit')" />
+  <AddRelayWizard v-if="seen.relayWizard.value" v-model:open="relayWizardOpen" />
+  <RelayEditModal v-if="seen.edit.value" v-model:open="editOpen" :relay="live" />
+  <EditProtocolsModal v-if="seen.protocols.value" v-model:open="protocolsOpen" :server="live" @deploy="deployAfterSave" />
   <ServerDetailDrawer
+    v-if="seen.detail.value"
     v-model:open="detailOpen"
     :server="live"
     :tab="detailTab"
@@ -316,11 +365,11 @@ async function test(ids: number[]) {
     @share="openShare"
     @nodes="nodesOpen = true"
   />
-  <RelayNodesDrawer v-model:open="nodesOpen" :relay="live" />
-  <ServerJobModal v-model:open="jobOpen" :server="live" :kind="jobKind" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" />
-  <AdoptLegacyModal v-model:open="adoptOpen" :server="live" @deploy="deployAdopt" />
-  <RelayJobModal v-model:open="relayJobOpen" :relay="live" :kind="jobKind" />
-  <ServerDeleteModal v-model:open="deleteOpen" :server="live" />
-  <RelayDeleteModal v-model:open="relayDeleteOpen" :relay="live" />
-  <ShareNodeModal v-model:open="shareOpen" :node-id="shareNode?.id ?? null" :node-name="shareNode?.name" />
+  <RelayNodesDrawer v-if="seen.nodes.value" v-model:open="nodesOpen" :relay="live" />
+  <ServerJobModal v-if="seen.job.value" v-model:open="jobOpen" :server="live" :kind="jobKind" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" />
+  <AdoptLegacyModal v-if="seen.adopt.value" v-model:open="adoptOpen" :server="live" @deploy="deployAdopt" />
+  <RelayJobModal v-if="seen.relayJob.value" v-model:open="relayJobOpen" :relay="live" :kind="jobKind" />
+  <ServerDeleteModal v-if="seen.delete.value" v-model:open="deleteOpen" :server="live" />
+  <RelayDeleteModal v-if="seen.relayDelete.value" v-model:open="relayDeleteOpen" :relay="live" />
+  <ShareNodeModal v-if="seen.share.value" v-model:open="shareOpen" :node-id="shareNode?.id ?? null" :node-name="shareNode?.name" />
 </template>

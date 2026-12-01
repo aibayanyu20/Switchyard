@@ -25,8 +25,10 @@
   --sy-neutral-soft: #eef1f5;
   --sy-signal: #c47a12;
   --sy-signal-soft: #fbf0dd;
-  --sy-font-body: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
-  --sy-font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --sy-up: #c47a12;
+  --sy-down: #2f5bd3;
+  --sy-font-body: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --sy-font-mono: "SF Mono", Menlo, Consolas, monospace;
   --sy-radius-sm: 6px;
   --sy-radius-md: 8px;
   --sy-radius-lg: 12px;
@@ -64,6 +66,8 @@
   --sy-neutral-soft: #1f2834;
   --sy-signal: #e5a54a;
   --sy-signal-soft: #3a2c16;
+  --sy-up: #e5a54a;
+  --sy-down: #7c9df6;
   --sy-e1: 0 1px 2px rgb(0 0 0 / .25);
   --sy-e2: 0 12px 32px rgb(0 0 0 / .3);
 }
@@ -213,3 +217,9 @@ body {
 
 /* ApplyStatus strip sits above antd modal masks */
 .sy-above-modal { position: relative; z-index: 1001; }
+
+/* v0.16: live numbers that stopped updating (with <LiveStale>) */
+.sy-stale {
+  opacity: .5;
+  transition: opacity .2s ease;
+}

@@ -11,9 +11,13 @@ import ActionTiles from '@/components/overview/ActionTiles.vue'
 import AlertsCard from '@/components/overview/AlertsCard.vue'
 import DeviceRow from '@/components/overview/DeviceRow.vue'
 import HealthHero from '@/components/overview/HealthHero.vue'
+import NodeTrafficTable from '@/components/overview/NodeTrafficTable.vue'
+import QuotaOverview from '@/components/overview/QuotaOverview.vue'
 import ServerPromoCard from '@/components/overview/ServerPromoCard.vue'
+import TrafficPanel from '@/components/overview/TrafficPanel.vue'
 import TopologyCard from '@/components/topology/TopologyCard.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useDeviceActivity } from '@/composables/useDeviceActivity'
 import { useMediaQuery } from '@/composables/useMediaQuery'
@@ -35,6 +39,7 @@ const devicesStore = useDevicesStore()
 const { devices, loaded: devicesLoaded } = storeToRefs(devicesStore)
 const nodesStore = useNodesStore()
 const gateway = useGatewayStore()
+// v0.16: pushed; the 10 s is only the HTTP fallback interval
 const activity = useDeviceActivity(10_000)
 const wide = useMediaQuery('(min-width: 1200px)')
 
@@ -59,6 +64,9 @@ const topDevices = computed(() => {
   return [...devices.value].sort((a, b) => rank(a) - rank(b) || b.id - a.id).slice(0, 5)
 })
 const gatewayMode = computed(() => !!status.value?.gateway?.enabled)
+/** v0.16 live traffic: only once set up and with at least one device (no wall of 0 B/s for a new user) */
+// as soon as a device exists: traffic may already flow before the 检测 step is ticked
+const showTraffic = computed(() => devices.value.length > 0)
 
 function customize(c: DiscoveredClient) {
   ui.openAddDevice({ client: c })
@@ -67,6 +75,8 @@ function customize(c: DiscoveredClient) {
 
 <template>
   <div class="sy-stack">
+    <!-- live state (实时 / 轮询) is shown once, in the sidebar and the phone top bar -->
+    <PageHeader title="控制台" />
     <div v-if="welcome" class="sy-welcome text-title" role="status">
       欢迎，{{ auth.username }}！跟着下面几步，几分钟就能用上
     </div>
@@ -82,6 +92,13 @@ function customize(c: DiscoveredClient) {
         :activity-of="activity.of"
         @state="s => (gsState = s)"
       />
+      <template v-if="showTraffic">
+        <TrafficPanel />
+        <div class="sy-ov-pair">
+          <NodeTrafficTable />
+          <QuotaOverview />
+        </div>
+      </template>
       <ActionTiles v-if="gsState === 'hidden' || gsState === 'strip'" />
       <ServerPromoCard v-if="gsState === 'hidden' || gsState === 'strip'" />
 
@@ -110,6 +127,14 @@ function customize(c: DiscoveredClient) {
   border-radius: var(--sy-radius-lg);
   background: var(--sy-accent-soft);
   color: var(--sy-accent);
+}
+.sy-ov-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+@media (min-width: 768px) {
+  .sy-ov-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .sy-ov-list {
   margin: 0;

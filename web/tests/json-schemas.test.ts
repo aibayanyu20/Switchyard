@@ -2,16 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildOutboundSchema, buildRulesSchema } from '../src/utils/jsonSchemas.ts'
 import { parseRulesJson } from '../src/utils/layers.ts'
+import { rulesToJsonDoc } from '../src/utils/ruleDoc.ts'
+import { fieldDoc, fieldMarkdown } from '../src/utils/ruleDocs.ts'
+import { exampleRules, RULE_EXAMPLES } from '../src/utils/ruleExamples.ts'
 import { COND_TYPES } from '../src/utils/ruleTree.ts'
 
 type S = Record<string, any>
 
 function ruleOf(schema: S): S {
-  return schema.oneOf[0].items
+  return schema.oneOf.find((o: S) => o.type === 'array').items
 }
 
 function matchOf(schema: S): S {
   assert.equal(ruleOf(schema).properties.match.$ref, '#/definitions/match')
+  assert.equal(ruleOf(schema), schema.oneOf[1].properties.rules.items)
   return schema.definitions.match
 }
 
@@ -51,6 +55,8 @@ test('rule root accepts array, {rules} and null; required keys', () => {
   const s = buildRulesSchema([]) as S
   assert.deepEqual(s.oneOf.map((o: S) => o.type), ['array', 'object', 'null'])
   assert.deepEqual(s.oneOf[1].required, ['rules'])
+  // v0.16: the { rules } document form (code mode) offers a default snippet
+  assert.ok(s.oneOf[1].defaultSnippets.length)
   const rule = ruleOf(s)
   assert.deepEqual(rule.required, ['match', 'outbound'])
   // unknown per-rule keys are ignored by parseRulesJson, so not flagged
@@ -86,21 +92,39 @@ test('outbound schema: type required, server/port required except wireguard', ()
   assert.deepEqual(s.properties.tag.not, {})
 })
 
-test('RuleJsonEditor example satisfies the schema basics', () => {
-  // keep in sync with the `example` text in components/device/RuleJsonEditor.vue
-  const example = [
-    { note: 'Netflix 直连', match: { geosite: ['netflix'] }, outbound: 'direct' },
-    { match: { domainSuffix: ['openai.com'], port: [443] }, outbound: 'node:1', enabled: false },
-  ]
-  const rule = ruleOf(buildRulesSchema([{ id: 1, name: 'n' }]))
+test('every code-mode example (as written by rulesToJsonDoc) satisfies the schema basics', () => {
+  const schema = buildRulesSchema([{ id: 1, name: 'n' }, { id: 2, name: 'm' }], [{ id: 1, name: 'r' }], { scope: 'global' })
+  const rule = ruleOf(schema)
+  const match = matchOf(schema)
   const pattern = new RegExp(rule.properties.outbound.anyOf.find((a: S) => a.pattern).pattern)
-  for (const r of example) {
-    for (const k of rule.required)
-      assert.ok(k in r, k)
-    for (const k of Object.keys(r))
-      assert.ok(k in rule.properties, k)
-    assert.ok(pattern.test(r.outbound))
-    for (const k of Object.keys(r.match))
-      assert.ok(k in matchOf(buildRulesSchema([])).properties, k)
+  for (const ex of RULE_EXAMPLES) {
+    const doc = JSON.parse(rulesToJsonDoc(exampleRules(ex, { nodeIds: [1, 2], relayIds: [1] }), 'global'))
+    assert.deepEqual(Object.keys(doc), ['rules'], ex.id)
+    for (const r of doc.rules) {
+      for (const k of rule.required)
+        assert.ok(k in r, `${ex.id}: ${k}`)
+      for (const k of Object.keys(r))
+        assert.ok(k in rule.properties, `${ex.id}: ${k}`)
+      assert.ok(pattern.test(r.outbound), ex.id)
+      const keys = (m: S): string[] => [...Object.keys(m), ...(m.logical ? m.logical.rules.flatMap(keys) : [])]
+      for (const k of keys(r.match))
+        assert.ok(k === 'mode' || k === 'rules' || k in match.properties, `${ex.id}: ${k}`)
+    }
   }
+})
+
+test('v0.16 schema hover text comes from the shared field docs', () => {
+  const schema = buildRulesSchema([], [], { scope: 'global' })
+  const rule = ruleOf(schema)
+  const match = matchOf(schema)
+  assert.equal(rule.properties.outbound.markdownDescription, fieldMarkdown(fieldDoc('outbound')!, 'json'))
+  assert.equal(rule.properties.backups.markdownDescription, fieldMarkdown(fieldDoc('backups')!, 'json'))
+  assert.equal(match.properties.domainSuffix.markdownDescription, fieldMarkdown(fieldDoc('domainSuffix')!, 'json'))
+  assert.equal(match.properties.logical.properties.mode.markdownDescription, fieldMarkdown(fieldDoc('logical.mode')!, 'json'))
+  for (const t of COND_TYPES)
+    assert.ok(match.properties[t].markdownDescription, t)
+  // stage only for global rules
+  assert.deepEqual(rule.properties.stage.enum, ['pre', '', 'post', null])
+  assert.equal(ruleOf(buildRulesSchema([])).properties.stage, undefined)
+  assert.equal(ruleOf(buildRulesSchema([], [], { scope: 'device' })).properties.stage, undefined)
 })

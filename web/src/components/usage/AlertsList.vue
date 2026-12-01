@@ -6,7 +6,7 @@ import { relativeTime } from '@/utils/cards'
 import { formatTime } from '@/utils/format'
 import { ALERT_KIND_LABEL, alertRef, alertTone } from '@/utils/subscriptions'
 
-/** 提醒: open alerts (流量快用完, 到期, 疑似共享, 采集中断 …) with 标记已处理. */
+/** 提醒: open alerts (流量快用完, 本机/服务器流量额度, 到期, 疑似共享, 采集中断 …) with 标记已处理. */
 const props = withDefaults(defineProps<{ limit?: number, compact?: boolean }>(), { limit: 0, compact: false })
 const emit = defineEmits<{ open: [ref: { kind: string, id: number }] }>()
 const store = useAlertsStore()
@@ -41,6 +41,7 @@ function target(a: Alert) {
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-x-2 text-body-sm">
           <span class="font-500 sy-al-kind">{{ ALERT_KIND_LABEL[a.kind] ?? a.kind }}</span>
+          <span v-if="a.level === 'crit'" class="sy-al-crit">严重</span>
           <span class="sy-break">{{ a.message }}</span>
         </div>
         <div class="text-caption text-sy-faint" :title="formatTime(a.updatedAt)">
@@ -70,4 +71,12 @@ function target(a: Alert) {
 }
 .sy-al-bar { align-self: stretch; width: 3px; border-radius: 2px; background: var(--tone); }
 .sy-al-kind { color: var(--tone); }
+.sy-al-crit {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--tone);
+  color: var(--sy-surface);
+  font-size: 11px;
+  line-height: 18px;
+}
 </style>

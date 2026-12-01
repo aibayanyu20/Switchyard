@@ -25,6 +25,9 @@ func nonNilRules(d *model.Device) {
 	if d.Rules == nil {
 		d.Rules = []model.Rule{}
 	}
+	if d.BackupOutbounds == nil {
+		d.BackupOutbounds = []model.OutboundRef{}
+	}
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +64,11 @@ type ruleBody struct {
 	Enabled  *bool             `json:"enabled"`
 	Match    apiMatch          `json:"match"` // strict (v0.9): unknown keys are a 400
 	Outbound model.OutboundRef `json:"outbound"`
-	Note     string            `json:"note"`
+	// Backups (v0.16): ordered 备用节点; nil and [] both mean none. Rule
+	// lists are full replacements, so a client that drops the key drops
+	// the backups.
+	Backups []model.OutboundRef `json:"backups"`
+	Note    string              `json:"note"`
 	// v0.11, global rules only: id keeps an existing rule's id across saves
 	// (exclusions refer to it); stage "pre" = 前置.
 	ID    int64  `json:"id"`
@@ -69,11 +76,29 @@ type ruleBody struct {
 }
 
 func (b ruleBody) rule() model.Rule {
-	r := model.Rule{Enabled: true, Match: model.RuleMatch(b.Match), Outbound: b.Outbound, Note: b.Note}
+	r := model.Rule{Enabled: true, Match: model.RuleMatch(b.Match), Outbound: b.Outbound, Note: b.Note,
+		Backups: trimRefs(b.Backups)}
+	if len(r.Backups) == 0 {
+		r.Backups = nil
+	}
 	if b.Enabled != nil {
 		r.Enabled = *b.Enabled
 	}
 	return r
+}
+
+// trimRefs trims every entry of a 备用节点 list (nil stays nil). Structure
+// problems are reported by validation (compiler checkBackups, run with the
+// device / rules forced enabled).
+func trimRefs(in []model.OutboundRef) []model.OutboundRef {
+	if in == nil {
+		return nil
+	}
+	out := make([]model.OutboundRef, len(in))
+	for i, r := range in {
+		out[i] = model.OutboundRef(strings.TrimSpace(string(r)))
+	}
+	return out
 }
 
 // maxExcludedRules bounds a device / profile exclusion list.
@@ -130,8 +155,14 @@ type deviceBody struct {
 	Username        string             `json:"username"`
 	Password        string             `json:"password"`
 	DefaultOutbound model.OutboundRef  `json:"defaultOutbound"`
-	Enabled         *bool              `json:"enabled"`
-	Rules           []ruleBody         `json:"rules"`
+	// BackupOutbounds (v0.16): absent / null = [] on create; on update the
+	// stored list is kept and silently sanitized against the (possibly new)
+	// default (cleared when it is not node/relay, the primary and repeats
+	// dropped). Present (even []) replaces the list and is strictly
+	// validated (400).
+	BackupOutbounds *[]model.OutboundRef `json:"backupOutbounds"`
+	Enabled         *bool                `json:"enabled"`
+	Rules           []ruleBody           `json:"rules"`
 	// v0.4: nil = true on create, keep current on update.
 	InheritNodeRules   *bool `json:"inheritNodeRules"`
 	InheritGlobalRules *bool `json:"inheritGlobalRules"`
@@ -278,6 +309,15 @@ func (b deviceBody) apply(d *model.Device) {
 	d.DefaultOutbound = model.OutboundRef(strings.TrimSpace(string(b.DefaultOutbound)))
 	if d.DefaultOutbound == "" {
 		d.DefaultOutbound = model.OutboundDirect
+	}
+	if b.BackupOutbounds != nil {
+		d.BackupOutbounds = trimRefs(*b.BackupOutbounds)
+	} else if len(d.BackupOutbounds) > 0 {
+		// e.g. SetDefaultExitModal / 全部直连 PUT defaultOutbound alone.
+		d.BackupOutbounds = model.SanitizeBackups(d.DefaultOutbound, d.BackupOutbounds)
+	}
+	if d.BackupOutbounds == nil {
+		d.BackupOutbounds = []model.OutboundRef{}
 	}
 	if b.Enabled != nil {
 		d.Enabled = *b.Enabled

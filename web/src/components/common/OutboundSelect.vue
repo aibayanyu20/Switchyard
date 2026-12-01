@@ -28,7 +28,10 @@ const props = withDefaults(defineProps<{
   withDrop?: boolean
   /** v0.9: hide 拦截 / 静默丢弃 (e.g. 规则集下载线路) */
   noBlock?: boolean
+  /** v0.16: hide these refs (e.g. the main exit and the other 备用节点), unless one is the current value */
+  exclude?: readonly OutboundRef[]
 }>(), {
+  exclude: () => [],
   withDrop: false,
   noBlock: false,
   placeholder: '选择出口',
@@ -58,7 +61,11 @@ function rank(o: OutboundOption): number {
 }
 
 const options = computed<OutboundOptionGroup[]>(() => {
-  const groups = props.nodesOnly ? outboundOptions.value.slice(1) : outboundOptions.value
+  const all = props.nodesOnly ? outboundOptions.value.slice(1) : outboundOptions.value
+  const hide = new Set(props.exclude.filter(r => r !== model.value))
+  const groups = hide.size
+    ? all.map(g => ({ ...g, options: g.options.filter(o => !hide.has(o.value)) })).filter(g => g.options.length)
+    : all
   return groups.map((g) => {
     if (g.label === '内置') {
       const options = g.options.filter(o => props.noBlock

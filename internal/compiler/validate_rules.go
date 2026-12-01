@@ -60,6 +60,7 @@ func (v *validator) validateRule(where string, r model.Rule, nodes map[int64]mod
 // rules of a device that is only reachable through the proxy inbound.
 func (v *validator) validateRuleFor(where string, r model.Rule, nodes map[int64]model.Node, allowICMP bool) {
 	v.checkRef(where, r.Outbound, nodes)
+	v.checkBackups(where, r.Outbound, r.Backups, nodes)
 	if r.Match.IsEmpty() {
 		v.add("%s: 没有任何匹配条件", where)
 		return

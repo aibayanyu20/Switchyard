@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type * as Monaco from 'monaco-editor/editor/editor.api'
+import type { RulesMarker } from '@/monaco/rulesAssist'
 import type { CodeLanguage } from '@/utils/monaco'
+import type { AssistCtx } from '@/utils/yamlAssist'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { clampHeight, shouldUseMonaco } from '@/utils/monaco'
 
@@ -32,8 +34,14 @@ const props = withDefaults(defineProps<{
    * or nextTick + 120 ms as a fallback; an inset placeholder shows meanwhile.
    */
   deferMount?: boolean
+  /** v0.16 rules code mode: YAML completion / hover context (null = none) */
+  assist?: AssistCtx | null
+  /** v0.16 rules code mode: located problems shown as squiggles (yaml and json) */
+  markers?: readonly RulesMarker[] | null
 }>(), {
   deferMount: false,
+  assist: null,
+  markers: null,
   language: 'plaintext',
   readOnly: false,
   schema: null,
@@ -110,6 +118,11 @@ function updateHeight() {
   }
 }
 
+/** json / yaml: folding, indent guides, suggestions inside strings */
+function structured(): boolean {
+  return props.language === 'json' || props.language === 'yaml'
+}
+
 function minimapEnabled(lines: number): boolean {
   return props.height != null && lines > 80
 }
@@ -134,7 +147,14 @@ async function init() {
   if (disposed)
     return
   try {
-    api = await import('@/monaco/setup')
+    const [m, yamlHelpers] = await Promise.all([
+      import('@/monaco/setup'),
+      // YAML completion / hover helpers for the rules code mode (see monaco/rulesAssist.ts)
+      props.assist ? import('@/utils/yamlAssist') : Promise.resolve(null),
+    ])
+    api = m
+    if (yamlHelpers)
+      m.setYamlHelpers(yamlHelpers)
     if (disposed || !host.value)
       return
     create(api)
@@ -154,6 +174,7 @@ function create(m: SetupModule) {
   model.value = mdl
   if (props.language === 'json')
     m.setSchema(uri, props.schema)
+  m.setRulesAssist(uri, props.assist)
 
   const ed = monaco.editor.create(host.value!, {
     model: mdl,
@@ -177,18 +198,22 @@ function create(m: SetupModule) {
     readOnlyMessage: { value: '这里只能查看，可用右上角「复制」' },
     lineNumbers: showLineNumbers.value ? 'on' : 'off',
     lineNumbersMinChars: 3,
-    folding: props.language === 'json',
+    folding: structured(),
     wordWrap: props.wordWrap ? 'on' : 'off',
     padding: { top: 10, bottom: 10 },
     scrollbar: { alwaysConsumeMouseWheel: false, verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
     overviewRulerLanes: useAutoHeight.value ? 0 : 2,
     hideCursorInOverviewRuler: true,
     overviewRulerBorder: false,
-    guides: { indentation: props.language === 'json' },
-    // JSON values like "node:1" are strings: offer schema completions while typing inside them
-    quickSuggestions: { other: true, comments: false, strings: props.language === 'json' },
+    guides: { indentation: structured() },
+    // JSON values like "node:1" are strings (YAML plain scalars too): suggest while typing inside them
+    quickSuggestions: { other: true, comments: false, strings: structured() },
+    detectIndentation: false,
+    // YAML: only our own completions (yamlAssist), never words picked from the document
+    wordBasedSuggestions: props.language === 'yaml' ? 'off' : 'currentDocument',
   })
   editor = ed
+  m.setRulesMarkers(uri, props.markers)
 
   disposables.push(
     // always swallow Ctrl/Cmd+S so the browser's save dialog never opens. addAction (not
@@ -245,8 +270,22 @@ watch(value, (v) => {
 })
 
 watch(() => props.language, (lang) => {
-  if (api && model.value)
+  if (api && model.value) {
     api.monaco.editor.setModelLanguage(model.value, lang)
+    editor?.updateOptions({ folding: structured(), guides: { indentation: structured() }, quickSuggestions: { other: true, comments: false, strings: structured() }, wordBasedSuggestions: lang === 'yaml' ? 'off' : 'currentDocument' })
+  }
+})
+
+watch(() => props.assist, (a) => {
+  if (a && api)
+    void import('@/utils/yamlAssist').then(h => api?.setYamlHelpers(h))
+  if (api && uri)
+    api.setRulesAssist(uri, a)
+}, { deep: true })
+
+watch(() => props.markers, (ms) => {
+  if (api && uri && model.value)
+    api.setRulesMarkers(uri, ms)
 })
 
 watch(() => props.schema, (s) => {
@@ -263,8 +302,10 @@ watch(() => props.wordWrap, w => editor?.updateOptions({ wordWrap: w ? 'on' : 'o
 function teardown() {
   observer?.disconnect()
   observer = null
-  if (api && uri)
+  if (api && uri) {
     api.setSchema(uri, null)
+    api.setRulesAssist(uri, null)
+  }
   for (const d of disposables.splice(0))
     d.dispose()
   editor?.dispose()
@@ -331,6 +372,59 @@ defineExpose({
   layout() {
     editor?.layout()
     updateHeight()
+  },
+  /** v0.16: scroll to a line (1-based), put the cursor there and focus */
+  revealLine(line: number, col = 1) {
+    if (editor && model.value) {
+      const l = Math.min(Math.max(1, line), model.value.getLineCount())
+      editor.revealLineInCenter(l)
+      editor.setPosition({ lineNumber: l, column: col })
+      editor.focus()
+      return
+    }
+    const ta = root.value?.querySelector<HTMLTextAreaElement>('textarea')
+    if (!ta)
+      return
+    const lines = value.value.split('\n')
+    const l = Math.min(Math.max(1, line), lines.length)
+    const start = lines.slice(0, l - 1).reduce((n, x) => n + x.length + 1, 0)
+    ta.focus()
+    ta.setSelectionRange(start, start + (lines[l - 1]?.length ?? 0))
+    const lh = Number.parseFloat(getComputedStyle(ta).lineHeight) || 20
+    ta.scrollTop = Math.max(0, (l - 3) * lh)
+  },
+  /** v0.16: insert text at a line (default: the cursor line's end), keeping undo */
+  insertText(text: string, at?: { line: number }) {
+    if (editor && model.value) {
+      const mdl = model.value
+      const line = at?.line ?? editor.getPosition()?.lineNumber ?? mdl.getLineCount()
+      const l = Math.min(Math.max(1, line), mdl.getLineCount())
+      const col = mdl.getLineMaxColumn(l)
+      editor.pushUndoStop()
+      editor.executeEdits('sy-insert', [{ range: new api!.monaco.Range(l, col, l, col), text: `\n${text}`, forceMoveMarkers: true }])
+      editor.pushUndoStop()
+      return
+    }
+    const lines = value.value.split('\n')
+    const l = Math.min(Math.max(1, at?.line ?? lines.length), lines.length)
+    value.value = [...lines.slice(0, l), text, ...lines.slice(l)].join('\n')
+  },
+  /** v0.16: 1-based line of the cursor (fallback: the textarea's caret line) */
+  cursorLine(): number {
+    if (editor)
+      return editor.getPosition()?.lineNumber ?? 1
+    const ta = root.value?.querySelector<HTMLTextAreaElement>('textarea')
+    return ta ? value.value.slice(0, ta.selectionStart).split('\n').length : 1
+  },
+  /** v0.16: briefly highlight a line range (inserted examples) */
+  flashLines(start: number, end: number, ms = 1500) {
+    if (!editor || !api)
+      return
+    const deco = editor.createDecorationsCollection([{
+      range: new api.monaco.Range(start, 1, Math.max(start, end), 1),
+      options: { isWholeLine: true, className: 'sy-monaco-flash' },
+    }])
+    setTimeout(() => deco.clear(), ms)
   },
 })
 
@@ -410,6 +504,9 @@ function onFallbackKeydown(e: KeyboardEvent) {
 .sy-monaco-wrap {
   white-space: pre-wrap;
   word-break: break-all;
+}
+:global(.sy-monaco-flash) {
+  background: var(--sy-accent-soft);
 }
 .sy-json {
   font-family: var(--sy-font-mono);

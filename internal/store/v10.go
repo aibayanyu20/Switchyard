@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -669,13 +670,25 @@ type ServerExtras struct {
 	TrafficResetDay int    `json:"trafficResetDay"` // 1..28
 	StatsEnabled    bool   `json:"statsEnabled"`
 	StatsSecret     string `json:"-"`
+	// v0.16: which NIC direction the quota counts ("both" | "out" | "in")
+	// and the warning thresholds in percent (ascending; the last one is
+	// critical; empty = only the 100% and projection alerts).
+	TrafficMode  string `json:"trafficMode"`
+	WarnPercents []int  `json:"warnPercents"`
+}
+
+// DefaultServerExtras are the extras of a server without a row: stats on,
+// no quota, reset day 1, both directions, thresholds 80/95.
+func DefaultServerExtras() ServerExtras {
+	return ServerExtras{TrafficResetDay: 1, StatsEnabled: true, TrafficMode: TrafficModeBoth, WarnPercents: DefaultWarnPercents()}
 }
 
 // GetServerExtras returns the extras of every server (defaults for rows
-// without one: stats on, reset day 1).
+// without one: see DefaultServerExtras).
 func (s *Store) GetServerExtras(ctx context.Context) (map[int64]ServerExtras, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT r.id, COALESCE(x.traffic_quota_gb, 0), COALESCE(x.traffic_reset_day, 1),
-		COALESCE(x.stats_enabled, 1), COALESCE(x.stats_secret, '') FROM relays r LEFT JOIN server_extras x ON x.relay_id = r.id`)
+		COALESCE(x.stats_enabled, 1), COALESCE(x.stats_secret, ''), COALESCE(x.traffic_mode, 'both'), COALESCE(x.warn_pcts, '[80,95]')
+		FROM relays r LEFT JOIN server_extras x ON x.relay_id = r.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -685,21 +698,39 @@ func (s *Store) GetServerExtras(ctx context.Context) (map[int64]ServerExtras, er
 		var id int64
 		var e ServerExtras
 		var st int
-		if err := rows.Scan(&id, &e.TrafficQuotaGB, &e.TrafficResetDay, &st, &e.StatsSecret); err != nil {
+		var pcts string
+		if err := rows.Scan(&id, &e.TrafficQuotaGB, &e.TrafficResetDay, &st, &e.StatsSecret, &e.TrafficMode, &pcts); err != nil {
 			return nil, err
 		}
 		e.StatsEnabled = st != 0
+		if !ValidTrafficMode(e.TrafficMode) {
+			e.TrafficMode = TrafficModeBoth
+		}
+		if err := json.Unmarshal([]byte(pcts), &e.WarnPercents); err != nil || e.WarnPercents == nil {
+			e.WarnPercents = DefaultWarnPercents()
+		}
 		out[id] = e
 	}
 	return out, rows.Err()
 }
 
-// SetServerExtras upserts the extras of server id.
+// SetServerExtras upserts the extras of server id. An empty TrafficMode
+// stores "both"; nil WarnPercents store the defaults.
 func (s *Store) SetServerExtras(ctx context.Context, id int64, e ServerExtras) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO server_extras (relay_id, traffic_quota_gb, traffic_reset_day, stats_enabled, stats_secret)
-		VALUES (?,?,?,?,?) ON CONFLICT(relay_id) DO UPDATE SET traffic_quota_gb=excluded.traffic_quota_gb,
-		traffic_reset_day=excluded.traffic_reset_day, stats_enabled=excluded.stats_enabled, stats_secret=excluded.stats_secret`,
-		id, e.TrafficQuotaGB, e.TrafficResetDay, b2i(e.StatsEnabled), e.StatsSecret)
+	if !ValidTrafficMode(e.TrafficMode) {
+		e.TrafficMode = TrafficModeBoth
+	}
+	if e.WarnPercents == nil {
+		e.WarnPercents = DefaultWarnPercents()
+	}
+	pcts := slices.Clone(e.WarnPercents)
+	slices.Sort(pcts)
+	raw, _ := json.Marshal(pcts)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO server_extras (relay_id, traffic_quota_gb, traffic_reset_day, stats_enabled, stats_secret, traffic_mode, warn_pcts)
+		VALUES (?,?,?,?,?,?,?) ON CONFLICT(relay_id) DO UPDATE SET traffic_quota_gb=excluded.traffic_quota_gb,
+		traffic_reset_day=excluded.traffic_reset_day, stats_enabled=excluded.stats_enabled, stats_secret=excluded.stats_secret,
+		traffic_mode=excluded.traffic_mode, warn_pcts=excluded.warn_pcts`,
+		id, e.TrafficQuotaGB, e.TrafficResetDay, b2i(e.StatsEnabled), e.StatsSecret, e.TrafficMode, string(raw))
 	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY") {
 		return fmt.Errorf("%w: server %d", ErrNotFound, id)
 	}
@@ -936,31 +967,27 @@ func (s *Store) ServerTraffic(ctx context.Context, from, to time.Time, step int6
 	return out, rows.Err()
 }
 
-// ServerTrafficSince sums rx+tx per server since t (daily table).
+// ServerTrafficSince sums rx+tx per server since t (hourly table).
 func (s *Store) ServerTrafficSince(ctx context.Context, since time.Time) (map[int64]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT relay_id, SUM(rx + tx) FROM server_traffic_hourly WHERE hour >= ? GROUP BY relay_id`, since.Unix()/3600*3600)
+	split, err := s.ServerTrafficSplitSince(ctx, since)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[int64]int64{}
-	for rows.Next() {
-		var k, v int64
-		if err := rows.Scan(&k, &v); err != nil {
-			return nil, err
-		}
-		out[k] = v
+	out := make(map[int64]int64, len(split))
+	for k, v := range split {
+		out[k] = v[0] + v[1]
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // PruneUsage drops hourly rows older than 35 days, daily rows older than
-// 400 days and fetch logs older than 90 days.
+// 400 days and fetch logs older than 90 days; v0.16 traffic tables keep
+// node hours 35 days and everything else 400 days.
 func (s *Store) PruneUsage(ctx context.Context) error {
 	n := now()
 	h := n.Add(-35 * 24 * time.Hour).Unix()
 	d := n.Add(-400 * 24 * time.Hour).Unix()
-	for _, q := range []struct {
+	for _, q := range append([]struct {
 		sql string
 		arg any
 	}{
@@ -971,7 +998,7 @@ func (s *Store) PruneUsage(ctx context.Context) error {
 		{`DELETE FROM sub_fetch_log WHERE at < ?`, fmtTime(n.Add(-90 * 24 * time.Hour))},
 		{`DELETE FROM ext_sub_usage WHERE day < ?`, n.Add(-30 * 24 * time.Hour).Unix()},
 		{`DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?`, fmtTime(n.Add(-30 * 24 * time.Hour))},
-	} {
+	}, pruneTrafficQueries(n)...) {
 		if _, err := s.db.ExecContext(ctx, q.sql, q.arg); err != nil {
 			return err
 		}

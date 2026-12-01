@@ -82,10 +82,11 @@ func scoped(scope sbRule, m model.RuleMatch) sbRule {
 	return sbRule{Type: "logical", Mode: model.LogicalAnd, Rules: []sbRule{scope, inner}}
 }
 
-// scopedRule is scoped plus the rule's action.
-func scopedRule(scope sbRule, r model.Rule) sbRule {
+// scopedRule is scoped plus the rule's action (v0.16: a rule with 备用节点
+// routes to its failover selector, recorded in g).
+func scopedRule(scope sbRule, r model.Rule, g failoverGroups) sbRule {
 	out := scoped(scope, r.Match)
-	setAction(&out, r.Outbound)
+	setTarget(&out, r.Outbound, r.Backups, g)
 	return out
 }
 

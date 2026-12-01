@@ -371,7 +371,7 @@ func ApplyPending(dataDir string, log *slog.Logger, now time.Time) (*LastRestore
 	step("applying")
 	err = swapIn(dataDir, staging, before)
 	if err == nil {
-		err = openAndApply(ctx, filepath.Join(dataDir, DBName), lv, res)
+		err = openAndApply(ctx, filepath.Join(dataDir, DBName), filepath.Join(before, DBName), lv, res, log)
 	}
 	step("opened")
 	if err != nil {
@@ -578,7 +578,7 @@ func rollback(dataDir, staging, before string) error {
 
 // openAndApply opens the restored database (running migrations) and writes
 // the values of this machine that were kept, plus the result record.
-func openAndApply(ctx context.Context, dbPath string, lv localValues, res *LastRestore) error {
+func openAndApply(ctx context.Context, dbPath, beforeDB string, lv localValues, res *LastRestore, log *slog.Logger) error {
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return err
@@ -614,6 +614,26 @@ func openAndApply(ctx context.Context, dbPath string, lv localValues, res *LastR
 	if lv.ClashSecret != "" {
 		if err := st.SetClashSecret(ctx, lv.ClashSecret); err != nil {
 			return err
+		}
+	}
+	// v0.16: the traffic counter state belongs to the machine (and sing-box)
+	// the backup was made on; never bridge from it.
+	if err := st.ClearTrafficState(ctx); err != nil {
+		return err
+	}
+	// 本机流量 (host_traffic_hourly, its settings and the NIC counter state)
+	// is this machine's own NIC: keep it from the database being replaced,
+	// never the backup's (another VPS, or an older copy of this one that
+	// lacks the traffic since). With no previous database (a restore into
+	// an empty data dir) the backup's rows are all there is.
+	if hd, ok, err := store.ReadHostTrafficFile(ctx, beforeDB); err != nil {
+		log.Warn("restore: read this machine's host traffic; it starts empty", "err", err)
+		if err := st.ReplaceHostTraffic(ctx, store.HostTrafficData{}); err != nil {
+			return err
+		}
+	} else if ok {
+		if err := st.ReplaceHostTraffic(ctx, hd); err != nil {
+			return fmt.Errorf("keep host traffic: %w", err)
 		}
 	}
 	if lv.AdminPasswordHash != "" {

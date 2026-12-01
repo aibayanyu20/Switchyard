@@ -10,6 +10,7 @@ export type PaletteKey =
   | 'accent' | 'accent-hover' | 'accent-soft' | 'on-accent'
   | 'ok' | 'ok-soft' | 'warn' | 'warn-soft' | 'bad' | 'bad-soft'
   | 'neutral-soft' | 'signal' | 'signal-soft'
+  | 'up' | 'down'
 
 export type Palette = Readonly<Record<PaletteKey, string>>
 
@@ -38,6 +39,9 @@ const light: Palette = {
   'neutral-soft': '#eef1f5',
   'signal': '#c47a12',
   'signal-soft': '#fbf0dd',
+  /** live traffic: upload (= signal) and download (= accent); charts, ↑/↓ figures */
+  'up': '#c47a12',
+  'down': '#2f5bd3',
 }
 
 const dark: Palette = {
@@ -65,12 +69,16 @@ const dark: Palette = {
   'neutral-soft': '#1f2834',
   'signal': '#e5a54a',
   'signal-soft': '#3a2c16',
+  'up': '#e5a54a',
+  'down': '#7c9df6',
 }
 
 export const palette: Readonly<{ light: Palette, dark: Palette }> = { light, dark }
 
-export const fontBody = '"IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif'
-export const fontMono = '"JetBrains Mono", "SF Mono", Menlo, Consolas, monospace'
+// Only fonts that actually ship with the OS (no web fonts are loaded): the declared stack is
+// what renders. global.css --sy-font-body / --sy-font-mono must match (tests/palette.test.ts).
+export const fontBody = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif'
+export const fontMono = '"SF Mono", Menlo, Consolas, monospace'
 
 export const radius = { sm: 6, md: 8, lg: 12, xl: 14, pill: 999 } as const
 export const space = [4, 8, 12, 16, 20, 24, 32, 48] as const

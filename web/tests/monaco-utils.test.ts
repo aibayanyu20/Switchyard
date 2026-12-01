@@ -46,6 +46,9 @@ test('buildMonacoTheme uses tokens, drops # in rules and falls back on bad vars'
   assert.equal(light.colors['scrollbarSlider.background'], '#e2e7ee99')
   const key = light.rules.find(r => r.token === 'string.key.json')
   assert.equal(key?.foreground, '112233')
+  // v0.16 YAML keys share the JSON key colour
+  assert.equal(light.rules.find(r => r.token === 'type.yaml')?.foreground, '112233')
+  assert.ok(light.rules.some(r => r.token === 'keyword.yaml') && light.rules.some(r => r.token === 'operators.yaml'))
   for (const r of light.rules)
     assert.ok(r.foreground && !r.foreground.startsWith('#'), r.token)
 

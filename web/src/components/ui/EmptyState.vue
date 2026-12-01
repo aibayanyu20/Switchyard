@@ -2,17 +2,24 @@
 import type { Component } from 'vue'
 import type { Tone } from '@/utils/status'
 
-/** Empty list / first-run state: 40px glyph in a 72px soft circle, title, one line, one primary action. */
+/**
+ * Empty list / first-run state: 40px glyph in a 72px soft circle, title, one line, one primary action.
+ * Optional (v0.16): `framed` draws the standard surface panel (border + radius) around it, for
+ * pages where the state replaces the whole list; `compact` uses less padding and a 56px glyph
+ * (inside cards, drawers).
+ */
 withDefaults(defineProps<{
   icon: Component
   tone?: Tone
   title: string
   description?: string
-}>(), { tone: 'info' })
+  framed?: boolean
+  compact?: boolean
+}>(), { tone: 'info', framed: false, compact: false })
 </script>
 
 <template>
-  <div class="sy-empty" :class="`sy-tone-${tone}`">
+  <div class="sy-empty" :class="[`sy-tone-${tone}`, { 'sy-empty--framed': framed, 'sy-empty--compact': compact }]">
     <div class="sy-empty-glyph" aria-hidden="true">
       <component :is="icon" />
     </div>
@@ -36,6 +43,20 @@ withDefaults(defineProps<{
   align-items: center;
   text-align: center;
   padding: 48px 16px;
+}
+.sy-empty--framed {
+  border: 1px solid var(--sy-line);
+  border-radius: var(--sy-radius-lg);
+  background: var(--sy-surface);
+}
+.sy-empty--compact {
+  padding: 24px 16px;
+}
+.sy-empty--compact .sy-empty-glyph {
+  width: 56px;
+  height: 56px;
+  margin-bottom: 12px;
+  font-size: 28px;
 }
 .sy-empty-glyph {
   display: grid;

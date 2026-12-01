@@ -165,12 +165,13 @@ test('client-only keys', () => {
 test('parseRulesJson: v0.9 keys, nested logical, drop; rejects processName', () => {
   const ok = parseRulesJson(JSON.stringify([
     { match: { logical: { mode: 'or', rules: [{ domainSuffix: ['a.com'] }, { protocol: ['bittorrent'], invert: true }] } }, outbound: 'drop' },
-    { match: { sourceIpCidr: ['192.168.1.0/24'], ipVersion: 4, ruleSet: ['ads'] }, outbound: 'block' },
+    // a rule set may sit next to network / ipVersion (not port / source: server rule)
+    { match: { network: 'tcp', ipVersion: 4, ruleSet: ['ads'] }, outbound: 'block' },
   ]), undefined, undefined, ['ads'])
   assert.deepEqual(ok.problems, [])
   assert.equal(ok.rules[0]!.outbound, 'drop')
   assert.equal(ok.rules[0]!.match.logical!.rules[1]!.invert, true)
-  assert.deepEqual(ok.rules[1]!.match, { ruleSet: ['ads'], sourceIpCidr: ['192.168.1.0/24'], ipVersion: 4 })
+  assert.deepEqual(ok.rules[1]!.match, { ruleSet: ['ads'], network: 'tcp', ipVersion: 4 })
 
   const bad = parseRulesJson(JSON.stringify([
     { match: { processName: ['chrome'] }, outbound: 'direct' },

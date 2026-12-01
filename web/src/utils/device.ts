@@ -1,9 +1,10 @@
 import type { Device, DeviceInput } from '@/api/types'
+import { sanitizeBackups } from './failover.ts'
 import { hostPort } from './format.ts'
 
 /** PUT /api/devices/{id} body from a device (rules are ignored by that endpoint). */
 export function deviceInput(d: Device, patch: Partial<Omit<DeviceInput, 'rules'>> = {}): Omit<DeviceInput, 'rules'> {
-  return {
+  const out: Omit<DeviceInput, 'rules'> = {
     name: d.name,
     note: d.note,
     access: d.access,
@@ -18,6 +19,11 @@ export function deviceInput(d: Device, patch: Partial<Omit<DeviceInput, 'rules'>
     ...(d.excludedGlobalRules ? { excludedGlobalRules: [...d.excludedGlobalRules] } : {}),
     ...patch,
   }
+  // v0.16 备用节点: a present list is validated strictly, so the stored one is sent sanitized
+  // against the (possibly patched) default outbound; old payloads without it send nothing.
+  if (!('backupOutbounds' in patch) && d.backupOutbounds)
+    out.backupOutbounds = sanitizeBackups(out.defaultOutbound, d.backupOutbounds)
+  return out
 }
 
 export interface ConnectionStrings {

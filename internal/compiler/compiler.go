@@ -156,7 +156,9 @@ type ExplainStep struct {
 	Verdict        string            `json:"verdict"` // "no" | "unknown" | "yes"
 	Why            string            `json:"why,omitempty"`
 	Outbound       model.OutboundRef `json:"outbound"`
-	Note           string            `json:"note,omitempty"`
+	// Backups (v0.16): the rule's 备用节点 (Outbound is the primary).
+	Backups []model.OutboundRef `json:"backups,omitempty"`
+	Note    string              `json:"note,omitempty"`
 }
 
 // RuleSetUse reports a rule set Simulate expanded (or failed to).
@@ -173,8 +175,12 @@ type ExplainResult struct {
 	IsIP      bool              `json:"isIp"`
 	RuleIndex int               `json:"ruleIndex"` // 0-based index into d.Rules; -1 = fell through to default
 	Outbound  model.OutboundRef `json:"outbound"`
-	Reason    string            `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
-	Uncertain []int             `json:"uncertain"` // device-layer indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
+	// Backups (v0.16): 备用节点 of the deciding rule (or of the device
+	// default on the default layer); empty for builtin / block / drop.
+	// Outbound is always the primary.
+	Backups   []model.OutboundRef `json:"backups,omitempty"`
+	Reason    string              `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
+	Uncertain []int               `json:"uncertain"` // device-layer indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
 
 	// v0.4 layered rules. RuleIndex is set only when Layer == device.
 	Layer              model.RuleLayer  `json:"layer"`              // device | node | global | default | builtin

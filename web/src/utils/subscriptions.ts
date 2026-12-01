@@ -316,6 +316,7 @@ export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   expired: '已到期',
   sharing: '疑似共享',
   server_quota: '服务器流量',
+  host_quota: '本机流量',
   agent_stale: '用量采集中断',
   cert_expiring: '证书快过期',
   server_expiring: '服务器快到期',
@@ -323,12 +324,31 @@ export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   ext_low: '外部订阅快用完',
 }
 
-/** what the alert is about: { kind, id } of its ref ("server:2/trojan" → server 2) */
-export function alertRef(ref: string): { kind: 'subscriber' | 'server' | 'ext' | '', id: number } {
+/** what the alert is about: { kind, id } of its ref ("server:2/trojan" → server 2, "host" → this machine) */
+export function alertRef(ref: string): { kind: 'subscriber' | 'server' | 'ext' | 'host' | '', id: number } {
+  if (ref === 'host')
+    return { kind: 'host', id: 0 }
   const m = /^(subscriber|server|ext):(\d+)/.exec(ref)
   if (!m)
     return { kind: '', id: 0 }
   return { kind: m[1] as 'subscriber' | 'server' | 'ext', id: Number(m[2]) }
+}
+
+/** where an alert's 「查看」 goes: the host quota lives on 流量与用量 › 节点 (#host) */
+export function alertLink(ref: string): { path: string, query?: Record<string, string>, hash?: string } | null {
+  const r = alertRef(ref)
+  switch (r.kind) {
+    case 'host':
+      return { path: '/usage', query: { tab: 'nodes' }, hash: '#host' }
+    case 'server':
+      return { path: '/usage', query: { tab: 'servers' } }
+    case 'subscriber':
+      return { path: '/subscriptions', query: { user: String(r.id) } }
+    case 'ext':
+      return { path: '/subscriptions', query: { tab: 'external', ext: String(r.id) } }
+    default:
+      return null
+  }
 }
 
 // ---------------------------------------------------------------------------

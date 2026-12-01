@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"switchyard/internal/guard"
@@ -74,6 +75,14 @@ type Server struct {
 	act *activityTracker
 	// activityEvery is the poll interval (activityInterval; tests shorten it).
 	activityEvery time.Duration
+	// v0.16 live device speed: while a GET /api/devices/activity?fast=1
+	// lease is live (actFastUntil, unix nanos of s.now()) the poller polls
+	// every activityFastEvery instead of activityEvery; actKick (cap 1)
+	// wakes it when a lease starts. Tests shorten both durations.
+	activityFastEvery time.Duration
+	activityFastLease time.Duration
+	actFastUntil      atomic.Int64
+	actKick           chan struct{}
 
 	// host abstracts the host for gateway (旁路由) preflight / detection;
 	// gw is the in-memory gateway runtime state (v0.5).
@@ -136,6 +145,34 @@ type Server struct {
 	backupMu   sync.Mutex
 	restart    func()
 	supervised func() bool
+
+	// fo is the 备用节点 failover controller state (v0.16, RunFailover).
+	fo *failoverState
+
+	// v0.16 实时推送 / 流量统计: the WebSocket hub, the gateway / per-node /
+	// host traffic accounting, the config cache the 2 s poll reads devices
+	// and the node -> relay map from (cfgGen bumps invalidate it), the last
+	// pushed alerts / failover hashes and the host sampler cadence.
+	live         *liveHub
+	traffic      *trafficAcc
+	cfgGen       atomic.Uint64
+	cfgCache     cfgCache
+	alertsHash   atomic.Uint64
+	failoverHash atomic.Uint64
+	// alertsPubMu makes "read the open alerts, compare, publish" one step,
+	// so a caller holding an older list never publishes after a newer one.
+	alertsPubMu sync.Mutex
+	// quotaMu serializes evaluateQuotas: a run that read the quotas before
+	// a PUT must not raise an alert after the PUT's run cleared it.
+	quotaMu sync.Mutex
+	// test hooks (nil in production): called right after the alerts list /
+	// the quota settings were read.
+	hookAlertsRead func()
+	hookQuotaRead  func()
+	trafficFlush   time.Duration
+	hostFast       time.Duration
+	hostSlow       time.Duration
+	hostKick       chan struct{}
 }
 
 // New creates a Server.
@@ -188,10 +225,34 @@ func New(opts Options) *Server {
 		upPaths:       upgrade.DefaultPaths,
 		upCache:       versionCache{checkMu: make(sync1, 1)},
 		upEvery:       upgradeTickInterval,
+		fo:            newFailoverState(),
 	}
+	srv.activityFastEvery = activityFastInterval
+	srv.activityFastLease = activityFastLeaseTime
+	srv.actKick = make(chan struct{}, 1)
 	srv.serverTunnel = srv.sshServerTunnel
 	srv.restart = opts.RequestRestart
 	srv.supervised = srv.supervisedDefault
+	srv.traffic = newTrafficAcc(opts.Store, func() time.Time { return srv.now() })
+	srv.trafficFlush = trafficFlushEvery
+	srv.hostFast, srv.hostSlow = hostSampleFast, hostSampleSlow
+	srv.hostKick = make(chan struct{}, 1)
+	srv.live = newLiveHub()
+	srv.live.snapshot = srv.liveSnapshot
+	srv.live.onFast = func() {
+		select {
+		case srv.actKick <- struct{}{}:
+		default:
+		}
+	}
+	srv.live.onFirstSub = func(topic int) {
+		if topic == topicHost {
+			select {
+			case srv.hostKick <- struct{}{}:
+			default:
+			}
+		}
+	}
 	return srv
 }
 
@@ -253,6 +314,7 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
 	priv("GET /api/devices/{id}/rule-check", s.handleDeviceRuleCheck)
 	priv("GET /api/topology", s.handleTopology)
+	priv("GET /api/failover", s.handleFailoverStatus)
 	priv("POST /api/simulate", s.handleSimulate)
 	priv("GET /api/rule-library", s.handleRuleLibrary)
 	priv("POST /api/rule-sets/import/preview", s.handleImportPreview)
@@ -325,6 +387,14 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/usage/fetch-log", s.handleFetchLog)
 	priv("POST /api/usage/refresh", s.handleUsageRefresh)
 	priv("GET /api/usage/export.csv", s.handleUsageExport)
+	priv("GET /api/live", s.handleLive)
+	priv("GET /api/traffic/live", s.handleTrafficLive)
+	priv("GET /api/traffic/gateway", s.handleTrafficGateway)
+	priv("GET /api/traffic/nodes", s.handleTrafficNodes)
+	priv("GET /api/traffic/nodes/series", s.handleTrafficNodeSeries)
+	priv("GET /api/traffic/host", s.handleTrafficHost)
+	priv("GET /api/traffic/host/settings", s.handleGetHostTrafficSettings)
+	priv("PUT /api/traffic/host/settings", s.handlePutHostTrafficSettings)
 	priv("GET /api/alerts", s.handleListAlerts)
 	priv("POST /api/alerts/{id}/resolve", s.handleResolveAlert)
 
@@ -449,8 +519,8 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		if !strings.HasPrefix(r.URL.Path, "/api/") {
-			return
+		if !strings.HasPrefix(r.URL.Path, "/api/") || (r.URL.Path == "/api/live" && rec.status == http.StatusSwitchingProtocols) {
+			return // live sockets log their own open / close at Debug
 		}
 		level := slog.LevelDebug
 		if rec.status >= 500 {

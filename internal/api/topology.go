@@ -243,7 +243,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 	liveOK, polledAt, flows, unmapped := s.act.flowSnapshot()
 
 	res := topoResponse{
-		Live:      topoLive{Available: liveOK, IntervalSec: int(s.activityEvery.Seconds()), Unmapped: unmapped},
+		Live:      topoLive{Available: liveOK, IntervalSec: s.activityIntervalSec(), Unmapped: unmapped},
 		Inbounds:  []topoInbound{},
 		Clients:   []topoClient{},
 		Outbounds: []topoOutbound{},

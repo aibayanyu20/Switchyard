@@ -6,22 +6,39 @@ import { RouterLink } from 'vue-router'
 import AccountMenu from './AccountMenu.vue'
 import BrandLogo from './BrandLogo.vue'
 import HealthPill from './HealthPill.vue'
-import { useNav } from './nav'
+import LiveIndicator from './LiveIndicator.vue'
+import { NAV_SECTIONS, navAriaLabel, useNav } from './nav'
 
-/** Desktop navigation: expanded (232px) or a 64px icon rail with tooltips. */
+/**
+ * Desktop navigation: expanded (232px) or a 64px icon rail with tooltips.
+ * v0.16: grouped as 首页 · 接入 · 线路 · 运营 · 高级, 系统设置 pinned at the bottom; the rail
+ * shows dividers instead of headings and a status dot on any item that has one.
+ */
 const props = defineProps<{ rail: boolean }>()
 const emit = defineEmits<{ toggle: [] }>()
 
 const { items, active } = useNav()
-const main = computed(() => items.value.filter(i => i.group === 'main'))
-const advanced = computed(() => items.value.filter(i => i.group === 'advanced'))
-const bottom = computed(() => items.value.filter(i => i.group === 'bottom'))
+const sections = computed(() => NAV_SECTIONS
+  .filter(s => s.key !== 'system')
+  .map(s => ({ ...s, items: items.value.filter(i => i.section === s.key) }))
+  .filter(s => s.items.length))
+const bottom = computed(() => items.value.filter(i => i.section === 'system'))
 
 function tip(i: NavItem): string | undefined {
   if (!props.rail)
     return undefined
-  const extra = i.count ? ` · ${i.count}` : i.dotLabel ? ` · ${i.dotLabel}` : ''
+  const extra = i.alert ? ' · 所有节点都连不上' : i.count ? ` · ${i.count}` : i.dotLabel ? ` · ${i.dotLabel}` : ''
   return `${i.label}${extra}`
+}
+/** small corner dot on the rail icon */
+function miniTone(i: NavItem): string | null {
+  if (i.alert)
+    return 'bad'
+  if (i.dot)
+    return i.dot
+  if (i.countTone === 'warn' && i.count)
+    return 'warn'
+  return null
 }
 </script>
 
@@ -34,54 +51,53 @@ function tip(i: NavItem): string | undefined {
     </div>
 
     <div class="sy-sb-scroll">
-      <ul class="sy-sb-list">
-        <li v-for="i in main" :key="i.name">
-          <a-tooltip :title="tip(i)" placement="right">
-            <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
-              <span class="sy-sb-icon">
-                <component :is="i.icon" />
-                <span v-if="rail && (i.alert || i.dot || (i.countTone === 'warn' && i.count))" class="sy-sb-mini" :class="i.alert ? 'sy-tone-bad' : i.dot ? `sy-tone-${i.dot}` : 'sy-tone-warn'" aria-hidden="true" />
-              </span>
-              <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
-              <template v-if="!rail">
-                <span v-if="i.alert" class="sy-sb-dot sy-tone-bad" aria-label="所有节点都连不上" />
-                <span v-else-if="i.dot" class="sy-sb-dot" :class="`sy-tone-${i.dot}`" :aria-label="i.dotLabel" />
-                <span v-if="i.count" class="sy-sb-count" :class="{ 'sy-sb-count--warn': i.countTone === 'warn' }">{{ i.count }}</span>
-              </template>
-            </RouterLink>
-          </a-tooltip>
-        </li>
-      </ul>
-
-      <div class="sy-sb-group" :class="{ 'sy-sb-group--rail': rail }">
-        <span v-if="!rail">高级</span>
+      <div v-for="(s, si) in sections" :key="s.key" class="sy-sb-section">
+        <div v-if="si > 0 && (rail || s.label)" class="sy-sb-group" :class="{ 'sy-sb-group--rail': rail }" :role="rail ? 'separator' : undefined">
+          <span v-if="!rail">{{ s.label }}</span>
+        </div>
+        <ul class="sy-sb-list" :aria-label="s.label">
+          <li v-for="i in s.items" :key="i.name">
+            <a-tooltip :title="tip(i)" placement="right">
+              <RouterLink
+                :to="{ name: i.name }"
+                class="sy-sb-item"
+                :class="{ 'sy-sb-item--on': active === i.name }"
+                :aria-current="active === i.name ? 'page' : undefined"
+                :aria-label="navAriaLabel(i)"
+              >
+                <span class="sy-sb-icon" aria-hidden="true">
+                  <component :is="i.icon" />
+                  <span v-if="rail && miniTone(i)" class="sy-sb-mini" :class="`sy-tone-${miniTone(i)}`" />
+                </span>
+                <template v-if="!rail">
+                  <span class="sy-sb-label" aria-hidden="true">{{ i.label }}</span>
+                  <span v-if="i.alert" class="sy-sb-dot sy-tone-bad" aria-hidden="true" />
+                  <span v-else-if="i.dot" class="sy-sb-dot" :class="`sy-tone-${i.dot}`" aria-hidden="true" />
+                  <span v-if="i.count" class="sy-sb-count" :class="{ 'sy-sb-count--warn': i.countTone === 'warn' }" aria-hidden="true">{{ i.count }}</span>
+                </template>
+              </RouterLink>
+            </a-tooltip>
+          </li>
+        </ul>
       </div>
-      <ul class="sy-sb-list">
-        <li v-for="i in advanced" :key="i.name">
-          <a-tooltip :title="tip(i)" placement="right">
-            <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
-              <span class="sy-sb-icon"><component :is="i.icon" /></span>
-              <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
-              <span v-if="!rail && i.count" class="sy-sb-count">{{ i.count }}</span>
-            </RouterLink>
-          </a-tooltip>
-        </li>
-      </ul>
     </div>
 
     <ul class="sy-sb-list sy-sb-bottom">
       <li v-for="i in bottom" :key="i.name">
         <a-tooltip :title="tip(i)" placement="right">
-          <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined">
-            <span class="sy-sb-icon"><component :is="i.icon" /></span>
-            <span v-if="!rail" class="sy-sb-label">{{ i.label }}</span>
+          <RouterLink :to="{ name: i.name }" class="sy-sb-item" :class="{ 'sy-sb-item--on': active === i.name }" :aria-current="active === i.name ? 'page' : undefined" :aria-label="navAriaLabel(i)">
+            <span class="sy-sb-icon" aria-hidden="true"><component :is="i.icon" /></span>
+            <span v-if="!rail" class="sy-sb-label" aria-hidden="true">{{ i.label }}</span>
           </RouterLink>
         </a-tooltip>
       </li>
     </ul>
 
     <footer class="sy-sb-foot">
-      <HealthPill :compact="rail" />
+      <div class="sy-sb-status" :class="{ 'sy-sb-status--rail': rail }">
+        <HealthPill :compact="rail" />
+        <LiveIndicator :compact="rail" />
+      </div>
       <div class="sy-sb-footrow" :class="{ 'sy-sb-footrow--rail': rail }">
         <AccountMenu :compact="rail" :placement="rail ? 'rightBottom' : 'topLeft'" />
         <a-tooltip :title="rail ? '展开侧边栏' : '收起侧边栏'" :placement="rail ? 'right' : 'top'">
@@ -215,7 +231,7 @@ function tip(i: NavItem): string | undefined {
   color: var(--sy-accent);
 }
 .sy-sb-group {
-  margin: 16px 10px 6px;
+  margin: 14px 10px 4px;
   color: var(--sy-faint);
   font-size: 12px;
   line-height: 18px;
@@ -239,6 +255,23 @@ function tip(i: NavItem): string | undefined {
 }
 .sy-sb--rail .sy-sb-foot {
   align-items: center;
+}
+.sy-sb-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sy-sb-status :deep(.sy-li) {
+  align-self: flex-start;
+  margin-inline-start: 6px;
+}
+.sy-sb-status--rail {
+  align-items: center;
+}
+.sy-sb-status--rail :deep(.sy-li) {
+  align-self: center;
+  margin: 0;
 }
 .sy-sb-footrow {
   display: flex;

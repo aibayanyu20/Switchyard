@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import type { Relay, ServerInfo } from '@/api/types'
+import type { Relay, ServerExtras, ServerInfo } from '@/api/types'
+import type { QuotaFormValue } from '@/utils/traffic'
 import { computed, ref, toRef, watch } from 'vue'
-import { ApiError, serversApi } from '@/api'
+import { ApiError, serverExtrasApi, serversApi } from '@/api'
 import DeployProgress from '@/components/relays/DeployProgress.vue'
+import TrafficQuotaForm from '@/components/traffic/TrafficQuotaForm.vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useRelayJob } from '@/composables/useRelayJob'
@@ -11,6 +13,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { formatTime } from '@/utils/format'
 import { exitDnsLabel } from '@/utils/exitDns'
 import { emptyServerInfo } from '@/utils/serverInfo'
+import { quotaFormOf, quotaFormProblem } from '@/utils/traffic'
 import { formatFingerprint, nodesViaRelay, relayDisplayAddress, relayStatusMeta } from '@/utils/relay'
 import { hasRelayRole, isExitServer, securityGroupAlert, serverDisplayAddress, serverErrorHelp } from '@/utils/servers'
 import ExitDnsField from './ExitDnsField.vue'
@@ -120,9 +123,62 @@ async function saveInfo() {
   }
 }
 
+// ---- v0.16 流量额度 (server extras: quota, 计费方式, 提醒阈值, 重置日) ----
+const extras = ref<ServerExtras | null>(null)
+const quotaDraft = ref<QuotaFormValue>(quotaFormOf(null))
+const quotaSavedJson = ref('')
+const quotaSaved = ref(false)
+const quotaLoadFailed = ref(false)
+watch([() => open.value, () => s.value?.id], async ([o, id]) => {
+  extras.value = null
+  quotaSaved.value = false
+  quotaLoadFailed.value = false
+  quotaDraft.value = quotaFormOf(null)
+  quotaSavedJson.value = JSON.stringify(quotaDraft.value)
+  if (!o || !id)
+    return
+  try {
+    const all = await serverExtrasApi.list()
+    if (s.value?.id !== id)
+      return
+    extras.value = all?.[String(id)] ?? null
+    quotaDraft.value = quotaFormOf(extras.value)
+    quotaSavedJson.value = JSON.stringify(quotaDraft.value)
+  }
+  catch {
+    quotaLoadFailed.value = true
+  }
+}, { immediate: true })
+const quotaDirty = computed(() => JSON.stringify(quotaDraft.value) !== quotaSavedJson.value)
+const quotaProblem = computed(() => quotaFormProblem(quotaDraft.value))
+async function saveQuota() {
+  if (!s.value || quotaProblem.value)
+    return
+  busy.value = 'quota'
+  error.value = null
+  try {
+    const saved = await serverExtrasApi.save(s.value.id, {
+      trafficQuotaGb: quotaDraft.value.quotaGb,
+      trafficResetDay: quotaDraft.value.resetDay,
+      trafficMode: quotaDraft.value.trafficMode,
+      warnPercents: quotaDraft.value.warnPercents,
+    })
+    extras.value = saved ?? extras.value
+    quotaDraft.value = quotaFormOf(saved ?? quotaDraft.value)
+    quotaSavedJson.value = JSON.stringify(quotaDraft.value)
+    quotaSaved.value = true
+  }
+  catch (e) {
+    error.value = { code: e instanceof ApiError ? e.code : '', error: e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e) }
+  }
+  finally {
+    busy.value = ''
+  }
+}
+
 const tabItems = computed(() => [
   { key: 'overview', label: '概况' },
-  { key: 'info', label: '购买与到期' },
+  { key: 'info', label: '套餐与流量' },
   { key: 'protocols', label: '出口协议' },
   { key: 'relay', label: '中转' },
   { key: 'jobs', label: '最近任务' },
@@ -217,7 +273,7 @@ const tabItems = computed(() => [
         </div>
       </div>
 
-      <!-- 购买与到期 -->
+      <!-- 套餐与流量 (v0.11 购买与到期 + v0.16 流量额度) -->
       <div v-else-if="active === 'info'" class="grid gap-4">
         <div class="text-caption text-sy-muted">
           只给你自己看的记录，改了不需要重新部署。
@@ -232,6 +288,30 @@ const tabItems = computed(() => [
           </a-button>
           <span v-if="infoSaved && !infoDirty" class="text-caption text-sy-ok">已保存</span>
           <a v-if="s.info?.renewUrl" :href="s.info.renewUrl" target="_blank" rel="noopener noreferrer" class="text-body-sm ml-auto">去续费 ↗</a>
+        </div>
+
+        <a-divider class="my-1!" />
+        <div class="grid gap-3">
+          <div>
+            <div class="text-body font-500">
+              流量额度
+            </div>
+            <div class="text-caption text-sy-muted">
+              VPS 每月限流量时填上，快用完会提醒你。改了立即生效，不需要重新部署。
+            </div>
+          </div>
+          <a-alert v-if="quotaLoadFailed" type="warning" show-icon title="读取流量额度失败" />
+          <a-alert v-else-if="extras && !extras.statsEnabled" type="info" show-icon title="这台服务器没开「用量统计」" description="开启后（在 流量与用量 › 服务器 里）才统计它的流量；额度可以先填好。" />
+          <TrafficQuotaForm v-model="quotaDraft" :compact="mobile" />
+          <div class="sy-row gap-2">
+            <a-button type="primary" :loading="busy === 'quota'" :disabled="!quotaDirty || !!quotaProblem || quotaLoadFailed" @click="saveQuota">
+              保存流量额度
+            </a-button>
+            <span v-if="quotaSaved && !quotaDirty" class="text-caption text-sy-ok">已保存</span>
+            <RouterLink :to="{ name: 'usage', query: { tab: 'servers' } }" class="text-body-sm ml-auto">
+              查看本期流量 ›
+            </RouterLink>
+          </div>
         </div>
       </div>
 

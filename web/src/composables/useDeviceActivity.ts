@@ -1,60 +1,18 @@
 import type { ActivityResponse, DeviceActivity } from '@/api/types'
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
-import { devicesApi } from '@/api'
+import { computed } from 'vue'
+import { useLiveTopic } from '@/composables/useLive'
 
 /**
- * Polls GET /api/devices/activity every `intervalMs` while the page is visible;
- * pauses on document.visibilitychange → hidden, stops on unmount.
+ * Live device activity (GET /api/devices/activity shape).
+ * v0.16: pushed over the shared /api/live socket (`devices` topic) — no per-page polling.
+ * If WebSocket is unavailable the live store polls the HTTP endpoint every `intervalMs`
+ * instead (`fast` asks for the server's 2 s cadence, ?fast=1). Hidden tabs stop either way.
  */
-export function useDeviceActivity(intervalMs = 10_000) {
-  const data = shallowRef<ActivityResponse | null>(null)
-  let timer: ReturnType<typeof setInterval> | undefined
-  let alive = true
-
-  async function load() {
-    try {
-      const res = await devicesApi.activity()
-      if (alive)
-        data.value = res
-    }
-    catch {
-      // silent; keep the last known state
-    }
-  }
-
-  function start() {
-    if (timer || !alive)
-      return
-    void load()
-    timer = setInterval(load, intervalMs)
-  }
-
-  function stop() {
-    if (timer) {
-      clearInterval(timer)
-      timer = undefined
-    }
-  }
-
-  function onVisibility() {
-    if (document.visibilityState === 'visible')
-      start()
-    else stop()
-  }
-
-  onMounted(() => {
-    document.addEventListener('visibilitychange', onVisibility)
-    if (document.visibilityState !== 'hidden')
-      start()
-  })
-  onBeforeUnmount(() => {
-    alive = false
-    stop()
-    document.removeEventListener('visibilitychange', onVisibility)
-  })
+export function useDeviceActivity(intervalMs = 10_000, opts: { fast?: boolean } = {}) {
+  const { data, stale, refresh } = useLiveTopic<ActivityResponse>('devices', { fallbackMs: intervalMs, fast: !!opts.fast })
 
   const available = computed(() => !!data.value?.available)
   const of = (username: string): DeviceActivity | undefined => data.value?.devices?.[username]
 
-  return { data, available, of, refresh: load }
+  return { data, available, stale, of, refresh }
 }

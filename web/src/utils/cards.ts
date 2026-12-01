@@ -61,19 +61,17 @@ function refId(ref: string): number | null {
 export const RULE_SET_DETOUR_USER = '规则集下载出口'
 
 /**
- * node id → names of the devices that use it (as default outbound or in any rule),
+ * node id → names of the devices that use it (as default outbound or in any rule, v0.16 also as 备用节点),
  * each device listed once, in device order; plus RULE_SET_DETOUR_USER for the node set
  * as the rule-set download detour (matches the server's 409 "in use" check).
  */
-export function nodeUsage(devices: readonly Pick<Device, 'name' | 'defaultOutbound' | 'rules'>[], ruleSetDetour?: string | null): Map<number, string[]> {
+export function nodeUsage(devices: readonly Pick<Device, 'name' | 'defaultOutbound' | 'backupOutbounds' | 'rules'>[], ruleSetDetour?: string | null): Map<number, string[]> {
   const out = new Map<number, string[]>()
   for (const d of devices) {
     const ids = new Set<number>()
-    const def = refId(d.defaultOutbound)
-    if (def !== null)
-      ids.add(def)
-    for (const r of d.rules ?? []) {
-      const id = refId(r.outbound)
+    // v0.16: 备用节点 are uses too (the server refuses to delete them as well)
+    for (const ref of [d.defaultOutbound, ...(d.backupOutbounds ?? []), ...(d.rules ?? []).flatMap(r => [r.outbound, ...(r.backups ?? [])])]) {
+      const id = refId(ref)
       if (id !== null)
         ids.add(id)
     }

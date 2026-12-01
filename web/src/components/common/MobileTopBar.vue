@@ -5,8 +5,9 @@ import { RouterLink, useRoute } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
 import AccountMenu from './AccountMenu.vue'
 import HealthPill from './HealthPill.vue'
+import LiveIndicator from './LiveIndicator.vue'
 
-/** Phone header (52px): back arrow (detail pages) · page title · health dot · account avatar. */
+/** Phone header (52px): back arrow (detail pages) · page title · live state · health dot · account avatar. */
 const route = useRoute()
 const ui = useUiStore()
 const title = computed(() => ui.pageTitle || route.meta.title || 'Switchyard')
@@ -21,6 +22,7 @@ const back = computed(() => ui.pageBack ?? (route.name === 'device' ? { name: 'd
     <h1 class="sy-mt-title">
       {{ title }}
     </h1>
+    <LiveIndicator compact />
     <HealthPill compact />
     <AccountMenu compact placement="bottomRight" />
   </header>

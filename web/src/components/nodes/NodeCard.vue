@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import type { Node } from '@/api/types'
 import { EllipsisOutlined, LoadingOutlined } from '@antdv-next/icons'
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ShareNodeModal from '@/components/servers/ShareNodeModal.vue'
+import NodeRate from '@/components/traffic/NodeRate.vue'
 import { useRelaysStore } from '@/stores/relays'
 import { protocolTone, relativeTime } from '@/utils/cards'
 import { confirm } from '@/utils/feedback'
 import { formatTime, hostPort } from '@/utils/format'
 import { relayStatusMeta } from '@/utils/relay'
 import { latencyTone } from '@/utils/status'
+import { NODE_LIVE_KEY, nodeRef } from '@/utils/traffic'
 
 /**
  * One node as a compact tile (Clash Verge style): name + latency on the
@@ -41,6 +43,9 @@ const emit = defineEmits<{
 }>()
 
 const relays = useRelaysStore()
+// v0.16 live speed of this node (provided by NodesView; absent elsewhere)
+const liveMap = inject(NODE_LIVE_KEY, null)
+const live = computed(() => liveMap?.value?.[nodeRef(props.node.id)] ?? null)
 const latencyTip = computed(() => {
   const at = props.node.latencyAt ? `测于 ${formatTime(props.node.latencyAt)}` : '还没有测速'
   return props.node.relayId && props.node.latencyAt ? `${at}（经中转机 ${relays.byId(props.node.relayId)?.name ?? `#${props.node.relayId}`} 测得）` : at
@@ -199,6 +204,7 @@ async function onMenu({ key }: { key: string | number }) {
         </button>
       </a-dropdown>
     </div>
+    <NodeRate v-if="live" :stat="live" class="nt-rate" />
   </div>
   <ShareNodeModal v-if="managed" v-model:open="shareOpen" :node-id="node.id" :node-name="node.name" />
 </template>
@@ -306,5 +312,6 @@ async function onMenu({ key }: { key: string | number }) {
   cursor: pointer;
 }
 .nt-more:disabled { cursor: default; }
+.nt-rate { padding-inline-start: 2px; }
 .nt-more:hover:not(:disabled) { background: var(--sy-sunken, rgba(0, 0, 0, .06)); color: var(--sy-fg); }
 </style>

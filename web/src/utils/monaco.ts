@@ -5,7 +5,7 @@
 import type { Palette } from '../theme/palette.ts'
 import { palette } from '../theme/palette.ts'
 
-export type CodeLanguage = 'json' | 'shell' | 'powershell' | 'bat' | 'plaintext'
+export type CodeLanguage = 'json' | 'yaml' | 'shell' | 'powershell' | 'bat' | 'plaintext'
 export type SnippetLanguage = 'shell' | 'powershell' | 'bat'
 
 /**
@@ -84,6 +84,10 @@ export function buildMonacoTheme(vars: Readonly<Record<string, string>>, dark: b
       { token: 'keyword.json', foreground: bare('--sy-signal') },
       { token: 'comment', foreground: bare('--sy-faint'), fontStyle: 'italic' },
       { token: 'keyword', foreground: bare('--sy-accent') },
+      // v0.16 YAML (Monarch yaml grammar): keys, true/false/null, - : [ ] ,
+      { token: 'type.yaml', foreground: bare('--sy-accent') },
+      { token: 'keyword.yaml', foreground: bare('--sy-signal') },
+      { token: 'operators.yaml', foreground: bare('--sy-muted') },
     ],
     colors: {
       'editor.background': c('--sy-surface'),

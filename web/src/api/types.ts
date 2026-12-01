@@ -144,6 +144,8 @@ export interface Rule {
   enabled: boolean
   match: RuleMatch
   outbound: OutboundRef
+  /** v0.16 备用节点 for `outbound` (node:/relay: only, in order); omitted by the server when empty. Echo it on every save. */
+  backups?: OutboundRef[]
   note: string
   /** v0.11, global rules only: 'pre' = 前置 (before device / profile rules); absent = 后置 */
   stage?: 'pre' | ''
@@ -157,6 +159,8 @@ export interface Device {
   username: string
   password: string
   defaultOutbound: OutboundRef
+  /** v0.16 备用节点 for defaultOutbound, in order (server always sends []; optional for older fixtures) */
+  backupOutbounds?: OutboundRef[]
   enabled: boolean
   rules: Rule[] | null
   /** v0.4: append the default-outbound node's rules after the device rules (server default true) */
@@ -252,6 +256,8 @@ export interface ExplainResult {
   uncertainEffective?: number[] | null
   /** v0.7: the chosen exit goes through (or is) this relay; omitted when 0 */
   relayId?: number
+  /** v0.16: 备用节点 of the chosen exit (node / relay primaries only) */
+  backups?: OutboundRef[]
 }
 
 // ---- 模拟请求 (v0.11, docs/API.md) ----
@@ -265,6 +271,8 @@ export interface SimStep {
   verdict: 'no' | 'unknown' | 'yes'
   why?: string
   outbound: OutboundRef
+  /** v0.16: 备用节点 of the step's rule */
+  backups?: OutboundRef[]
   note?: string
 }
 
@@ -322,6 +330,8 @@ export interface EffectiveRule {
 export interface EffectiveRulesResponse {
   rules: EffectiveRule[]
   defaultOutbound: OutboundRef
+  /** v0.16: 备用节点 of the default outbound; omitted when none */
+  backupOutbounds?: OutboundRef[]
   inheritNodeRules: boolean
   inheritGlobalRules: boolean
 }
@@ -381,6 +391,8 @@ export interface DeviceInput {
   username: string
   password: string
   defaultOutbound: OutboundRef
+  /** v0.16: absent = create [] / update keep (sanitized against defaultOutbound); present = replace (strictly validated) */
+  backupOutbounds?: OutboundRef[]
   enabled: boolean
   rules?: Rule[]
   /** v0.4; absent → true on create, keep current on update */
@@ -482,6 +494,9 @@ export interface DeviceActivity {
   sourceIp?: string
   /** v0.5: last time captured (旁路由) traffic was seen; null = never */
   gatewayLastSeen?: string | null
+  /** v0.16: bytes/s over the last poll window (proxy + 旁路由); 0 when idle */
+  upRate?: number
+  downRate?: number
 }
 
 export interface ActivityResponse {
@@ -490,6 +505,10 @@ export interface ActivityResponse {
   available: boolean
   /** keyed by device username */
   devices: Record<string, DeviceActivity>
+  /** v0.16: effective poll interval right now (2 while a ?fast=1 lease is live, else 10) */
+  intervalSec?: number
+  /** v0.16: last successful poll; null before the first one */
+  polledAt?: string | null
 }
 
 export type NodeBatchAction = 'enable' | 'disable' | 'delete' | 'setRelay' | 'clearRelay'
@@ -1502,8 +1521,18 @@ export interface UsageServerRow {
   trafficQuotaGb: number
   trafficResetDay: number
   periodStart: string
+  /** v0.16: equals periodUsed (counted by trafficMode) */
   periodTraffic: number
   projected: number
+  /** v0.16 quota model (absent on older servers: both / [80,95]) */
+  trafficMode?: TrafficMode
+  warnPercents?: number[]
+  periodEnd?: string
+  periodRx?: number
+  periodTx?: number
+  periodUsed?: number
+  pct?: number
+  level?: QuotaLevel
   rangeUsers: number
   lastOkAt: string | null
   lastError: string
@@ -1531,13 +1560,13 @@ export interface UsageRefreshResult {
   error?: string
 }
 
-export type AlertKind = 'quota_near' | 'quota_used' | 'expire_near' | 'expired' | 'sharing' | 'server_quota'
+export type AlertKind = 'quota_near' | 'quota_used' | 'expire_near' | 'expired' | 'sharing' | 'server_quota' | 'host_quota'
   | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring'
 
 export interface Alert {
   id: number
   kind: AlertKind | string
-  /** 'subscriber:<id>' | 'server:<id>[/<inbound>]' | 'ext:<id>' */
+  /** 'subscriber:<id>' | 'server:<id>[/<inbound>]' | 'ext:<id>' | 'host' */
   ref: string
   level: 'info' | 'warn' | 'crit'
   message: string
@@ -1552,6 +1581,10 @@ export interface ServerExtras {
   /** 1-28 */
   trafficResetDay: number
   statsEnabled: boolean
+  /** v0.16: which direction counts toward the quota (absent on older servers = both) */
+  trafficMode?: TrafficMode
+  /** v0.16: warning thresholds, percent 1-99, sorted; the last one is critical */
+  warnPercents?: number[]
 }
 
 export type LegacyKind = 'A1' | 'A2' | 'A3' | 'A4' | 'S' | 'M' | 'none' | 'unknown'
@@ -1707,4 +1740,236 @@ export interface BackupPendingRestore {
 export interface SetupLastRestore {
   ok: boolean
   error: string
+}
+
+// ---- 备用节点 / failover (v0.16, docs/API.md) ----
+
+export type FailoverMemberState = 'up' | 'down' | 'unknown'
+
+export interface FailoverMemberHealth {
+  ref: OutboundRef
+  state: FailoverMemberState
+  /** -1 = failed / not tested */
+  latencyMs: number
+  error: string
+  checkedAt: string | null
+}
+
+export interface FailoverGroupStatus {
+  /** sing-box selector tag ("fo-…") */
+  tag: string
+  /** [primary, 备用1, …] */
+  members: OutboundRef[]
+  /** members.join(",") */
+  key: string
+  /** the member in use; "" while unknown */
+  active: OutboundRef | ''
+  /** 0 = primary, 1 = 备用1 …; -1 while unknown */
+  activeIndex: number
+  /** every member is down (traffic stays on the primary) */
+  allDown: boolean
+  /** when `active` last changed */
+  since: string | null
+  health: FailoverMemberHealth[]
+}
+
+/** GET /api/failover */
+export interface FailoverStatusResponse {
+  intervalSec: number
+  groups: FailoverGroupStatus[]
+}
+
+// ---------------------------------------------------------------------------
+// v0.16 实时推送 /api/live, 流量统计 /api/traffic/*, 流量额度
+// ---------------------------------------------------------------------------
+
+export type LiveTopic = 'devices' | 'gateway' | 'nodes' | 'failover' | 'host' | 'alerts'
+
+/** one server → client frame */
+export interface LiveEnvelope<T = unknown> {
+  t: LiveTopic | 'hello' | 'error' | 'pong'
+  /** RFC3339 UTC */
+  at: string
+  data: T
+}
+
+export interface LiveHello {
+  /** protocol major version (1) */
+  v: number
+  topics: LiveTopic[]
+  heartbeatSec: number
+  fastIntervalSec: number
+  slowIntervalSec: number
+}
+
+export interface LiveError {
+  code: 'bad_message' | 'unknown_topic' | string
+  message: string
+  topic?: string
+}
+
+/** bytes up (client → remote) / down (remote → client) */
+export interface UpDown {
+  up: number
+  down: number
+}
+
+/** bytes/s */
+export interface UpDownRate {
+  upRate: number
+  downRate: number
+}
+
+export interface GatewayLive {
+  /** false: no sing-box / poll failed / first poll */
+  available: boolean
+  polledAt: string | null
+  intervalSec: number
+  upRate: number
+  downRate: number
+  connections: number
+  /** since local midnight */
+  today: UpDown
+  split: {
+    direct: UpDownRate
+    /** node:* and relay:* exits */
+    proxied: UpDownRate
+    /** short-lived / unmapped / block */
+    other: UpDownRate
+  }
+  /** raw sing-box totals since it started */
+  sinceStart: UpDown
+}
+
+export interface NodeLiveStat extends UpDownRate {
+  connections: number
+  /** bytes that exited via this outbound today */
+  today: UpDown
+  /** relays only: bytes of nodes dialled THROUGH it */
+  hop?: UpDownRate & { today: UpDown }
+}
+
+export interface NodesLive {
+  available: boolean
+  polledAt: string | null
+  intervalSec: number
+  /** ref = "node:12" | "relay:3" | "direct" */
+  nodes: Record<string, NodeLiveStat>
+  unattributed: UpDownRate & { today: UpDown }
+}
+
+/** GET /api/traffic/live (HTTP fallback of the gateway + nodes topics) */
+export interface TrafficLiveResponse {
+  gateway: GatewayLive
+  nodes: NodesLive
+}
+
+export type TrafficMode = 'both' | 'out' | 'in'
+export type QuotaLevel = 'ok' | 'warn' | 'crit'
+
+export interface QuotaStatus {
+  mode: TrafficMode
+  /** 0 = no quota */
+  quotaBytes: number
+  periodStart: string
+  periodEnd: string
+  rx: number
+  tx: number
+  /** by mode */
+  used: number
+  pct: number
+  /** 0 = not yet known (first 24 h of the period) */
+  projected: number
+  /** highest warn percent reached (0 = none) */
+  crossed: number
+  level: QuotaLevel
+  daysLeft: number
+  /** the thresholds this status was evaluated with */
+  warnPercents?: number[]
+}
+
+export interface HostTrafficSettings {
+  /** '' = automatic */
+  iface: string
+  quotaGb: number
+  trafficMode: TrafficMode
+  warnPercents: number[]
+  resetDay: number
+}
+
+export interface HostTrafficStatus {
+  available: boolean
+  reason?: string
+  iface: string
+  ifaceAuto: boolean
+  interfaces: string[]
+  rxRate: number
+  txRate: number
+  today: { rx: number, tx: number }
+  settings: HostTrafficSettings
+  quota: QuotaStatus
+}
+
+export interface HostTrafficPoint {
+  at: string
+  rx: number
+  tx: number
+}
+
+/** GET /api/traffic/host?range= */
+export interface HostTrafficResponse extends HostTrafficStatus {
+  step?: number
+  points?: HostTrafficPoint[]
+}
+
+export interface GatewayTrafficPoint {
+  at: string
+  up: number
+  down: number
+  directUp: number
+  directDown: number
+  proxiedUp: number
+  proxiedDown: number
+}
+
+export interface GatewayTrafficResponse {
+  step: number
+  from: string
+  to: string
+  points: GatewayTrafficPoint[] | null
+  totals: { range: UpDown, today: UpDown, month: UpDown }
+}
+
+export type NodeTrafficKind = 'node' | 'relay' | 'direct' | 'unattributed'
+
+export interface NodeTrafficRow {
+  ref: string
+  name: string
+  kind: NodeTrafficKind
+  deleted: boolean
+  serverId: number | null
+  up: number
+  down: number
+  hopUp: number
+  hopDown: number
+  today: UpDown
+}
+
+export interface NodeTrafficResponse {
+  from: string
+  to: string
+  rows: NodeTrafficRow[] | null
+}
+
+export interface NodeTrafficPoint {
+  at: string
+  up: number
+  down: number
+  hopUp: number
+  hopDown: number
+}
+
+export interface NodeTrafficSeriesResponse {
+  step: number
+  points: NodeTrafficPoint[] | null
 }

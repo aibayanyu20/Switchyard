@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -333,69 +332,25 @@ func (s *Store) resetInterruptedRelays(ctx context.Context) error {
 // relay:id, in the nodeRefMessage style.
 func relayRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) {
 	var parts []string
-	rows, err := tx.QueryContext(ctx, `SELECT name, default_outbound FROM devices WHERE default_outbound LIKE 'relay:%'
-		UNION ALL SELECT d.name, r.outbound FROM devices d JOIN rules r ON r.device_id = d.id WHERE r.outbound LIKE 'relay:%'`)
+	match := func(r string) bool { return refersToRelay(r, id) }
+	// v0.16: 备用节点 count as references (a device referring only through
+	// them is named with （备用）).
+	names, err := deviceRefNames(ctx, tx, "relay:%", match)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	var names []string
-	for rows.Next() {
-		var nm, out string
-		if err := rows.Scan(&nm, &out); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if refersToRelay(out, id) && !seen[nm] {
-			seen[nm] = true
-			names = append(names, nm)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	sort.Strings(names)
 	if len(names) > 0 {
 		parts = append(parts, "设备 "+strings.Join(names, ", "))
 	}
-	nrows, err := tx.QueryContext(ctx, `SELECT n.id, n.name, r.outbound FROM nodes n
-		JOIN node_rules r ON r.node_id = n.id WHERE r.outbound LIKE 'relay:%' ORDER BY n.id`)
+	nodeNames, err := nodeRuleRefOwners(ctx, tx, "relay:%", 0, match)
 	if err != nil {
 		return nil, err
 	}
-	seenNode := map[int64]bool{}
-	for nrows.Next() {
-		var nid int64
-		var nm, out string
-		if err := nrows.Scan(&nid, &nm, &out); err != nil {
-			nrows.Close()
-			return nil, err
-		}
-		if refersToRelay(out, id) && !seenNode[nid] {
-			seenNode[nid] = true
-			parts = append(parts, "「节点 "+nm+" 的规则」")
-		}
+	for _, nm := range nodeNames {
+		parts = append(parts, "「节点 "+nm+" 的规则」")
 	}
-	nrows.Close()
-	if err := nrows.Err(); err != nil {
-		return nil, err
-	}
-	grows, err := tx.QueryContext(ctx, `SELECT outbound FROM global_rules WHERE outbound LIKE 'relay:%'`)
+	inGlobal, err := globalRulesRefer(ctx, tx, "relay:%", match)
 	if err != nil {
-		return nil, err
-	}
-	inGlobal := false
-	for grows.Next() {
-		var out string
-		if err := grows.Scan(&out); err != nil {
-			grows.Close()
-			return nil, err
-		}
-		inGlobal = inGlobal || refersToRelay(out, id)
-	}
-	grows.Close()
-	if err := grows.Err(); err != nil {
 		return nil, err
 	}
 	if inGlobal {

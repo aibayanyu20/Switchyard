@@ -63,8 +63,11 @@ function select(k: string | number) {
 
 <template>
   <div class="sy-narrow">
-    <PageHeader title="系统设置" sub="服务器地址、账号、运行状态和备份" />
-    <a-tabs :active-key="tab" :items="TABS" class="sy-sys-tabs" @change="select" />
+    <PageHeader title="系统设置" sub="服务器地址、账号、运行状态和备份">
+      <template #tabs>
+        <a-tabs :active-key="tab" :items="TABS" class="sy-sys-tabs" @change="select" />
+      </template>
+    </PageHeader>
 
     <div :key="bodyKey" class="sy-stack">
       <SettingsGeneral v-if="tab === 'general'" :focus="focus" @dirty-change="v => (dirty = v)" />
@@ -91,6 +94,6 @@ function select(k: string | number) {
 
 <style scoped>
 .sy-sys-tabs :deep(.ant-tabs-nav) {
-  margin-bottom: 16px;
+  margin-bottom: 0;
 }
 </style>

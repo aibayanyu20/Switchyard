@@ -6,6 +6,7 @@ package runtime
 
 import (
 	"context"
+	"os"
 	"time"
 )
 
@@ -89,6 +90,25 @@ func (m *Manager) Status() Status { return m.status() }
 func (m *Manager) Delay(ctx context.Context, tag, testURL string, timeout time.Duration) (int, error) {
 	return m.delay(ctx, tag, testURL, timeout)
 }
+
+// SelectProxy (v0.16) switches the selector outbound group to member
+// through the Clash API (PUT /proxies/{group} {"name": member}); no restart.
+// ErrNoSuchProxy (wrapped) when the running config has no such group.
+func (m *Manager) SelectProxy(ctx context.Context, group, member string) error {
+	return m.selectProxy(ctx, group, member)
+}
+
+// Proxy (v0.16) reads a selector through the Clash API (GET
+// /proxies/{group}): its current member ("now") and its members in config
+// order ("all"). ErrNoSuchProxy (wrapped) when there is no such outbound.
+func (m *Manager) Proxy(ctx context.Context, group string) (now string, all []string, err error) {
+	return m.proxy(ctx, group)
+}
+
+// CurrentConfig (v0.16) returns the config.json on disk: the config the
+// running sing-box was started with (after a failed Apply it is the
+// previous one again). os.ErrNotExist (wrapped) when there is none.
+func (m *Manager) CurrentConfig() ([]byte, error) { return os.ReadFile(m.configPath()) }
 
 // ProbeDelays (v0.7) runs a throw-away sing-box (same binary) with config in
 // a temp dir under WorkDir/probe-*, Clash API on clashListen (a free

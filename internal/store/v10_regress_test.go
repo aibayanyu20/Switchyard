@@ -98,6 +98,10 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 		`ALTER TABLE global_rules DROP COLUMN stage`, `ALTER TABLE devices DROP COLUMN excluded_global`,
 		`ALTER TABLE rule_profiles DROP COLUMN exclude_global`,
 		`ALTER TABLE external_subs DROP COLUMN fetch_server_id`, `ALTER TABLE external_subs DROP COLUMN nodes_relay_id`,
+		`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
+		`ALTER TABLE node_rules DROP COLUMN backups`, `ALTER TABLE global_rules DROP COLUMN backups`,
+		`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
+		`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
 		fmt.Sprintf(`PRAGMA user_version = %d`, v10b)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
