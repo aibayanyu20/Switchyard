@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { OutboundRef, Rule } from '@/api/types'
 import type { RuleScope } from '@/utils/ruleDocs'
+import type { RuleWip } from '@/utils/ruleExit'
 import type { RuleItem } from '@/utils/ruleItems'
 import type { CondGroup } from '@/utils/ruleTree'
 import { CopyOutlined, DeleteOutlined, UpOutlined } from '@antdv-next/icons'
@@ -9,6 +10,7 @@ import { useFailoverStatus } from '@/composables/useFailoverStatus'
 import { useNodesStore } from '@/stores/nodes'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { sanitizeBackups, withBackups } from '@/utils/failover'
+import { useExitAdapter } from '@/utils/ruleExit'
 import { emptyGroupIds, matchToTree, newGroup, newRow, ruleSetNames, ruleWarnings, treeToMatch } from '@/utils/ruleTree'
 import { describeRule } from '@/utils/rules'
 import ActionPicker from './ActionPicker.vue'
@@ -31,8 +33,9 @@ const props = withDefaults(defineProps<{
   submitted?: boolean
 }>(), { gateway: undefined, proxy: undefined, defaultOutbound: undefined, submitted: false })
 const emit = defineEmits<{
-  /** rule: the new valid rule (null while invalid); tree: the draft; problems: what blocks it */
-  change: [rule: Rule | null, tree: CondGroup, problems: string[]]
+  /** rule: the new valid rule (null while invalid); tree: the draft; problems: what blocks it;
+   *  wip (v0.18): the exit / note / enabled as edited, also while the rule is invalid */
+  change: [rule: Rule | null, tree: CondGroup, problems: string[], wip: RuleWip]
   collapse: []
   remove: []
   duplicate: []
@@ -42,6 +45,8 @@ const nodesStore = useNodesStore()
 const ruleSetsStore = useRuleSetsStore()
 void ruleSetsStore.ensure()
 const failover = useFailoverStatus()
+/** v0.18: null = OutboundRef exits with 备用节点; the 规则方案 page provides its own picker */
+const exit = useExitAdapter()
 
 const r0 = props.item.rule
 const tree = ref<CondGroup>(props.item.tree ?? (Object.keys(r0.match ?? {}).length ? matchToTree(r0.match) : newGroup([newRow('domainSuffix')])))
@@ -55,13 +60,13 @@ const activeIndex = computed(() => failover.lookup(outbound.value, backups.value
 const known = computed(() => (ruleSetsStore.loaded ? ruleSetsStore.ruleSets.map(s => s.name) : undefined))
 const checked = computed(() => treeToMatch(tree.value, { ruleSets: known.value }))
 const warnings = computed(() => checked.value.match
-  ? ruleWarnings(checked.value.match, { context: props.scope, gateway: props.gateway, proxy: props.proxy })
+  ? ruleWarnings(checked.value.match, { context: exit?.warnContext ?? props.scope, gateway: props.gateway, proxy: props.proxy })
   : [])
 const usesSets = computed(() => (checked.value.match ? ruleSetNames(checked.value.match).length > 0 : false))
 const problems = computed(() => [
   ...checked.value.problems,
   ...warnings.value.filter(w => w.level === 'error').map(w => w.text),
-  ...(outbound.value ? [] : ['请选择命中后怎么走']),
+  ...(outbound.value ? [] : [exit?.required ?? '请选择命中后怎么走']),
 ])
 const draft = computed<Rule | null>(() => {
   if (problems.value.length || !checked.value.match || !outbound.value)
@@ -69,20 +74,29 @@ const draft = computed<Rule | null>(() => {
   const base: Rule = { id: props.item.rule.id, enabled: enabled.value, match: checked.value.match, outbound: outbound.value, note: note.value.trim() }
   if (props.item.rule.stage === 'pre')
     base.stage = 'pre'
+  if (exit && !exit.backups)
+    return base
   return withBackups<Rule>(base, sanitizeBackups(outbound.value, backups.value))
 })
 const sentence = computed(() => draft.value
-  ? describeRule({ match: draft.value.match, outbound: draft.value.outbound, backups: draft.value.backups }, nodesStore.label, ruleSetsStore.label)
+  ? exit ? exit.describe(draft.value.match, draft.value.outbound) : describeRule({ match: draft.value.match, outbound: draft.value.outbound, backups: draft.value.backups }, nodesStore.label, ruleSetsStore.label)
   : '')
 
 // the row menu can toggle 启用 while the editor is open
 watch(() => props.item.rule.enabled, (v) => {
   enabled.value = v !== false
 })
+// v0.18 adapter exits: the page may set the exit from outside (「＋ 新建分组…」 done)
+if (exit) {
+  watch(() => props.item.rule.outbound, (v) => {
+    if (v)
+      outbound.value = v
+  })
+}
 
 // live apply (deep: RuleBuilder edits the tree in place)
 watch([tree, outbound, backups, note, enabled, known, () => props.gateway], () => {
-  emit('change', draft.value, tree.value, problems.value)
+  emit('change', draft.value, tree.value, problems.value, { outbound: outbound.value, note: note.value.trim(), enabled: enabled.value })
 }, { deep: true, immediate: true })
 
 /** empty groups, marked after a failed save */
@@ -119,7 +133,9 @@ onMounted(() => {
         <div class="text-body-sm font-500">
           然后
         </div>
+        <component :is="exit.picker" v-if="exit" v-model:value="outbound" />
         <ActionPicker
+          v-else
           v-model:value="outbound"
           v-model:backups="backups"
           :context="scope"

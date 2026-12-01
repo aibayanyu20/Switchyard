@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue'
 import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
+import { NEW_GROUP_OPTION } from '@/utils/ruleExit'
 import { isExitServer } from '@/utils/servers'
 import { subTargetOptions } from '@/utils/subscriptions'
 
@@ -9,6 +10,8 @@ import { subTargetOptions } from '@/utils/subscriptions'
  * Where a subscription rule sends traffic: 节点选择 / 自动选择 / 直连 / 拒绝 / 丢弃 /
  * 某台服务器 / 某个外部订阅. `allowAuto` adds 「自动」 ('' = the default guess).
  * v0.17: `groups` = the rule profile's 自定义分组 (listed after 节点选择 / 自动选择).
+ * v0.18: `allowNewGroup` adds a last option 「＋ 新建分组…」 that emits `createGroup`
+ * (the value is not changed; the 规则方案 page sets it once the new group is done).
  */
 const props = withDefaults(defineProps<{
   allowAuto?: boolean
@@ -20,8 +23,19 @@ const props = withDefaults(defineProps<{
   autoLabel?: string
   /** v0.17 自定义分组 of the profile */
   groups?: readonly { id: number, name: string }[]
-}>(), { allowAuto: false, excludeExt: 0, size: 'middle', placeholder: '选择', autoLabel: undefined, groups: () => [] })
+  /** v0.18 offer 「＋ 新建分组…」 */
+  allowNewGroup?: boolean
+}>(), { allowAuto: false, excludeExt: 0, size: 'middle', placeholder: '选择', autoLabel: undefined, groups: () => [], allowNewGroup: false })
 const model = defineModel<string>('value', { required: true })
+const emit = defineEmits<{ createGroup: [] }>()
+const value = computed({
+  get: () => model.value,
+  set: (v: string) => {
+    if (v === NEW_GROUP_OPTION)
+      emit('createGroup')
+    else model.value = v
+  },
+})
 
 const relays = useRelaysStore()
 const subs = useSubscriptionsStore()
@@ -40,12 +54,14 @@ const options = computed(() => {
   const v = model.value
   if (/^group:\d+$/.test(v) && !props.groups.some(g => `group:${g.id}` === v))
     opts.push({ label: '已删除', options: [{ label: '已删除的分组', value: v }] })
+  if (props.allowNewGroup)
+    opts.push({ label: '新建', options: [{ label: '＋ 新建分组…', value: NEW_GROUP_OPTION }] })
   return opts
 })
 </script>
 
 <template>
-  <a-select v-model:value="model" :options="options" :size="size" :placeholder="placeholder" show-search option-filter-prop="label" class="sy-sts" />
+  <a-select v-model:value="value" :options="options" :size="size" :placeholder="placeholder" show-search option-filter-prop="label" class="sy-sts" />
 </template>
 
 <style scoped>

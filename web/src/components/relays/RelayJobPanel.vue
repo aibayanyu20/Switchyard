@@ -9,14 +9,16 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { formatFingerprint, securityGroupNotice } from '@/utils/relay'
 import { inboundsOkText, securityGroupAlert, serverDeployUsable } from '@/utils/servers'
-import CredentialsPrompt from './CredentialsPrompt.vue'
+import { askAgain } from '@/utils/sshCredentials'
+import CredentialsInline from './CredentialsInline.vue'
 import DeployProgress from './DeployProgress.vue'
 import RelayErrorAlert from './RelayErrorAlert.vue'
 
 /**
  * Runs a deploy (also upgrade / redeploy) or uninstall job for one relay and shows its
  * progress, errors with fixes (重试 / 换一个随机端口 / 让中转机自己下载) and the
- * security-group reminder. Asks for SSH credentials when none are held or saved.
+ * security-group reminder. Asks for SSH credentials when none are held or saved (v0.18:
+ * inline in the panel, no modal on top).
  */
 const props = withDefaults(defineProps<{
   relay: Relay
@@ -89,8 +91,9 @@ async function start(opts: { listenPort?: number, binarySource?: RelayBinarySour
   catch (e) {
     const err = e instanceof ApiError ? e : null
     if (err?.code === 'credentials_required') {
-      promptError.value = promptOpen.value ? err.message : ''
-      promptOpen.value = true
+      const next = askAgain(promptOpen.value, err.message)
+      promptError.value = next.error
+      promptOpen.value = next.asking
     }
     else if (err?.code === 'relay_busy' && typeof err.body.jobId === 'string') {
       currentJobId.value = err.body.jobId
@@ -113,8 +116,8 @@ async function onPrompt(c: RelayCredentials, save: boolean) {
     }
     catch {}
   }
-  if (promptFor === 'retrust') {
-    promptFor = 'start'
+  if (promptFor.value === 'retrust') {
+    promptFor.value = 'start'
     await retrust()
     return
   }
@@ -124,7 +127,7 @@ async function onPrompt(c: RelayCredentials, save: boolean) {
 // ---- 服务器重装过？重新信任 (host_key_mismatch) ----
 // Probe with retrust:true (saved credentials are not used for that), show the new
 // fingerprint, and only after the user confirms it store it and deploy again.
-let promptFor: 'start' | 'retrust' = 'start'
+const promptFor = ref<'start' | 'retrust'>('start')
 const retrusting = ref(false)
 const newFp = ref<string | null>(null)
 const retrustError = ref('')
@@ -141,9 +144,10 @@ async function retrust() {
   }
   catch (e) {
     if (e instanceof ApiError && e.code === 'credentials_required') {
-      promptFor = 'retrust'
-      promptError.value = ''
-      promptOpen.value = true
+      promptFor.value = 'retrust'
+      const next = askAgain(promptOpen.value, e.message)
+      promptError.value = next.error
+      promptOpen.value = next.asking
     }
     else {
       promptOpen.value = false
@@ -170,6 +174,14 @@ async function confirmRetrust() {
   finally {
     retrusting.value = false
   }
+}
+
+/** 取消 on the inline credentials form: nothing ran; back to the start button (or the
+ *  failed job with its 重试) */
+function onPromptCancel() {
+  promptOpen.value = false
+  promptError.value = ''
+  promptFor.value = 'start'
 }
 
 async function doCancel() {
@@ -275,7 +287,7 @@ defineExpose({ start, running })
         </template>
       </a-alert>
       <a-alert v-if="retrustError" type="error" show-icon :title="retrustError" />
-      <div class="flex flex-wrap gap-2">
+      <div v-if="!promptOpen" class="flex flex-wrap gap-2">
         <a-button v-if="showBack" @click="emit('back')">
           返回修改
         </a-button>
@@ -332,13 +344,14 @@ defineExpose({ start, running })
       <span>{{ removeRecord ? `已从服务器卸载，并删除了这条${exit ? '服务器' : '中转机'}记录${exit ? '和它生成的节点' : ''}` : '已从服务器卸载' }}</span>
     </div>
 
-    <CredentialsPrompt
-      v-model:open="promptOpen"
+    <CredentialsInline
+      v-if="promptOpen"
       :relay="relay"
-      :action="kind === 'deploy' ? '部署' : '卸载'"
-      :loading="starting"
+      :action="promptFor === 'retrust' ? '连接' : kind === 'deploy' ? '部署' : '卸载'"
+      :loading="starting || retrusting"
       :error="promptError"
       @submit="onPrompt"
+      @cancel="onPromptCancel"
     />
   </div>
 </template>

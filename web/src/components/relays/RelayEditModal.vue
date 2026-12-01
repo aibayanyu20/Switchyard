@@ -5,7 +5,8 @@ import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { ApiError, relaysApi } from '@/api'
 import { useRelaysStore } from '@/stores/relays'
 import { credentialsOf, emptySshForm, formatFingerprint, validateServerAddress, validateSshHost, validateSshPort, validateSshUser } from '@/utils/relay'
-import CredentialsPrompt from './CredentialsPrompt.vue'
+import { askAgain } from '@/utils/sshCredentials'
+import CredentialsInline from './CredentialsInline.vue'
 import RelayErrorAlert from './RelayErrorAlert.vue'
 import WizardSshStep from './WizardSshStep.vue'
 
@@ -22,6 +23,10 @@ const error = ref('')
 const retrusting = ref(false)
 const newFp = ref<string | null>(null)
 const probeErr = shallowRef<Extract<RelayProbeResponse, { ok: false }> | null>(null)
+// 重新信任指纹 inline credentials — declared before the immediate watch below (TDZ)
+const promptOpen = ref(false)
+const promptError = ref('')
+const promptCreds = shallowRef<RelayCredentials | null>(null)
 
 watch(open, (v) => {
   const r = props.relay
@@ -29,6 +34,9 @@ watch(open, (v) => {
   error.value = ''
   newFp.value = null
   probeErr.value = null
+  promptOpen.value = false
+  promptError.value = ''
+  promptCreds.value = null
   if (!v || !r)
     return
   Object.assign(model, { name: r.name, host: r.host, sshPort: r.sshPort, sshUser: r.sshUser, authType: r.authType, serverAddress: r.serverAddress, enabled: r.enabled, saveCredentials: r.hasCredentials })
@@ -81,9 +89,7 @@ async function save() {
   }
 }
 
-// ---- 重新信任指纹 ----
-const promptOpen = ref(false)
-const promptCreds = shallowRef<RelayCredentials | null>(null)
+// ---- 重新信任指纹 (v0.18: SSH credentials asked inline under the fingerprint; state declared above) ----
 
 async function retrust(c: RelayCredentials | null = promptCreds.value) {
   const r = props.relay
@@ -100,7 +106,9 @@ async function retrust(c: RelayCredentials | null = promptCreds.value) {
   }
   catch (e) {
     if (e instanceof ApiError && e.code === 'credentials_required') {
-      promptOpen.value = true
+      const next = askAgain(promptOpen.value, e.message)
+      promptError.value = next.error
+      promptOpen.value = next.asking
     }
     else {
       promptOpen.value = false
@@ -110,6 +118,10 @@ async function retrust(c: RelayCredentials | null = promptCreds.value) {
   finally {
     retrusting.value = false
   }
+}
+function onPromptCancel() {
+  promptOpen.value = false
+  promptError.value = ''
 }
 function onPrompt(c: RelayCredentials) {
   promptCreds.value = c
@@ -208,7 +220,7 @@ async function confirmFp() {
       <a-form-item label="主机指纹" class="mt-3 mb-0">
         <div class="flex flex-wrap items-center gap-2">
           <code class="mono text-caption break-all">{{ formatFingerprint(relay.hostKeyFingerprint) }}</code>
-          <a-button size="small" :loading="retrusting" @click="retrust(null)">
+          <a-button size="small" :loading="retrusting" :disabled="promptOpen" @click="retrust(null)">
             重新信任指纹
           </a-button>
         </div>
@@ -216,6 +228,17 @@ async function confirmFp() {
           服务器重装系统后指纹会变，这时需要重新信任。
         </div>
       </a-form-item>
+      <CredentialsInline
+        v-if="promptOpen"
+        class="mt-2"
+        :relay="relay"
+        action="连接"
+        :show-save="false"
+        :loading="retrusting"
+        :error="promptError"
+        @submit="onPrompt"
+        @cancel="onPromptCancel"
+      />
       <a-alert v-if="newFp" type="warning" show-icon class="mt-2" title="服务器现在的指纹">
         <template #description>
           <div class="grid gap-2">
@@ -234,7 +257,6 @@ async function confirmFp() {
       <RelayErrorAlert v-if="probeErr" class="mt-2" :code="probeErr.code" :error="probeErr.error" :hint="probeErr.hint" />
       <a-alert v-if="error" type="error" show-icon :title="error" class="mt-3" />
     </a-form>
-    <CredentialsPrompt v-model:open="promptOpen" :relay="relay" action="连接" :loading="retrusting" @submit="onPrompt" />
   </a-modal>
 </template>
 

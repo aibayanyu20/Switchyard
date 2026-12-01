@@ -38,6 +38,10 @@ const routes: RouteRecordRaw[] = [
       { path: 'nodes', name: 'nodes', component: () => import('@/views/NodesView.vue'), meta: { title: '节点', nav: 'main', order: 4, icon: GlobalOutlined } },
       { path: 'servers', name: 'servers', component: () => import('@/views/ServersView.vue'), meta: { title: '我的服务器', nav: 'main', order: 5, icon: CloudServerOutlined } },
       { path: 'gateway', name: 'gateway', component: () => import('@/views/GatewayView.vue'), meta: { title: '旁路由', nav: 'main', order: 3, icon: ApartmentOutlined } },
+      // v0.18: rule profiles and server details are pages (were dialogs / a drawer with more dialogs on top)
+      { path: 'subscriptions/profiles/new', name: 'rule-profile-new', component: () => import('@/views/RuleProfileView.vue'), meta: { title: '新建规则方案' } },
+      { path: 'subscriptions/profiles/:id(\\d+)', name: 'rule-profile', component: () => import('@/views/RuleProfileView.vue'), meta: { title: '规则方案' }, props: r => ({ id: Number(r.params.id) }) },
+      { path: 'servers/:id(\\d+)', name: 'server', component: () => import('@/views/ServerDetailView.vue'), meta: { title: '服务器详情' }, props: r => ({ id: Number(r.params.id) }) },
       { path: 'subscriptions', name: 'subscriptions', component: () => import('@/views/SubscriptionsView.vue'), meta: { title: '订阅', nav: 'main', order: 6, icon: ShareAltOutlined } },
       { path: 'usage', name: 'usage', component: () => import('@/views/UsageView.vue'), meta: { title: '流量与用量', nav: 'main', order: 7, icon: BarChartOutlined } },
       { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '分流规则', nav: 'advanced', order: 8, icon: BranchesOutlined } },
@@ -53,7 +57,8 @@ const routes: RouteRecordRaw[] = [
 export const router = createRouter({
   history: createWebHistory(),
   routes,
-  scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
+  // query-only navigations (e.g. 按顺序 / 按分组 switch) keep the scroll position
+  scrollBehavior: (to, from, saved) => saved ?? (to.path === from.path ? false : { top: 0 }),
 })
 
 router.beforeEach(async (to) => {

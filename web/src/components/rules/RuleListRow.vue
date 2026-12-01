@@ -10,6 +10,7 @@ import FailoverTags from '@/components/common/FailoverTags.vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { useRuleSetsStore } from '@/stores/ruleSets'
+import { useExitAdapter } from '@/utils/ruleExit'
 import { ruleSetNames, usesSniff } from '@/utils/ruleTree'
 import { describeRule, geoipName, geositeName, ruleChips } from '@/utils/rules'
 
@@ -40,6 +41,10 @@ const emit = defineEmits<{ toggle: [], action: [key: RowAction] }>()
 
 const nodesStore = useNodesStore()
 const ruleSetsStore = useRuleSetsStore()
+/** v0.18: null = OutboundRef exits (device / node / global); the 规则方案 page provides its own */
+const exit = useExitAdapter()
+/** shown number (an adapter may offset it by the rows above this list) */
+const num = computed(() => props.index + 1 + (exit?.offset ?? 0))
 if (ruleSetNames(props.rule.match).length)
   void ruleSetsStore.ensure()
 
@@ -54,7 +59,7 @@ const hidden = computed(() => chips.value.length - shownChips.value.length)
 const hasCondition = computed(() => Object.keys(props.rule.match ?? {}).length > 0)
 // 备用节点 show as their own tag, not in the sentence
 const description = computed(() => hasCondition.value
-  ? describeRule({ match: props.rule.match, outbound: props.rule.outbound }, nodesStore.label, ruleSetsStore.label)
+  ? exit ? exit.describe(props.rule.match, props.rule.outbound) : describeRule({ match: props.rule.match, outbound: props.rule.outbound }, nodesStore.label, ruleSetsStore.label)
   : '新规则：还没有填条件')
 const tags = computed(() => {
   const m = props.rule.match
@@ -104,13 +109,13 @@ function onKey(e: KeyboardEvent) {
   >
     <span v-if="draggable" class="sy-grip" aria-label="拖动排序" title="拖动排序"><HolderOutlined /></span>
     <span v-else />
-    <span class="mono sy-idx">{{ index + 1 }}</span>
+    <span class="mono sy-idx">{{ num }}</span>
     <div
       class="sy-body"
       role="button"
       tabindex="0"
       :aria-expanded="expanded"
-      :aria-label="`第 ${index + 1} 条规则，${expanded ? '点击收起' : '点击编辑'}`"
+      :aria-label="`第 ${num} 条规则，${expanded ? '点击收起' : '点击编辑'}`"
       @click="emit('toggle')"
       @keydown="onKey"
     >
@@ -121,14 +126,15 @@ function onKey(e: KeyboardEvent) {
       </div>
       <div v-if="tags.length || chips.length || rule.backups?.length" class="sy-chips">
         <span v-for="t in tags" :key="t.text" class="sy-rtag" :class="`sy-chip-${t.tone}`" :title="t.title">{{ t.text }}</span>
-        <FailoverTags v-if="rule.backups?.length" :primary="rule.outbound" :backups="rule.backups" />
+        <FailoverTags v-if="!exit && rule.backups?.length" :primary="rule.outbound" :backups="rule.backups" />
         <span v-for="(c, i) in shownChips" :key="i" class="sy-chip" :class="`k-${c.key}`" :title="c.friendly || undefined"><i>{{ c.label }}</i>{{ c.value }}</span>
         <a v-if="hidden > 0" class="sy-more" @click.prevent.stop="showAll = true">还有 {{ hidden }} 项</a>
         <a v-else-if="showAll && chips.length > MAX_CHIPS" class="sy-more" @click.prevent.stop="showAll = false">收起</a>
       </div>
     </div>
     <ArrowRightOutlined class="sy-arrow" aria-hidden="true" />
-    <OutboundTag :value="rule.outbound" class="sy-target" />
+    <span v-if="exit" class="sy-target sy-xtag" :class="`sy-xtag-${exit.tone(rule.outbound)}`" :title="exit.label(rule.outbound)">{{ exit.label(rule.outbound) }}</span>
+    <OutboundTag v-else :value="rule.outbound" class="sy-target" />
     <span class="sy-acts">
       <a-tooltip :title="expanded ? '收起' : '编辑'">
         <a-button type="text" size="small" :aria-label="expanded ? '收起' : '编辑'" @click="emit('toggle')">
@@ -211,6 +217,22 @@ function onKey(e: KeyboardEvent) {
 }
 .sy-arrow { color: var(--sy-faint); font-size: 12px; }
 .sy-target { max-width: 180px; }
+/* v0.18 adapter exits (规则方案): same chip as OutboundTag */
+.sy-xtag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--sy-radius-sm);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--sy-accent-soft);
+  color: var(--sy-accent);
+}
+.sy-xtag-ok { background: var(--sy-sunken); color: var(--sy-muted); }
+.sy-xtag-bad { background: var(--sy-bad-soft); color: var(--sy-bad); }
 .sy-acts { display: inline-flex; align-items: center; }
 
 @media (max-width: 640px) {

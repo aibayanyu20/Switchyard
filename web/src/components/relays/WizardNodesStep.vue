@@ -16,7 +16,8 @@ import RelayErrorAlert from './RelayErrorAlert.vue'
  * with 自动检测 (suggest job: direct vs via relay). 完成 = setRelay for new picks +
  * clearRelay for deselected nodes that were on this relay.
  */
-const props = defineProps<{ relay: Relay }>()
+/** skipText: label of the leave button (the server page uses 取消) */
+const props = withDefaults(defineProps<{ relay: Relay, skipText?: string }>(), { skipText: '跳过' })
 const emit = defineEmits<{ done: [count: number], skip: [] }>()
 
 const nodesStore = useNodesStore()
@@ -237,7 +238,7 @@ function cellClass(it: SuggestItem | undefined, which: 'direct' | 'viaRelay') {
       </span>
       <span class="flex-1" />
       <a-button @click="emit('skip')">
-        跳过
+        {{ skipText }}
       </a-button>
       <a-button type="primary" :loading="saving" :disabled="!dirty" @click="save">
         完成

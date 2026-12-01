@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { SubFormat, Subscriber, SubPreview } from '@/api/types'
+import { ArrowLeftOutlined } from '@antdv-next/icons'
 import { QRCode } from 'antdv-next'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { subscribersApi } from '@/api'
 import CopyField from '@/components/common/CopyField.vue'
 import CodeBlock from '@/components/ui/CodeBlock.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
+import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { relativeTime } from '@/utils/cards'
@@ -14,11 +16,19 @@ import { confirm, feedback } from '@/utils/feedback'
 import { formatTime } from '@/utils/format'
 import { CLIENT_GUIDES, clientName, expiryText, PREVIEW_TABS, subscriberStatus, warningLayerText } from '@/utils/subscriptions'
 import QuotaBar from './QuotaBar.vue'
+import RenewForm from './RenewForm.vue'
+import SubscriberEditForm from './SubscriberEditForm.vue'
 
-/** 订阅用户详情: links per client (copy + QR), how-to, 续期 / 重置链接 / 重置密码 / 删除, preview. */
+/**
+ * 订阅用户详情: links per client (copy + QR), how-to, 续期 / 重置链接 / 重置密码 / 删除, preview.
+ * v0.18: 编辑 switches the drawer body to the edit form (mode 'edit'); 续期 opens an inline section
+ * under the action buttons (mode 'renew'). Saving goes back to the read view with fresh data.
+ */
 const props = defineProps<{ subscriber: Subscriber | null }>()
 const open = defineModel<boolean>('open', { required: true })
-const emit = defineEmits<{ edit: [], renew: [], removed: [id: number] }>()
+/** 'view' = details, 'edit' = edit form in place of the details, 'renew' = details + inline 续期 */
+const mode = defineModel<'view' | 'edit' | 'renew'>('mode', { default: 'view' })
+const emit = defineEmits<{ removed: [id: number] }>()
 
 const store = useSubscriptionsStore()
 const mobile = useMediaQuery('(max-width: 767px)')
@@ -33,7 +43,34 @@ watch(open, (v) => {
     qrFor.value = null
     preview.value = {}
   }
+  else {
+    mode.value = 'view'
+  }
 })
+
+// ---- inline edit / 续期 ----
+const editRef = useTemplateRef('editRef')
+const renewRef = useTemplateRef('renewRef')
+const editDirty = computed(() => mode.value === 'edit' && !!editRef.value?.dirty)
+const { confirmDiscard } = useLeaveGuard(editDirty, { route: false })
+const renewBox = useTemplateRef<HTMLElement>('renewBox')
+
+async function setMode(m: 'view' | 'edit' | 'renew') {
+  if (mode.value === 'edit' && m !== 'edit' && !(await confirmDiscard()))
+    return
+  mode.value = m
+}
+watch(mode, async (m) => {
+  if (m === 'renew') {
+    await nextTick()
+    renewBox.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+})
+async function onOpenUpdate(v: boolean) {
+  if (!v && !(await confirmDiscard()))
+    return
+  open.value = v
+}
 
 const s = computed(() => props.subscriber)
 const status = computed(() => (s.value ? subscriberStatus(s.value) : null))
@@ -132,8 +169,36 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
 </script>
 
 <template>
-  <a-drawer v-model:open="open" :title="s?.name ?? ''" :size="mobile ? '100%' : 640" :placement="mobile ? 'bottom' : 'right'" destroy-on-hidden>
-    <template v-if="s">
+  <a-drawer
+    :open="open"
+    :size="mobile ? '100%' : 640"
+    :placement="mobile ? 'bottom' : 'right'"
+    destroy-on-hidden
+    @update:open="onOpenUpdate"
+  >
+    <template #title>
+      <div v-if="mode === 'edit'" class="sy-row min-w-0">
+        <a-button type="text" size="small" aria-label="返回详情" @click="setMode('view')">
+          <template #icon>
+            <ArrowLeftOutlined />
+          </template>
+        </a-button>
+        <span class="truncate">编辑 · {{ s?.name ?? '' }}</span>
+      </div>
+      <span v-else>{{ s?.name ?? '' }}</span>
+    </template>
+    <template v-if="s && mode === 'edit'" #footer>
+      <div class="flex flex-wrap justify-end gap-2">
+        <a-button @click="setMode('view')">
+          取消
+        </a-button>
+        <a-button type="primary" :loading="editRef?.saving" @click="editRef?.submit()">
+          保存
+        </a-button>
+      </div>
+    </template>
+    <SubscriberEditForm v-if="s && mode === 'edit'" ref="editRef" :key="s.id" :subscriber="s" @saved="mode = 'view'" />
+    <template v-else-if="s">
       <div class="sy-stack">
         <div class="flex flex-wrap items-center gap-2">
           <StatusBadge v-if="status" :tone="status.tone" :label="status.label" />
@@ -172,10 +237,10 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
         </div>
 
         <div class="flex flex-wrap gap-2">
-          <a-button size="small" @click="emit('renew')">
+          <a-button size="small" :type="mode === 'renew' ? 'primary' : 'default'" :aria-expanded="mode === 'renew'" @click="setMode(mode === 'renew' ? 'view' : 'renew')">
             续期
           </a-button>
-          <a-button size="small" @click="emit('edit')">
+          <a-button size="small" @click="setMode('edit')">
             编辑
           </a-button>
           <a-button size="small" :loading="busy === 'toggle'" @click="toggle">
@@ -191,6 +256,21 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
             删除
           </a-button>
         </div>
+
+        <section v-if="mode === 'renew'" ref="renewBox" class="sy-sd-renew" aria-label="续期">
+          <div class="text-body font-500 mb-3">
+            续期
+          </div>
+          <RenewForm ref="renewRef" :key="s.id" :subscriber="s" @done="mode = 'view'" />
+          <div class="flex flex-wrap justify-end gap-2 mt-3">
+            <a-button size="small" @click="mode = 'view'">
+              取消
+            </a-button>
+            <a-button size="small" type="primary" :loading="renewRef?.saving" :disabled="!renewRef?.valid" @click="renewRef?.submit()">
+              续期
+            </a-button>
+          </div>
+        </section>
 
         <a-segmented
           :value="tab"
@@ -265,6 +345,13 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
 .sy-sd-box {
   padding: 10px 12px;
   border-radius: var(--sy-radius-md);
+  background: var(--sy-sunken);
+  min-width: 0;
+}
+.sy-sd-renew {
+  padding: 14px 16px;
+  border-radius: var(--sy-radius-lg);
+  border: 1px solid var(--sy-accent-soft);
   background: var(--sy-sunken);
   min-width: 0;
 }

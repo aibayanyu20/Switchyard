@@ -2,6 +2,7 @@
 import type { RowAction } from './RuleListRow.vue'
 import type { OutboundRef, Rule } from '@/api/types'
 import type { RuleScope } from '@/utils/ruleDocs'
+import type { RuleWip } from '@/utils/ruleExit'
 import type { RuleItem, Stage } from '@/utils/ruleItems'
 import type { CondGroup } from '@/utils/ruleTree'
 import { VueDraggable } from 'vue-draggable-plus'
@@ -31,7 +32,7 @@ const props = withDefaults(defineProps<{
 const list = defineModel<RuleItem[]>('list', { required: true })
 const emit = defineEmits<{
   toggle: [uid: number]
-  change: [uid: number, rule: Rule | null, tree: CondGroup, problems: string[]]
+  change: [uid: number, rule: Rule | null, tree: CondGroup, problems: string[], wip: RuleWip]
   action: [uid: number, key: RowAction]
   collapse: [uid: number]
 }>()
@@ -79,7 +80,7 @@ const stageLabel = () => (props.stages ? (props.stage === 'pre' ? '移到后置'
         :proxy="proxy"
         :default-outbound="defaultOutbound"
         :submitted="submitted"
-        @change="(r, t, p) => emit('change', it.uid, r, t, p)"
+        @change="(r, t, p, w) => emit('change', it.uid, r, t, p, w)"
         @collapse="emit('collapse', it.uid)"
         @remove="emit('action', it.uid, 'remove')"
         @duplicate="emit('action', it.uid, 'duplicate')"

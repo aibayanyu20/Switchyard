@@ -14,7 +14,6 @@ import { relativeTime } from '@/utils/cards'
 import { formatTime } from '@/utils/format'
 import { clientName, expiryText, subscriberStatus } from '@/utils/subscriptions'
 import QuotaBar from './QuotaBar.vue'
-import RenewModal from './RenewModal.vue'
 import SubscriberDrawer from './SubscriberDrawer.vue'
 import SubscriberEditModal from './SubscriberEditModal.vue'
 
@@ -61,28 +60,30 @@ const filterOptions = computed(() => [
 ])
 
 // ---- dialogs ----
-const editOpen = ref(false)
-const editing = ref<Subscriber | null>(null)
+// v0.18: one overlay at a time. 添加 = SubscriberEditModal; a person's details, 编辑 and 续期
+// all happen inside SubscriberDrawer (edit form / inline 续期 section), never a modal on top of it.
+const addOpen = ref(false)
 const detailOpen = ref(false)
-const renewOpen = ref(false)
+const detailMode = ref<'view' | 'edit' | 'renew'>('view')
 const currentId = ref<number | null>(null)
 const current = computed(() => subscribers.value.find(s => s.id === currentId.value) ?? null)
 
 function add() {
-  editing.value = null
-  editOpen.value = true
+  addOpen.value = true
 }
-function edit(s: Subscriber) {
-  editing.value = s
-  editOpen.value = true
-}
-function detail(s: Subscriber) {
+function openDrawer(s: Subscriber, mode: 'view' | 'edit' | 'renew') {
   currentId.value = s.id
+  detailMode.value = mode
   detailOpen.value = true
 }
+function edit(s: Subscriber) {
+  openDrawer(s, 'edit')
+}
+function detail(s: Subscriber) {
+  openDrawer(s, 'view')
+}
 function renew(s: Subscriber) {
-  currentId.value = s.id
-  renewOpen.value = true
+  openDrawer(s, 'renew')
 }
 function onSaved(s: Subscriber, created: boolean) {
   if (created)
@@ -170,9 +171,8 @@ defineExpose({ add })
       </div>
     </template>
   </div>
-  <SubscriberEditModal v-model:open="editOpen" :subscriber="editing" @saved="onSaved" />
-  <SubscriberDrawer v-model:open="detailOpen" :subscriber="current" @edit="current && edit(current)" @renew="renewOpen = true" />
-  <RenewModal v-model:open="renewOpen" :subscriber="current" />
+  <SubscriberEditModal v-model:open="addOpen" :subscriber="null" @saved="onSaved" />
+  <SubscriberDrawer v-model:open="detailOpen" v-model:mode="detailMode" :subscriber="current" />
 </template>
 
 <style scoped>

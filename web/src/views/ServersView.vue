@@ -19,7 +19,8 @@ import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
-import { inboundsOkText, isExitServer } from '@/utils/servers'
+import { serverDetailLocation, serverTestMessage, serverTestOk } from '@/utils/serverDetail'
+import { isExitServer } from '@/utils/servers'
 
 // v0.16: dialogs, drawers and the 离线安装包 card load on first use (smaller first paint)
 const AddRelayWizard = defineAsyncComponent(() => import('@/components/relays/AddRelayWizard.vue'))
@@ -27,14 +28,10 @@ const RelayBinariesCard = defineAsyncComponent(() => import('@/components/relays
 const RelayDeleteModal = defineAsyncComponent(() => import('@/components/relays/RelayDeleteModal.vue'))
 const RelayEditModal = defineAsyncComponent(() => import('@/components/relays/RelayEditModal.vue'))
 const RelayJobModal = defineAsyncComponent(() => import('@/components/relays/RelayJobModal.vue'))
-const RelayNodesDrawer = defineAsyncComponent(() => import('@/components/relays/RelayNodesDrawer.vue'))
 const AddServerWizard = defineAsyncComponent(() => import('@/components/servers/AddServerWizard.vue'))
 const AdoptLegacyModal = defineAsyncComponent(() => import('@/components/servers/AdoptLegacyModal.vue'))
-const EditProtocolsModal = defineAsyncComponent(() => import('@/components/servers/EditProtocolsModal.vue'))
 const ServerDeleteModal = defineAsyncComponent(() => import('@/components/servers/ServerDeleteModal.vue'))
-const ServerDetailDrawer = defineAsyncComponent(() => import('@/components/servers/ServerDetailDrawer.vue'))
 const ServerJobModal = defineAsyncComponent(() => import('@/components/servers/ServerJobModal.vue'))
-const ShareNodeModal = defineAsyncComponent(() => import('@/components/servers/ShareNodeModal.vue'))
 
 /** 我的服务器 (v0.9): self-hosted exits and 中转机 — one record per VPS. Replaces 中转机 (/relays redirects here). */
 const relaysStore = useRelaysStore()
@@ -127,17 +124,11 @@ const relayWizardOpen = ref(false)
 const current = ref<Relay | null>(null)
 const live = computed(() => (current.value ? relaysStore.byId(current.value.id) ?? current.value : null))
 const editOpen = ref(false)
-const protocolsOpen = ref(false)
-const detailOpen = ref(false)
-const detailTab = ref('overview')
-const nodesOpen = ref(false)
 const jobOpen = ref(false)
 const relayJobOpen = ref(false)
 const jobKind = ref<'deploy' | 'uninstall'>('deploy')
 const deleteOpen = ref(false)
 const relayDeleteOpen = ref(false)
-const shareOpen = ref(false)
-const shareNode = ref<{ id: number, name: string } | null>(null)
 const adoptOpen = ref(false)
 /** the next ServerJobModal deploy takes over an old install */
 const adoptDeploy = ref(false)
@@ -155,15 +146,11 @@ const seen = {
   wizard: opened(wizardOpen),
   relayWizard: opened(relayWizardOpen),
   edit: opened(editOpen),
-  protocols: opened(protocolsOpen),
-  detail: opened(detailOpen),
-  nodes: opened(nodesOpen),
   job: opened(jobOpen),
   relayJob: opened(relayJobOpen),
   adopt: opened(adoptOpen),
   delete: opened(deleteOpen),
   relayDelete: opened(relayDeleteOpen),
-  share: opened(shareOpen),
 }
 
 type Action = 'edit' | 'protocols' | 'detail' | 'info' | 'share' | 'nodes' | 'deploy' | 'uninstall' | 'remove' | 'adopt'
@@ -174,17 +161,13 @@ function act(r: Relay, which: Action) {
     case 'edit':
       editOpen.value = true
       break
+    // v0.18: details, 修改协议, 分享, 套餐与流量 and 选择经由它的节点 live on the server page
     case 'protocols':
-      protocolsOpen.value = true
-      break
     case 'detail':
     case 'info':
     case 'share':
-      detailTab.value = which === 'share' ? 'protocols' : which === 'info' ? 'info' : 'overview'
-      detailOpen.value = true
-      break
     case 'nodes':
-      nodesOpen.value = true
+      void router.push(serverDetailLocation(r.id, which))
       break
     case 'adopt':
       adoptOpen.value = true
@@ -204,11 +187,6 @@ function act(r: Relay, which: Action) {
   }
 }
 
-function openShare(id: number, name: string) {
-  shareNode.value = { id, name }
-  shareOpen.value = true
-}
-
 /** 接管旧安装 prepared: run the deploy with adoptLegacy (always the exit-server job modal) */
 function deployAdopt(s: Relay) {
   current.value = relaysStore.byId(s.id) ?? s
@@ -223,10 +201,6 @@ watch(jobOpen, (v) => {
   }
 })
 
-function deployAfterSave(s: Relay) {
-  act(s, 'deploy')
-}
-
 async function test(ids: number[]) {
   testing.value = new Set([...testing.value, ...ids])
   let ok = 0
@@ -234,28 +208,11 @@ async function test(ids: number[]) {
     try {
       const res = await serversApi.test(id)
       relaysStore.upsert(res.server ?? res.relay)
-      const fine = res.tcp.ok || (res.inbounds ?? []).some(i => i.delayMs >= 0)
-      if (fine)
+      if (serverTestOk(res))
         ok++
       if (ids.length === 1) {
-        const items = res.inbounds ?? []
-        if (items.length) {
-          const t = inboundsOkText(items)
-          if (items.every(i => i.delayMs >= 0))
-            feedback.message.success(`服务器正常：${t}`)
-          else if (items.some(i => i.delayMs >= 0))
-            feedback.message.warning(`部分可用：${t}`)
-          else feedback.message.error(`连不上：${items.find(i => i.error)?.error || res.tcp.error || '所有协议测速都失败了'}`)
-        }
-        else if (!res.tcp.ok) {
-          feedback.message.error(`连不上中转机：${res.tcp.error || '连接失败'}`)
-        }
-        else if (res.delay.ok) {
-          feedback.message.success(`中转机正常：经中转 ${res.delay.latencyMs} ms`)
-        }
-        else {
-          feedback.message.warning(`端口可连接，但经中转测速失败：${res.delay.error}`)
-        }
+        const m = serverTestMessage(res)
+        feedback.message[m.type](m.text)
       }
     }
     catch {}
@@ -354,22 +311,9 @@ async function test(ids: number[]) {
   <AddServerWizard v-if="seen.wizard.value" v-model:open="wizardOpen" @relay-only="relayWizardOpen = true" @manage="(r: Relay) => act(r, isExitServer(r) ? 'protocols' : 'edit')" />
   <AddRelayWizard v-if="seen.relayWizard.value" v-model:open="relayWizardOpen" />
   <RelayEditModal v-if="seen.edit.value" v-model:open="editOpen" :relay="live" />
-  <EditProtocolsModal v-if="seen.protocols.value" v-model:open="protocolsOpen" :server="live" @deploy="deployAfterSave" />
-  <ServerDetailDrawer
-    v-if="seen.detail.value"
-    v-model:open="detailOpen"
-    :server="live"
-    :tab="detailTab"
-    @protocols="protocolsOpen = true"
-    @deploy="live && act(live, 'deploy')"
-    @share="openShare"
-    @nodes="nodesOpen = true"
-  />
-  <RelayNodesDrawer v-if="seen.nodes.value" v-model:open="nodesOpen" :relay="live" />
   <ServerJobModal v-if="seen.job.value" v-model:open="jobOpen" :server="live" :kind="jobKind" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" />
   <AdoptLegacyModal v-if="seen.adopt.value" v-model:open="adoptOpen" :server="live" @deploy="deployAdopt" />
   <RelayJobModal v-if="seen.relayJob.value" v-model:open="relayJobOpen" :relay="live" :kind="jobKind" />
   <ServerDeleteModal v-if="seen.delete.value" v-model:open="deleteOpen" :server="live" />
   <RelayDeleteModal v-if="seen.relayDelete.value" v-model:open="relayDeleteOpen" :relay="live" />
-  <ShareNodeModal v-if="seen.share.value" v-model:open="shareOpen" :node-id="shareNode?.id ?? null" :node-name="shareNode?.name" />
 </template>

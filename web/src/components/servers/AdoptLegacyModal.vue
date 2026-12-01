@@ -2,12 +2,13 @@
 import type { AdoptResponse, Relay, RelayCredentials } from '@/api/types'
 import { computed, ref, watch } from 'vue'
 import { ApiError, relaysApi, serverExtrasApi } from '@/api'
-import CredentialsPrompt from '@/components/relays/CredentialsPrompt.vue'
+import CredentialsInline from '@/components/relays/CredentialsInline.vue'
 import RelayErrorAlert from '@/components/relays/RelayErrorAlert.vue'
 import ResponsiveDialog from '@/components/ui/ResponsiveDialog.vue'
 import { useRelaysStore } from '@/stores/relays'
 import { formatTime } from '@/utils/format'
 import { legacyBlockedText, legacyKindText } from '@/utils/servers'
+import { askAgain } from '@/utils/sshCredentials'
 
 /**
  * 接管旧安装 (v0.10): detect an old Trojan-script install over SSH → show what was found →
@@ -38,6 +39,8 @@ watch(open, (v) => {
   error.value = null
   email.value = ''
   held.value = null
+  promptOpen.value = false
+  promptError.value = ''
   void run(false)
 })
 
@@ -59,8 +62,9 @@ async function run(apply: boolean) {
   catch (e) {
     const err = e instanceof ApiError ? e : null
     if (err?.code === 'credentials_required') {
-      promptError.value = promptOpen.value ? err.message : ''
-      promptOpen.value = true
+      const next = askAgain(promptOpen.value, err.message)
+      promptError.value = next.error
+      promptOpen.value = next.asking
     }
     else {
       promptOpen.value = false
@@ -75,13 +79,15 @@ async function run(apply: boolean) {
   }
 }
 
-// closing the SSH prompt without credentials: stop waiting, offer 重试
-watch(promptOpen, (v) => {
-  if (!v && !busy.value && step.value === 'detect') {
+// 取消 on the inline SSH form (v0.18): stop waiting, offer 重试
+function onPromptCancel() {
+  promptOpen.value = false
+  promptError.value = ''
+  if (!busy.value && step.value === 'detect') {
     error.value = { code: '', error: '需要 SSH 登录信息才能检查服务器', hint: '' }
     step.value = 'found'
   }
-})
+}
 
 async function onPrompt(c: RelayCredentials, save: boolean) {
   held.value = c
@@ -109,7 +115,7 @@ function startDeploy() {
 <template>
   <ResponsiveDialog v-model:open="open" :title="`接管旧安装 · ${server?.name ?? ''}`" :width="600">
     <div class="sy-stack">
-      <div v-if="step === 'detect'" class="sy-row text-body-sm text-sy-muted py-6 justify-center">
+      <div v-if="step === 'detect' && !promptOpen" class="sy-row text-body-sm text-sy-muted py-6 justify-center">
         <a-spin size="small" /> 正在登录服务器查找旧的 Trojan 安装…
       </div>
 
@@ -163,17 +169,26 @@ function startDeploy() {
           </template>
         </a-alert>
       </template>
+
+      <CredentialsInline
+        v-if="promptOpen"
+        :relay="server"
+        action="继续"
+        :loading="busy"
+        :error="promptError"
+        @submit="onPrompt"
+        @cancel="onPromptCancel"
+      />
     </div>
-    <CredentialsPrompt v-model:open="promptOpen" :relay="server" action="继续" :loading="busy" :error="promptError" @submit="onPrompt" />
     <template #footer>
       <div class="flex justify-end gap-2">
         <a-button @click="open = false">
           {{ step === 'prepared' ? '稍后再说' : '取消' }}
         </a-button>
-        <a-button v-if="step === 'found' && !res" :loading="busy" @click="run(false)">
+        <a-button v-if="step === 'found' && !res && !promptOpen" :loading="busy" @click="run(false)">
           重试
         </a-button>
-        <a-button v-if="step === 'found' && res?.adoptable" type="primary" :loading="busy" :disabled="!emailOk" @click="run(true)">
+        <a-button v-if="step === 'found' && res?.adoptable && !promptOpen" type="primary" :loading="busy" :disabled="!emailOk" @click="run(true)">
           准备接管
         </a-button>
         <a-button v-if="step === 'prepared'" type="primary" @click="startDeploy">

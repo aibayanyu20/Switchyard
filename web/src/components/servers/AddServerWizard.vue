@@ -38,8 +38,8 @@ import GeneratedNodesList from './GeneratedNodesList.vue'
 import PortFirewallStep from './PortFirewallStep.vue'
 import ProtocolPicker from './ProtocolPicker.vue'
 import ServerInfoForm from './ServerInfoForm.vue'
-import SetDefaultExitModal from './SetDefaultExitModal.vue'
-import ShareNodeModal from './ShareNodeModal.vue'
+import DefaultExitPanel from './DefaultExitPanel.vue'
+import ShareNodePanel from './ShareNodePanel.vue'
 
 /**
  * 添加我的服务器 (v0.9): 用途 → 登录服务器 → 检查服务器 → 选择协议 → 端口与防火墙
@@ -522,14 +522,34 @@ async function retestExit() {
 }
 
 // ---- 完成 ----
-const shareOpen = ref(false)
-const shareNode = ref<{ id: number, name: string } | null>(null)
-function openShare(id: number, name: string) {
-  shareNode.value = { id, name }
-  shareOpen.value = true
-}
-const defaultOpen = ref(false)
+// v0.18: share and 设为默认出口 are shown inline on this step (no modal on top of the wizard)
 const generatedIds = computed(() => (liveExit.value?.inbounds ?? []).map(i => i.nodeId).filter((x): x is number => !!x))
+const shareChoices = computed(() => (liveExit.value?.inbounds ?? []).filter(i => !!i.nodeId).map(i => ({
+  value: i.nodeId!,
+  label: nodesStore.nodes.find(n => n.id === i.nodeId)?.name || i.nodeName || i.label,
+})))
+const sharePicked = ref<number | null>(null)
+/** the node whose share links are shown: the picked one, else the first generated node */
+const shareNodeId = computed(() => (sharePicked.value && generatedIds.value.includes(sharePicked.value) ? sharePicked.value : generatedIds.value[0] ?? null))
+const shareBox = useTemplateRef<HTMLElement>('shareBox')
+const defaultOpen = ref(false)
+const defaultBox = useTemplateRef<HTMLElement>('defaultBox')
+watch(open, () => {
+  sharePicked.value = null
+  defaultOpen.value = false
+})
+async function openShare(id: number) {
+  sharePicked.value = id
+  await nextTick()
+  shareBox.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+async function toggleDefault() {
+  defaultOpen.value = !defaultOpen.value
+  if (defaultOpen.value) {
+    await nextTick()
+    defaultBox.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+}
 
 function goRules() {
   open.value = false
@@ -813,8 +833,32 @@ const WIDTH = 820
           </div>
         </div>
         <GeneratedNodesList :server="liveExit" :results="exitResult?.inbounds" @share="openShare" />
+
+        <section v-if="shareNodeId" ref="shareBox" class="sy-done-sec" aria-label="分享节点">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-body font-500">
+              分享到手机或其他设备
+            </div>
+            <a-segmented
+              v-if="shareChoices.length > 1"
+              :value="shareNodeId"
+              :options="shareChoices"
+              size="small"
+              class="sy-done-seg"
+              @change="(v: unknown) => (sharePicked = Number(v))"
+            />
+          </div>
+          <ShareNodePanel :node-id="shareNodeId" compact />
+        </section>
+
+        <section v-if="defaultOpen && generatedIds.length" ref="defaultBox" class="sy-done-sec" aria-label="设为设备默认出口">
+          <div class="text-body font-500">
+            设为设备默认出口
+          </div>
+          <DefaultExitPanel :node-ids="generatedIds" @done="defaultOpen = false" @cancel="defaultOpen = false" />
+        </section>
         <div class="flex flex-wrap gap-2">
-          <a-button type="primary" :disabled="!generatedIds.length" @click="defaultOpen = true">
+          <a-button v-if="!defaultOpen" type="primary" :disabled="!generatedIds.length" @click="toggleDefault">
             设为设备默认出口
           </a-button>
           <a-button @click="goRules">
@@ -894,8 +938,6 @@ const WIDTH = 820
       </div>
     </template>
   </WizardShell>
-  <ShareNodeModal v-model:open="shareOpen" :node-id="shareNode?.id ?? null" :node-name="shareNode?.name" />
-  <SetDefaultExitModal v-model:open="defaultOpen" :node-ids="generatedIds" />
 </template>
 
 <style scoped>
@@ -922,6 +964,18 @@ const WIDTH = 820
   padding: 14px 16px;
   border-radius: var(--sy-radius-lg);
   background: var(--sy-ok-soft);
+}
+.sy-done-sec {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--sy-line);
+  border-radius: var(--sy-radius-lg);
+  min-width: 0;
+}
+.sy-done-seg {
+  max-width: 100%;
+  overflow-x: auto;
 }
 .sy-done-icon {
   font-size: 22px;

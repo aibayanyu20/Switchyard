@@ -133,6 +133,11 @@ export function useNav() {
   /** nav key of the current route (device detail → devices, node rules → nodes) */
   const active = computed(() => {
     const n = String(route.name ?? '')
+    // v0.18: server detail page → 我的服务器
+    if (n === 'server')
+      return 'servers'
+    if (n === 'rule-profile' || n === 'rule-profile-new')
+      return 'subscriptions'
     return n === 'device' ? 'devices' : n === 'node-rules' ? 'nodes' : n
   })
 

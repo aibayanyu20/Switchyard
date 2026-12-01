@@ -3,6 +3,7 @@ import type { RuleProfile } from '@/api/types'
 import { BranchesOutlined, PlusOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ruleProfilesApi } from '@/api'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
@@ -11,9 +12,9 @@ import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { confirm, feedback } from '@/utils/feedback'
 import { subTargetLabel } from '@/utils/subscriptions'
-import RuleProfileEditor from './RuleProfileEditor.vue'
 
-/** 规则方案 tab: which sites go direct / through which server, per subscriber. */
+/** 规则方案 tab: which sites go direct / through which server, per subscriber. v0.18: 新建 / 编辑 open the profile page. */
+const router = useRouter()
 const store = useSubscriptionsStore()
 const relays = useRelaysStore()
 const { profiles, subscribers } = storeToRefs(store)
@@ -42,15 +43,11 @@ const names = { server: (id: number) => relays.byId(id)?.name, ext: store.extNam
 /** v0.17: group:<id> targets resolve against that profile's own groups */
 const namesOf = (p: RuleProfile) => ({ ...names, group: (id: number) => (p.groups ?? []).find(g => g.id === id)?.name })
 
-const editorOpen = ref(false)
-const editing = ref<RuleProfile | null>(null)
 function add() {
-  editing.value = null
-  editorOpen.value = true
+  void router.push({ name: 'rule-profile-new' })
 }
 function edit(p: RuleProfile) {
-  editing.value = p
-  editorOpen.value = true
+  void router.push({ name: 'rule-profile', params: { id: p.id } })
 }
 function onSaved() {
   void store.loadProfiles()
@@ -85,9 +82,9 @@ defineExpose({ add })
       </template>
     </EmptyState>
     <div v-else class="grid gap-3">
-      <SectionCard v-for="p in profiles" :key="p.id" :title="p.name">
+      <SectionCard v-for="p in profiles" :key="p.id" :title="p.name" class="sy-rpp-card" @click="edit(p)">
         <template #extra>
-          <div class="flex gap-1">
+          <div class="flex gap-1" @click.stop>
             <a-button size="small" @click="edit(p)">
               编辑
             </a-button>
@@ -114,5 +111,9 @@ defineExpose({ add })
       </div>
     </div>
   </div>
-  <RuleProfileEditor v-model:open="editorOpen" :profile="editing" @saved="onSaved" />
 </template>
+
+<style scoped>
+.sy-rpp-card { cursor: pointer; }
+.sy-rpp-card:hover { border-color: var(--sy-line-strong); }
+</style>

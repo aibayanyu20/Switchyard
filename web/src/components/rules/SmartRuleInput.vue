@@ -6,6 +6,7 @@ import { computed, ref, useTemplateRef } from 'vue'
 import ActionPicker from './ActionPicker.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { smartInitialOutbound } from '@/utils/layers'
+import { useExitAdapter } from '@/utils/ruleExit'
 import { COND_META } from '@/utils/ruleTree'
 import { describeRule, geoipName, geositeName } from '@/utils/rules'
 import { classify, itemsToMatch, mixWarning } from '@/utils/smartInput'
@@ -24,12 +25,14 @@ const props = defineProps<{
 const emit = defineEmits<{ add: [rule: Rule], advanced: [match: RuleMatch | null, outbound: OutboundRef] }>()
 
 const nodesStore = useNodesStore()
+/** v0.18: null = OutboundRef exits; the 规则方案 page provides its own (picker, sentence, start value) */
+const exit = useExitAdapter()
 
 const text = ref('')
 const chosen = ref<OutboundRef>()
 /** a node by default (people usually add a site because it should go through the proxy) */
 const outbound = computed<OutboundRef | undefined>({
-  get: () => chosen.value ?? smartInitialOutbound(props.context ?? 'device', props.defaultOutbound, nodesStore.preferredRef),
+  get: () => chosen.value ?? (exit ? exit.initial as OutboundRef : smartInitialOutbound(props.context ?? 'device', props.defaultOutbound, nodesStore.preferredRef)),
   set: (v) => { chosen.value = v },
 })
 
@@ -45,7 +48,7 @@ const items = computed(() => parsed.value.items)
 const hints = computed(() => [...new Set(items.value.map(i => i.hint).filter((h): h is string => !!h))])
 const warning = computed(() => mixWarning(items.value))
 const preview = computed(() => items.value.length && outbound.value
-  ? describeRule({ match: itemsToMatch(items.value), outbound: outbound.value }, nodesStore.label)
+  ? exit ? exit.describe(itemsToMatch(items.value), outbound.value) : describeRule({ match: itemsToMatch(items.value), outbound: outbound.value }, nodesStore.label)
   : '')
 
 function chipExtra(category: string, value: string): string {
@@ -128,7 +131,11 @@ const examples = ['openai.com', 'https://github.com', '192.168.1.0/24', '8000-90
     </div>
 
     <div class="sy-smart-act">
-      <ActionPicker v-model:value="outbound" :context="context" :default-outbound="defaultOutbound" />
+      <!-- v0.18 #action: the exit picker (slot props value / update); default = ActionPicker -->
+      <slot name="action" :value="outbound" :update="(v: OutboundRef | undefined) => (outbound = v)">
+        <component :is="exit.picker" v-if="exit" v-model:value="outbound" />
+        <ActionPicker v-else v-model:value="outbound" :context="context" :default-outbound="defaultOutbound" />
+      </slot>
       <a-button type="primary" :disabled="!canAdd" @click="add">
         <template #icon>
           <PlusOutlined />

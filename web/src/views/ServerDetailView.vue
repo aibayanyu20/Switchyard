@@ -1,0 +1,683 @@
+<script setup lang="ts">
+import type { Relay, ServerExtras, ServerInfo } from '@/api/types'
+import type { QuotaFormValue } from '@/utils/traffic'
+import { CloudServerOutlined, EllipsisOutlined } from '@antdv-next/icons'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ApiError, serverExtrasApi, serversApi } from '@/api'
+import RelayDeleteModal from '@/components/relays/RelayDeleteModal.vue'
+import RelayEditModal from '@/components/relays/RelayEditModal.vue'
+import WizardNodesStep from '@/components/relays/WizardNodesStep.vue'
+import AdoptLegacyModal from '@/components/servers/AdoptLegacyModal.vue'
+import ExitDnsField from '@/components/servers/ExitDnsField.vue'
+import GeneratedNodesList from '@/components/servers/GeneratedNodesList.vue'
+import ProtocolsEditor from '@/components/servers/detail/ProtocolsEditor.vue'
+import ServerJobSection from '@/components/servers/detail/ServerJobSection.vue'
+import ServerDeleteModal from '@/components/servers/ServerDeleteModal.vue'
+import ServerInfoForm from '@/components/servers/ServerInfoForm.vue'
+import ShareNodeModal from '@/components/servers/ShareNodeModal.vue'
+import TrafficQuotaForm from '@/components/traffic/TrafficQuotaForm.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import LatencyBadge from '@/components/ui/LatencyBadge.vue'
+import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import LoadError from '@/components/ui/LoadError.vue'
+import PageHeader from '@/components/ui/PageHeader.vue'
+import SectionCard from '@/components/ui/SectionCard.vue'
+import { useLeaveGuard } from '@/composables/useLeaveGuard'
+import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
+import { useStatusStore } from '@/stores/status'
+import { exitDnsLabel } from '@/utils/exitDns'
+import { feedback } from '@/utils/feedback'
+import { formatTime } from '@/utils/format'
+import { formatFingerprint, nodesViaRelay, relayCardState, relayDisplayAddress } from '@/utils/relay'
+import { sectionFromQuery, serverDeployLabel, serverTestMessage } from '@/utils/serverDetail'
+import { emptyServerInfo, expiryBadge } from '@/utils/serverInfo'
+import { hasRelayRole, isExitServer, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips } from '@/utils/servers'
+import { quotaFormOf, quotaFormProblem } from '@/utils/traffic'
+
+/**
+ * v0.18 服务器详情 as a page (was ServerDetailDrawer + EditProtocolsModal / ServerJobModal /
+ * RelayNodesDrawer on top of it). 部署, 出口协议 (inline edit), 中转 (inline node picker),
+ * 概况, 设置, 套餐与流量. Deep links: ?section=protocols|relay|info|deploy, ?edit=protocols, ?pick=nodes.
+ */
+const props = defineProps<{ id: number }>()
+
+const route = useRoute()
+const router = useRouter()
+const relaysStore = useRelaysStore()
+const nodesStore = useNodesStore()
+const statusStore = useStatusStore()
+
+// ---- load + 15 s refresh (same cadence as the list) ----
+const loadError = ref<string | null>(null)
+const reloading = ref(false)
+async function reload() {
+  reloading.value = true
+  try {
+    await relaysStore.load()
+    loadError.value = null
+  }
+  catch (e) {
+    loadError.value = e instanceof Error ? e.message : String(e)
+  }
+  finally {
+    reloading.value = false
+  }
+}
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => {
+  if (!relaysStore.loaded)
+    void reload()
+  else void relaysStore.refresh(props.id)
+  void nodesStore.ensure()
+  timer = setInterval(() => void reload(), 15_000)
+})
+onBeforeUnmount(() => timer && clearInterval(timer))
+
+const s = computed<Relay | undefined>(() => relaysStore.byId(props.id))
+const notFound = computed(() => relaysStore.loaded && !s.value)
+// deleted here (删除 / 卸载并删除): back to the list
+const seenServer = ref(false)
+watch(s, (v) => {
+  if (v)
+    seenServer.value = true
+  else if (seenServer.value && relaysStore.loaded)
+    void router.replace({ name: 'servers' })
+}, { immediate: true })
+
+const exit = computed(() => (s.value ? isExitServer(s.value) : false))
+const relayRole = computed(() => (s.value ? hasRelayRole(s.value) && s.value.roleRelay !== false : false))
+const busyJob = computed(() => !!s.value?.activeJobId)
+const state = computed(() => (s.value ? relayCardState(s.value) : null))
+const chips = computed(() => (s.value ? serverRoleChips(s.value) : []))
+const expiry = computed(() => expiryBadge(s.value?.info))
+const chained = computed(() => (s.value ? nodesViaRelay(nodesStore.nodes, s.value.id).filter(n => n.serverId !== s.value!.id) : []))
+const viaChoices = computed(() => relaysStore.relays
+  .filter(r => s.value && r.id !== s.value.id && hasRelayRole(r))
+  .map(r => ({ value: r.id, label: `${r.name}（${relayCardState(r).pill}）` })))
+
+// ---- small patches (switches, 经过哪台中转, 出口 DNS) ----
+const busy = ref('')
+const error = ref<{ code: string, error: string } | null>(null)
+function errorOf(e: unknown) {
+  return { code: e instanceof ApiError ? e.code : '', error: e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e) }
+}
+async function patch(what: string, body: Parameters<typeof serversApi.update>[1]) {
+  if (!s.value)
+    return
+  busy.value = what
+  error.value = null
+  try {
+    const res = await serversApi.update(s.value.id, body)
+    relaysStore.upsert(res.server)
+    if ('viaRelayId' in body || 'roleRelay' in body)
+      void nodesStore.load()
+  }
+  catch (e) {
+    error.value = errorOf(e)
+  }
+  finally {
+    busy.value = ''
+  }
+}
+
+// drafts reset on another server only: the store re-polls with fresh objects every 15 s
+const dnsDraft = ref('')
+const dnsField = ref<InstanceType<typeof ExitDnsField> | null>(null)
+const dnsDirty = computed(() => !!s.value && dnsDraft.value.trim() !== (s.value.exitDns ?? ''))
+async function saveDns() {
+  if (dnsField.value?.problem)
+    return
+  const v = dnsDraft.value.trim()
+  await patch('dns', { exitDns: v })
+  if (!error.value)
+    dnsDraft.value = v
+}
+
+// ---- 套餐与流量: 购买与到期 (v0.11) ----
+const infoDraft = ref<ServerInfo>(emptyServerInfo())
+const infoSaved = ref(false)
+const savedInfoJson = computed(() => JSON.stringify({ ...emptyServerInfo(), ...(s.value?.info ?? {}) }))
+function resetInfo() {
+  infoDraft.value = { ...emptyServerInfo(), ...(s.value?.info ?? {}) }
+}
+const infoDirty = computed(() => !!s.value && JSON.stringify(infoDraft.value) !== savedInfoJson.value)
+async function saveInfo() {
+  if (!s.value)
+    return
+  busy.value = 'info'
+  error.value = null
+  try {
+    const res = await serversApi.saveInfo(s.value.id, infoDraft.value)
+    relaysStore.upsert(res.server)
+    infoDraft.value = { ...emptyServerInfo(), ...(res.server.info ?? {}) }
+    infoSaved.value = true
+  }
+  catch (e) {
+    error.value = errorOf(e)
+  }
+  finally {
+    busy.value = ''
+  }
+}
+
+// ---- 流量额度 (v0.16 server extras) ----
+const extras = ref<ServerExtras | null>(null)
+const quotaDraft = ref<QuotaFormValue>(quotaFormOf(null))
+const quotaSavedJson = ref(JSON.stringify(quotaDraft.value))
+const quotaSaved = ref(false)
+const quotaLoadFailed = ref(false)
+const quotaDirty = computed(() => JSON.stringify(quotaDraft.value) !== quotaSavedJson.value)
+const quotaProblem = computed(() => quotaFormProblem(quotaDraft.value))
+async function loadQuota(id: number) {
+  extras.value = null
+  quotaSaved.value = false
+  quotaLoadFailed.value = false
+  quotaDraft.value = quotaFormOf(null)
+  quotaSavedJson.value = JSON.stringify(quotaDraft.value)
+  try {
+    const all = await serverExtrasApi.list()
+    if (props.id !== id)
+      return
+    extras.value = all?.[String(id)] ?? null
+    quotaDraft.value = quotaFormOf(extras.value)
+    quotaSavedJson.value = JSON.stringify(quotaDraft.value)
+  }
+  catch {
+    quotaLoadFailed.value = true
+  }
+}
+async function saveQuota() {
+  if (!s.value || quotaProblem.value)
+    return
+  busy.value = 'quota'
+  error.value = null
+  try {
+    const saved = await serverExtrasApi.save(s.value.id, {
+      trafficQuotaGb: quotaDraft.value.quotaGb,
+      trafficResetDay: quotaDraft.value.resetDay,
+      trafficMode: quotaDraft.value.trafficMode,
+      warnPercents: quotaDraft.value.warnPercents,
+    })
+    extras.value = saved ?? extras.value
+    quotaDraft.value = quotaFormOf(saved ?? quotaDraft.value)
+    quotaSavedJson.value = JSON.stringify(quotaDraft.value)
+    quotaSaved.value = true
+  }
+  catch (e) {
+    error.value = errorOf(e)
+  }
+  finally {
+    busy.value = ''
+  }
+}
+
+// first time the record is known for this id (and on another id): fill the drafts
+watch([() => props.id, () => !!s.value], ([id, has], old) => {
+  if (!has || (old && old[0] === id && old[1]))
+    return
+  dnsDraft.value = s.value?.exitDns ?? ''
+  resetInfo()
+  infoSaved.value = false
+  void loadQuota(id)
+}, { immediate: true })
+
+// ---- 出口协议: inline edit ----
+const editingProtocols = ref(false)
+const protocolsEditor = useTemplateRef<InstanceType<typeof ProtocolsEditor>>('protocolsEditor')
+const jobSection = useTemplateRef<InstanceType<typeof ServerJobSection>>('jobSection')
+function onProtocolsSaved(saved: Relay, deploy: boolean) {
+  editingProtocols.value = false
+  if (deploy) {
+    startJob('deploy', { confirmed: true })
+  }
+  else {
+    if (saved.pendingDeploy)
+      feedback.message.info('已保存。点「立即部署」后生效')
+    else feedback.message.success('已保存')
+    scrollTo('protocols')
+  }
+}
+
+// ---- 中转: 选择经由它的节点 inline ----
+const pickingNodes = ref(false)
+function onNodesDone(count: number) {
+  pickingNodes.value = false
+  feedback.message.success(count ? `已设置 ${count} 个节点经由它` : '已保存')
+}
+
+// ---- 部署 / 卸载 inline ----
+function startJob(kind: 'deploy' | 'uninstall', opts: { adoptLegacy?: boolean, confirmed?: boolean } = {}) {
+  jobSection.value?.start(kind, opts)
+  scrollTo('deploy')
+}
+
+// ---- 检测 ----
+const testing = ref(false)
+async function test() {
+  if (!s.value)
+    return
+  testing.value = true
+  try {
+    const res = await serversApi.test(s.value.id)
+    relaysStore.upsert(res.server ?? res.relay)
+    const m = serverTestMessage(res)
+    feedback.message[m.type](m.text)
+  }
+  catch {}
+  finally {
+    testing.value = false
+  }
+  void nodesStore.load()
+  void statusStore.load()
+}
+
+// ---- single dialogs from the page ----
+const editOpen = ref(false)
+/** RelayEditModal fills its form with an immediate watch: mount it on first use only */
+const editSeen = ref(false)
+watch(editOpen, (v) => {
+  if (v)
+    editSeen.value = true
+})
+const adoptOpen = ref(false)
+const deleteOpen = ref(false)
+const shareOpen = ref(false)
+const shareNode = ref<{ id: number, name: string } | null>(null)
+function openShare(id: number, name: string) {
+  shareNode.value = { id, name }
+  shareOpen.value = true
+}
+/** phones: PageHeader already folds #extra into its own ⋯ popover, so the menu is a flat button list there */
+const mobile = useMediaQuery('(max-width: 767px)')
+const menuItems = computed(() => [
+  { key: 'edit', label: '编辑登录信息', disabled: busyJob.value },
+  { key: 'adopt', label: '接管旧安装', disabled: busyJob.value },
+  { key: 'uninstall', label: '卸载服务', disabled: busyJob.value || !s.value?.deployedAt },
+  { type: 'divider' as const },
+  { key: 'remove', label: '删除', danger: true, disabled: busyJob.value },
+])
+function onMenu({ key }: { key: string | number }) {
+  switch (key) {
+    case 'edit':
+      editOpen.value = true
+      break
+    case 'adopt':
+      adoptOpen.value = true
+      break
+    case 'uninstall':
+      startJob('uninstall')
+      break
+    case 'remove':
+      deleteOpen.value = true
+  }
+}
+
+// ---- deep links / scrolling ----
+const flashing = ref('')
+function scrollTo(section: string, tries = 10) {
+  void nextTick(() => {
+    const el = document.getElementById(`sec-${section}`)
+    if (!el) {
+      // still entering (route transition): try again shortly
+      if (tries > 0)
+        setTimeout(() => scrollTo(section, tries - 1), 100)
+      return
+    }
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    flashing.value = ''
+    requestAnimationFrame(() => (flashing.value = section))
+  })
+}
+let deepLinked = false
+watch(s, (v) => {
+  if (!v || deepLinked)
+    return
+  deepLinked = true
+  const q = route.query
+  if (q.edit === 'protocols')
+    editingProtocols.value = true
+  if (q.pick === 'nodes' && hasRelayRole(v))
+    pickingNodes.value = true
+  const sec = sectionFromQuery(q.section)
+  // drop the one-shot params first: the replace itself scrolls to the top (router scrollBehavior)
+  const cleaned = q.edit || q.pick || q.section
+    ? router.replace({ query: { ...q, edit: undefined, pick: undefined, section: undefined } })
+    : Promise.resolve()
+  // the router applies its scroll after a tick: scroll on the next frame
+  void cleaned.then(() => sec && requestAnimationFrame(() => scrollTo(sec)))
+}, { immediate: true })
+
+// ---- leave guard ----
+const dirty = computed(() => (editingProtocols.value && !!protocolsEditor.value?.dirty) || infoDirty.value || dnsDirty.value || quotaDirty.value)
+const { confirmDiscard } = useLeaveGuard(dirty)
+async function cancelProtocols() {
+  if (protocolsEditor.value?.dirty && !(await confirmDiscard()))
+    return
+  editingProtocols.value = false
+}
+</script>
+
+<template>
+  <PageHeader :title="s?.name ?? '服务器详情'" :sub="s ? serverDisplayAddress(s) : undefined" :back="{ name: 'servers' }">
+    <template v-if="s" #primary>
+      <a-button type="primary" :disabled="busyJob || jobSection?.mode === 'run'" @click="startJob('deploy')">
+        {{ serverDeployLabel(s) }}
+      </a-button>
+    </template>
+    <template v-if="s" #extra>
+      <a-button :loading="testing" :disabled="!s.deployedAt || busyJob" @click="test">
+        检测
+      </a-button>
+      <a-dropdown v-if="!mobile" :menu="{ items: menuItems, onClick: onMenu }" :trigger="['click']" placement="bottomRight">
+        <a-button aria-label="服务器操作">
+          <template #icon>
+            <EllipsisOutlined />
+          </template>
+        </a-button>
+      </a-dropdown>
+      <template v-else>
+        <template v-for="it in menuItems" :key="it.key ?? 'divider'">
+          <a-button v-if="it.key" block :danger="it.key === 'uninstall' || it.key === 'remove'" :disabled="it.disabled" @click="onMenu({ key: it.key })">
+            {{ it.label }}
+          </a-button>
+        </template>
+      </template>
+    </template>
+  </PageHeader>
+
+  <div class="sy-sv">
+    <LoadError v-if="loadError && !relaysStore.loaded" title="服务器加载失败" :message="loadError" :loading="reloading" @retry="reload" />
+    <ListSkeleton v-else-if="!relaysStore.loaded" :rows="3" />
+    <EmptyState
+      v-else-if="notFound"
+      framed
+      :icon="CloudServerOutlined"
+      title="找不到这台服务器"
+      description="它可能已经被删除了"
+    >
+      <template #action>
+        <a-button type="primary" @click="router.push({ name: 'servers' })">
+          回到我的服务器
+        </a-button>
+      </template>
+    </EmptyState>
+
+    <template v-else-if="s">
+      <div class="sy-sv-chips">
+        <span v-if="state" class="sy-chip" :class="state.status === 'ok' ? 'sy-chip-ok' : state.status === 'warn' ? 'sy-chip-warn' : state.status === 'bad' ? 'sy-chip-bad' : ''">{{ state.pill }}</span>
+        <span v-for="c in chips" :key="c" class="sy-chip sy-chip-accent">{{ c }}</span>
+        <span v-if="s.viaRelayName" class="sy-chip sy-chip-signal">经由 {{ s.viaRelayName }}</span>
+        <span v-if="s.upgradeAvailable" class="sy-chip sy-chip-signal">有新版本</span>
+        <span v-if="expiry" class="sy-chip" :class="expiry.tone === 'bad' ? 'sy-chip-bad' : expiry.tone === 'warn' ? 'sy-chip-warn' : ''">{{ expiry.text }}</span>
+      </div>
+      <div v-if="(s.pendingDeploy && s.deployedAt && jobSection?.mode !== 'run') || error" class="sy-stack">
+        <a-alert v-if="s.pendingDeploy && s.deployedAt && jobSection?.mode !== 'run'" type="warning" show-icon title="有改动未部署">
+          <template #action>
+            <a-button size="small" type="primary" :disabled="busyJob" @click="startJob('deploy', { confirmed: true })">
+              立即部署
+            </a-button>
+          </template>
+        </a-alert>
+        <a-alert v-if="error" type="error" show-icon :title="error.error" :description="serverErrorHelp(error.code) || undefined" closable @close="error = null" />
+      </div>
+
+      <div class="sy-sv-grid">
+        <div class="sy-sv-main">
+          <!-- 部署 -->
+          <SectionCard id="sec-deploy" title="部署" :class="{ 'sy-focus-flash': flashing === 'deploy' }">
+            <ServerJobSection ref="jobSection" :server="s" />
+          </SectionCard>
+
+          <!-- 出口协议 -->
+          <SectionCard
+            id="sec-protocols"
+            title="出口协议"
+            :description="editingProtocols ? '改完点「保存并部署」，或先只保存' : exit ? '每个协议生成一个节点，可以分享给别人' : '还没有出口协议，现在只做中转'"
+            :class="{ 'sy-focus-flash': flashing === 'protocols' }"
+          >
+            <template v-if="!editingProtocols" #extra>
+              <a-button size="small" :disabled="busyJob" @click="editingProtocols = true">
+                {{ exit ? '修改协议' : '添加出口协议' }}
+              </a-button>
+            </template>
+            <ProtocolsEditor v-if="editingProtocols" ref="protocolsEditor" :server="s" @cancel="cancelProtocols" @saved="onProtocolsSaved" />
+            <div v-else-if="exit" class="grid gap-4">
+              <GeneratedNodesList :server="s" @share="openShare" />
+              <div class="grid gap-1.5">
+                <div class="text-body font-500">
+                  经过哪台中转
+                </div>
+                <div class="text-caption text-sy-muted">
+                  选了中转机后，生成的节点会先连到中转机，再由它连到这台服务器。立即生效，不需要重新部署。
+                </div>
+                <a-select
+                  :value="s.viaRelayId ?? 0"
+                  class="w-full"
+                  :loading="busy === 'via'"
+                  :options="[{ value: 0, label: '不经过中转（直接连接）' }, ...viaChoices]"
+                  @update:value="(v: any) => patch('via', { viaRelayId: v ? Number(v) : null })"
+                />
+              </div>
+            </div>
+            <div v-else class="text-body-sm text-sy-muted">
+              添加协议后，这台服务器就能直接当出口用。
+            </div>
+          </SectionCard>
+
+          <!-- 中转 -->
+          <SectionCard id="sec-relay" title="中转" :class="{ 'sy-focus-flash': flashing === 'relay' }">
+            <div class="grid gap-4">
+              <div class="sy-row justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-body font-500">
+                    中转功能
+                  </div>
+                  <div class="text-caption text-sy-muted">
+                    开启后可以让你的其它节点经由这台服务器连接（SS2022，占用一个端口）。改动后需要重新部署。
+                  </div>
+                </div>
+                <a-switch
+                  :checked="relayRole"
+                  :disabled="!exit"
+                  :loading="busy === 'role'"
+                  aria-label="中转功能"
+                  @change="(v: any) => patch('role', { roleRelay: !!v })"
+                />
+              </div>
+              <template v-if="relayRole">
+                <div class="text-body-sm">
+                  中转地址：<span class="mono">{{ s.listenPort ? relayDisplayAddress(s) : '部署后分配端口' }}</span>
+                </div>
+                <div class="sy-row text-body-sm text-sy-muted">
+                  经中转延迟 <LatencyBadge :ms="s.deployedAt ? s.lastDelayMs : null" />
+                </div>
+                <template v-if="!pickingNodes">
+                  <div class="text-body-sm">
+                    {{ chained.length ? `${chained.length} 个节点经由它：${chained.slice(0, 5).map(n => n.name).join('、')}${chained.length > 5 ? '…' : ''}` : '还没有节点经由它' }}
+                  </div>
+                  <div>
+                    <a-button @click="pickingNodes = true">
+                      选择经由它的节点
+                    </a-button>
+                  </div>
+                </template>
+                <div v-else class="sy-sv-picker">
+                  <div class="text-body font-500 mb-2">
+                    选择经由「{{ s.name }}」的节点
+                  </div>
+                  <WizardNodesStep :relay="s" skip-text="取消" @skip="pickingNodes = false" @done="onNodesDone" />
+                </div>
+              </template>
+            </div>
+          </SectionCard>
+        </div>
+
+        <div class="sy-sv-side">
+          <!-- 概况 -->
+          <SectionCard id="sec-overview" title="概况" :class="{ 'sy-focus-flash': flashing === 'overview' }">
+            <a-descriptions :column="1" size="small" bordered>
+              <a-descriptions-item label="地址">
+                <span class="mono sy-break">{{ serverDisplayAddress(s) }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="SSH">
+                <span class="mono sy-break">{{ s.sshUser }}@{{ s.host }}:{{ s.sshPort }}</span>
+                <span class="text-sy-faint">{{ s.hasCredentials ? '（已保存凭据）' : '（未保存凭据）' }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="指纹">
+                <span class="mono sy-break text-caption">{{ formatFingerprint(s.hostKeyFingerprint) }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="系统">
+                {{ [s.os, s.arch].filter(Boolean).join(' · ') || '—' }}<span v-if="s.singBoxVersion" class="mono">，sing-box {{ s.singBoxVersion }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item label="部署时间">
+                {{ s.deployedAt ? formatTime(s.deployedAt) : '未部署' }}
+              </a-descriptions-item>
+            </a-descriptions>
+            <a-alert v-if="s.securityGroupPorts" type="info" show-icon class="mt-3" :title="securityGroupAlert(s.securityGroupPorts)" />
+          </SectionCard>
+
+          <!-- 设置 -->
+          <SectionCard id="sec-settings" title="设置" description="下次部署时生效" :class="{ 'sy-focus-flash': flashing === 'settings' }">
+            <div class="grid gap-4">
+              <div class="sy-row justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-body font-500">
+                    自动放行服务器防火墙端口
+                  </div>
+                  <div class="text-caption text-sy-muted">
+                    ufw / firewalld
+                  </div>
+                </div>
+                <a-switch :checked="s.firewallAuto ?? true" :loading="busy === 'fw'" aria-label="自动放行服务器防火墙端口" @change="(v: any) => patch('fw', { firewallAuto: !!v })" />
+              </div>
+              <div v-if="exit" class="sy-row justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-body font-500">
+                    允许访问服务器所在的内网
+                  </div>
+                  <div class="text-caption text-sy-muted">
+                    一般不需要；关闭更安全
+                  </div>
+                </div>
+                <a-switch :checked="!!s.exitAllowPrivate" :loading="busy === 'priv'" aria-label="允许访问服务器所在的内网" @change="(v: any) => patch('priv', { exitAllowPrivate: !!v })" />
+              </div>
+              <div v-if="exit" class="grid gap-2">
+                <div class="min-w-0">
+                  <div class="text-body font-500">
+                    出口 DNS
+                  </div>
+                  <div class="text-caption text-sy-muted">
+                    这台服务器访问网站时用哪个 DNS 解析域名。现在：{{ exitDnsLabel(s.exitDns) }}
+                  </div>
+                </div>
+                <ExitDnsField ref="dnsField" v-model="dnsDraft" :disabled="busy === 'dns'" />
+                <div v-if="dnsDirty" class="sy-row gap-2">
+                  <a-button type="primary" size="small" :loading="busy === 'dns'" :disabled="!!dnsField?.problem" @click="saveDns">
+                    保存
+                  </a-button>
+                  <a-button size="small" :disabled="busy === 'dns'" @click="dnsDraft = s.exitDns ?? ''">
+                    撤销修改
+                  </a-button>
+                </div>
+              </div>
+            </div>
+          </SectionCard>
+
+          <!-- 套餐与流量 -->
+          <SectionCard id="sec-info" title="套餐与流量" description="只给你自己看的记录，改了不需要重新部署" :class="{ 'sy-focus-flash': flashing === 'info' }">
+            <div class="grid gap-4">
+              <ServerInfoForm v-model:info="infoDraft" compact />
+              <div class="sy-row flex-wrap gap-2">
+                <a-button type="primary" :loading="busy === 'info'" :disabled="!infoDirty" @click="saveInfo">
+                  保存
+                </a-button>
+                <a-button v-if="infoDirty" @click="resetInfo">
+                  撤销修改
+                </a-button>
+                <span v-if="infoSaved && !infoDirty" class="text-caption text-sy-ok">已保存</span>
+                <a v-if="s.info?.renewUrl" :href="s.info.renewUrl" target="_blank" rel="noopener noreferrer" class="text-body-sm ml-auto">去续费 ↗</a>
+              </div>
+
+              <a-divider class="my-1!" />
+              <div class="grid gap-3">
+                <div>
+                  <div class="text-body font-500">
+                    流量额度
+                  </div>
+                  <div class="text-caption text-sy-muted">
+                    VPS 每月限流量时填上，快用完会提醒你。改了立即生效。
+                  </div>
+                </div>
+                <a-alert v-if="quotaLoadFailed" type="warning" show-icon title="读取流量额度失败" />
+                <a-alert v-else-if="extras && !extras.statsEnabled" type="info" show-icon title="这台服务器没开「用量统计」" description="开启后（在 流量与用量 › 服务器 里）才统计它的流量；额度可以先填好。" />
+                <TrafficQuotaForm v-model="quotaDraft" compact />
+                <div class="sy-row flex-wrap gap-2">
+                  <a-button type="primary" :loading="busy === 'quota'" :disabled="!quotaDirty || !!quotaProblem || quotaLoadFailed" @click="saveQuota">
+                    保存流量额度
+                  </a-button>
+                  <span v-if="quotaSaved && !quotaDirty" class="text-caption text-sy-ok">已保存</span>
+                  <RouterLink :to="{ name: 'usage', query: { tab: 'servers' } }" class="text-body-sm ml-auto">
+                    查看本期流量 ›
+                  </RouterLink>
+                </div>
+              </div>
+            </div>
+          </SectionCard>
+        </div>
+      </div>
+
+      <!-- single small dialogs from the page (always mounted: they reset on open) -->
+      <RelayEditModal v-if="editSeen" v-model:open="editOpen" :relay="s" />
+      <AdoptLegacyModal v-model:open="adoptOpen" :server="s" @deploy="startJob('deploy', { adoptLegacy: true, confirmed: true })" />
+      <ServerDeleteModal v-if="exit" v-model:open="deleteOpen" :server="s" />
+      <RelayDeleteModal v-else v-model:open="deleteOpen" :relay="s" />
+      <ShareNodeModal v-model:open="shareOpen" :node-id="shareNode?.id ?? null" :node-name="shareNode?.name" />
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.sy-sv {
+  width: 100%;
+  max-width: 1280px;
+  margin-inline: auto;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.sy-sv-grid {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+.sy-sv-main,
+.sy-sv-side {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+@media (min-width: 1100px) {
+  .sy-sv-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 380px);
+  }
+}
+/* deep links land below the sticky phone header */
+.sy-sv :deep([id^='sec-']) { scroll-margin-top: 72px; }
+.sy-sv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.sy-sv-chips:empty { display: none; }
+.sy-sv-picker {
+  padding: 12px;
+  border: 1px solid var(--sy-line);
+  border-radius: var(--sy-radius-lg);
+  min-width: 0;
+}
+</style>

@@ -11,6 +11,7 @@ import { useNodesStore } from '@/stores/nodes'
 import { relativeTime } from '@/utils/cards'
 import { formatBytes, formatTime } from '@/utils/format'
 import { relayCardState } from '@/utils/relay'
+import { serverDeployLabel } from '@/utils/serverDetail'
 import { expiryBadge } from '@/utils/serverInfo'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChips } from '@/utils/servers'
 import { levelTone, modeSuffix, quotaLevelFor, warnPercentsOf } from '@/utils/traffic'
@@ -52,13 +53,7 @@ const { job, cancel } = useRelayJob(toRef(() => props.server.activeJobId))
 const busy = computed(() => !!props.server.activeJobId)
 const pending = computed(() => !!props.server.pendingDeploy && deployed.value)
 
-const deployLabel = computed(() => {
-  if (!deployed.value)
-    return exit.value ? '继续部署' : '部署'
-  if (pending.value)
-    return '立即部署'
-  return props.server.upgradeAvailable ? '升级' : '重新部署'
-})
+const deployLabel = computed(() => serverDeployLabel(props.server))
 
 const protocols = computed(() => (props.server.inbounds ?? []).map((ib) => {
   const n = ib.nodeId ? nodesStore.nodes.find(x => x.id === ib.nodeId) : undefined
