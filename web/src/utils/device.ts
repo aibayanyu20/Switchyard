@@ -17,6 +17,8 @@ export function deviceInput(d: Device, patch: Partial<Omit<DeviceInput, 'rules'>
     inheritGlobalRules: d.inheritGlobalRules !== false,
     // v0.11: global rules this device skips (absent on old payloads = server keeps its list)
     ...(d.excludedGlobalRules ? { excludedGlobalRules: [...d.excludedGlobalRules] } : {}),
+    // v0.20: absent on old payloads = server keeps it
+    ...(d.ruleProfileId !== undefined ? { ruleProfileId: d.ruleProfileId ?? 0 } : {}),
     ...patch,
   }
   // v0.16 备用节点: a present list is validated strictly, so the stored one is sent sanitized

@@ -96,7 +96,7 @@ defineExpose({ submit, reset, saving, dirty })
       </a-form-item>
     </div>
 
-    <a-form-item label="规则方案" extra="决定哪些网站直连、哪些走代理。在「规则方案」标签里修改">
+    <a-form-item label="规则方案" extra="决定哪些网站直连、哪些走代理。在「分流规则 → 规则方案」里修改">
       <a-select v-model:value="form.ruleProfileId" :options="profileOptions" class="max-w-[360px]" />
     </a-form-item>
 

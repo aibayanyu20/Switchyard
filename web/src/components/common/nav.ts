@@ -137,7 +137,7 @@ export function useNav() {
     if (n === 'server')
       return 'servers'
     if (n === 'rule-profile' || n === 'rule-profile-new')
-      return 'subscriptions'
+      return 'rules'
     return n === 'device' ? 'devices' : n === 'node-rules' ? 'nodes' : n
   })
 

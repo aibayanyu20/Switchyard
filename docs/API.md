@@ -2051,7 +2051,46 @@ nodes of a server → `server:<id>`, external nodes → `ext:<id>`, other nodes 
 
 - `GET /api/rule-profiles` → `RuleProfile[]`
 - `POST /api/rule-profiles` / `PUT /api/rule-profiles/{id}` body `RuleProfile` (without ids) → the profile (201 / 200); `problems` on 400.
-- `DELETE /api/rule-profiles/{id}` → 204 (subscribers fall back to none).
+  v0.20: a PUT also carries `apply` (ApplyResult) when devices use the profile.
+- `DELETE /api/rule-profiles/{id}` → 204 (subscribers fall back to none); v0.20:
+  409 `{"code": "rule_profile_in_use", "devices": [names]}` while a device uses it.
+
+### Rule profiles on devices (v0.20)
+
+`Device.ruleProfileId` (int | null). `POST` / `PUT /api/devices` body
+`ruleProfileId`: `0` = none, absent / null = none on create, kept on update;
+an unknown id is a 400. The profile's rules form the layer `profile`:
+前置 global → device → **profile** → node → 后置 global → external → default.
+`finalTarget`, `inheritGlobal`, `excludeGlobal` and `geoipNoResolve` are not
+used on devices.
+
+Targets are resolved per device (`model.ResolveTarget`) to an outbound plus
+ordered `backups` (at most 8):
+
+- `direct` / `block` / `drop`: the same.
+- `proxy` / `auto`: the device's `defaultOutbound` and `backupOutbounds`.
+- `server:<id>` / `ext:<id>`: the enabled nodes of it (own server nodes, then
+  added nodes, then external ones, each by id), the device's default first
+  when it is one of them.
+- `group:<id>`: `fallback` = the members in order; `url-test` /
+  `load-balance` = the members with `fastest: true`; `select` = the first
+  member that has a node. `include` / `exclude` match every node's name.
+  `direct` / `block` inside a group counts only when it comes first in a
+  `fallback` / `select` group or when the group has no node.
+- Only disabled nodes left: they are used (as for any other reference). No
+  node at all: `block`, with `unresolved: true`.
+
+Effective rules of the layer carry `source: {profileId, profileName}`,
+`target` (the profile's own target), `unresolved` and, in `rule`, `fastest`;
+explain / simulate results carry `target` and `fastest`. A `fastest` list
+compiles to a selector tagged `fo-fast-…`; in `GET /api/failover` it has
+`fastest: true` and `key` = `"fast:" + members.join(",")`. The controller
+picks the lowest latency, leaving a working member only for one at least
+50 ms and 30% faster in 3 rounds in a row.
+
+Config check kinds: `profile_unresolved` (danger), `profile_proxy_direct`
+(warn: a proxy target that is a direct connection on this device). Deleting
+a user rule set that a profile references is a 409 `rule_set_in_use`.
 
 #### Custom groups (自定义分组, v0.17)
 
@@ -2567,3 +2606,8 @@ default `'[]'`). Backups carry it; older backups migrate with no groups.
 v0.19: `rule_profiles` gains `geoip_no_resolve INTEGER NOT NULL DEFAULT 0`
 (`RuleProfile.geoipNoResolve`). Backups carry it; older backups migrate
 with it off.
+
+### Migration (user_version 17)
+
+v0.20: `devices` gains `rule_profile_id INTEGER` (`Device.ruleProfileId`,
+NULL = none). Backups carry it; older backups migrate with none.

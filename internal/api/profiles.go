@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -126,17 +127,56 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	saved, err := s.st.SaveRuleProfile(ctxNoCancel(r), b)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	ctx = ctxNoCancel(r)
+	var users []string
+	if b.ID != 0 {
+		if users, err = s.st.ProfileDevices(ctx, b.ID); err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+	}
+	// v0.20: devices use it, so it is part of the running config: check it
+	// like any other rule list, then apply.
+	if len(users) > 0 {
+		cand := b
+		cand.Rules = slices.Clone(b.Rules)
+		for i := range cand.Rules {
+			cand.Rules[i].Enabled = true
+		}
+		problems, err := s.validateLayerCandidate(ctx, nil, model.Device{DefaultOutbound: model.OutboundDirect, Profile: &cand},
+			func(*compiler.Input, []model.Rule) {})
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		if problems != nil {
+			writeProblems(w, "规则方案无效", problems)
+			return
+		}
+	}
+	saved, err := s.st.SaveRuleProfile(ctx, b)
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
+	}
+	out := savedProfile{RuleProfile: saved}
+	if len(users) > 0 {
+		res := s.applyLocked(ctx, fmt.Sprintf("修改规则方案 %s（%d 台设备在用）", saved.Name, len(users)))
+		out.Apply = &res
 	}
 	status := http.StatusOK
 	if p.ID == 0 {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, saved)
+	writeJSON(w, status, out)
+}
+
+// savedProfile is the saved profile plus the config apply it triggered
+// (v0.20, only when devices use the profile).
+type savedProfile struct {
+	model.RuleProfile
+	Apply *ApplyResult `json:"apply,omitempty"`
 }
 
 // normGroups (v0.17) validates and normalises the custom groups of a
@@ -276,9 +316,20 @@ func (s *Server) handleDeleteRuleProfile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.mu.Lock()
-	err := s.st.DeleteRuleProfile(ctxNoCancel(r), id)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	ctx := ctxNoCancel(r)
+	// v0.20: never while a device uses it
+	names, err := s.st.ProfileDevices(ctx, id)
 	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if len(names) > 0 {
+		writeCode(w, http.StatusConflict, "rule_profile_in_use",
+			"规则方案正在被设备 "+strings.Join(names, "、")+" 使用，请先在设备的「分流规则」里换掉它", map[string]any{"devices": names})
+		return
+	}
+	if err := s.st.DeleteRuleProfile(ctx, id); err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}

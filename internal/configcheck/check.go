@@ -11,6 +11,7 @@ func (s *subject) all(shadows map[string][]string) []Finding {
 	out, _ := s.conflicts()
 	out = append(out, s.exitFindings()...)
 	out = append(out, s.failoverFindings()...)
+	out = append(out, s.profileFindings()...)
 	out = append(out, s.collapsedFindings()...)
 	out = append(out, s.subDNSFindings()...)
 	out = append(out, s.gwIPOnlyFindings()...)

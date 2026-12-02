@@ -36,7 +36,7 @@ const (
 	ScopeDevice  = "device"
 	ScopeUnknown = "unknown" // 未登记设备（旁路由）
 	ScopeGlobal  = "global"  // 全局规则
-	ScopeProfile = "profile" // 订阅规则方案
+	ScopeProfile = "profile" // 规则方案
 	ScopeGateway = "gateway" // 旁路由设置
 	ScopeSystem  = "system"  // 系统设置 / 节点
 )
@@ -44,23 +44,25 @@ const (
 // Finding kinds (besides the rulecheck kinds duplicate / shadowed /
 // partial / catchall / invert_broad / ip_only_proxy / ip_before_domain).
 const (
-	KindExitDisabled      = "exit_disabled"
-	KindExitRemoved       = "exit_removed"
-	KindExitDead          = "exit_dead"
-	KindGroupAllDown      = "group_all_down"
-	KindBackupDisabled    = "backup_disabled"
-	KindFailoverLayer     = "failover_layer"
-	KindExtTargetCollapse = "ext_target_collapsed"
-	KindGlobalCollapsed   = "target_collapsed"
-	KindSubGeoIPResolve   = "dns_sub_geoip_resolve"
-	KindGWIPOnlyNode      = "dns_gw_iponly_node"
-	KindGWMirrorShadow    = "dns_gw_mirror_shadow"
-	KindGWIPv6Bypass      = "dns_gw_ipv6_bypass"
-	KindGWRemoteHostname  = "dns_gw_remote_hostname"
-	KindKillSwitchOff     = "killswitch_off"
-	KindGWDNSFallback     = "gateway_dns_fallback"
-	KindDNSDirectPlain    = "dns_direct_plaintext"
-	KindDNSNodeHostname   = "dns_node_hostname"
+	KindExitDisabled       = "exit_disabled"
+	KindExitRemoved        = "exit_removed"
+	KindExitDead           = "exit_dead"
+	KindGroupAllDown       = "group_all_down"
+	KindBackupDisabled     = "backup_disabled"
+	KindFailoverLayer      = "failover_layer"
+	KindProfileUnresolved  = "profile_unresolved"   // v0.20
+	KindProfileProxyDirect = "profile_proxy_direct" // v0.20
+	KindExtTargetCollapse  = "ext_target_collapsed"
+	KindGlobalCollapsed    = "target_collapsed"
+	KindSubGeoIPResolve    = "dns_sub_geoip_resolve"
+	KindGWIPOnlyNode       = "dns_gw_iponly_node"
+	KindGWMirrorShadow     = "dns_gw_mirror_shadow"
+	KindGWIPv6Bypass       = "dns_gw_ipv6_bypass"
+	KindGWRemoteHostname   = "dns_gw_remote_hostname"
+	KindKillSwitchOff      = "killswitch_off"
+	KindGWDNSFallback      = "gateway_dns_fallback"
+	KindDNSDirectPlain     = "dns_direct_plaintext"
+	KindDNSNodeHostname    = "dns_node_hostname"
 )
 
 // Setting actions (POST /api/config-check/apply).

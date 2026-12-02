@@ -26,10 +26,16 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     if (!loaded.value.externals)
       await loadExternals().catch(() => {})
   }
+  // many device cards ask at once: one request
+  let profilesPending: Promise<void> | null = null
   async function ensureProfiles() {
-    if (!loaded.value.profiles)
-      await loadProfiles().catch(() => {})
+    if (loaded.value.profiles)
+      return
+    profilesPending ??= loadProfiles().catch(() => {}).finally(() => (profilesPending = null))
+    await profilesPending
   }
+  /** v0.20: name of a 规则方案 (「#3」 until the list is loaded) */
+  const profileName = (id: number) => profiles.value.find(p => p.id === id)?.name ?? `#${id}`
 
   function upsertSubscriber(s: Subscriber) {
     const i = subscribers.value.findIndex(x => x.id === s.id)
@@ -57,6 +63,7 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     loadExternals,
     ensureExternals,
     ensureProfiles,
+    profileName,
     upsertSubscriber,
     upsertExternal,
     extName,

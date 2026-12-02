@@ -16,6 +16,7 @@ const emit = defineEmits<{ select: [id: string | null], refresh: [] }>()
 const LAYER_DESC: Record<TopoRouteLayer, string> = {
   pre: '所有设备共用、最先检查的全局规则（比如拦截广告），设备自己的规则也盖不过它。设备可以关闭「继承全局规则」，或单独跳过某条。',
   device: '每台设备自己的规则，在前置全局规则之后检查，可以覆盖节点规则和后置的全局规则。',
+  profile: '设备选用的规则方案，在设备自己的规则之后检查。同一个方案也可以给订阅用户用。',
   node: '设备默认出口那个节点的规则，跟着节点走。设备可以关闭「继承节点规则」。',
   global: '所有设备共用的规则（后置），比如局域网直连，在设备和节点规则之后检查。设备可以关闭「继承全局规则」，或单独跳过某条。',
   external: '设备默认出口那个节点所属外部订阅的规则，排在我们自己的规则之后。',
@@ -352,6 +353,13 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
       </div>
       <div class="flex flex-wrap gap-1.5">
         <a v-for="c in layerUsers" :key="c.id" href="#" class="topo-link" @click.prevent="emit('select', c.id)">{{ c.name }}</a>
+      </div>
+      <div v-if="layer === 'profile'">
+        <router-link :to="{ name: 'rules', query: { tab: 'profiles' } }">
+          <a-button size="small">
+            去规则方案
+          </a-button>
+        </router-link>
       </div>
       <div v-if="layer === 'global' || layer === 'pre'">
         <router-link to="/rules">

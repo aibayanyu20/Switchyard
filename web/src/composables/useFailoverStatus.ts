@@ -10,8 +10,8 @@ import { failoverKey } from '@/utils/failover'
  */
 const FALLBACK_MS = 15_000
 
-function lookupIn(data: FailoverStatusResponse | null, primary: OutboundRef | null | undefined, backups: readonly OutboundRef[] | null | undefined): FailoverGroupStatus | undefined {
-  const key = failoverKey(primary, backups)
+function lookupIn(data: FailoverStatusResponse | null, primary: OutboundRef | null | undefined, backups: readonly OutboundRef[] | null | undefined, fastest?: boolean): FailoverGroupStatus | undefined {
+  const key = failoverKey(primary, backups, fastest)
   if (!key)
     return undefined
   return data?.groups?.find(g => g.key === key)
@@ -19,7 +19,7 @@ function lookupIn(data: FailoverStatusResponse | null, primary: OutboundRef | nu
 
 export function useFailoverStatus() {
   const { data, refresh } = useLiveTopic<FailoverStatusResponse>('failover', { fallbackMs: FALLBACK_MS })
-  const lookup = (primary: OutboundRef | null | undefined, backups: readonly OutboundRef[] | null | undefined) => lookupIn(data.value, primary, backups)
+  const lookup = (primary: OutboundRef | null | undefined, backups: readonly OutboundRef[] | null | undefined, fastest?: boolean) => lookupIn(data.value, primary, backups, fastest)
   return { data, lookup, refresh }
 }
 

@@ -28,6 +28,7 @@ import (
 type fakeClashAPI struct {
 	mu      sync.Mutex
 	delay   map[string]bool     // tag → test succeeds (missing = fails)
+	ms      map[string]int      // tag → latency (missing = 120)
 	now     map[string]string   // selector → current member
 	members map[string][]string // selector → members
 	down    bool                // every request fails at the transport level
@@ -36,7 +37,7 @@ type fakeClashAPI struct {
 }
 
 func newFakeClashAPI(t *testing.T) *fakeClashAPI {
-	f := &fakeClashAPI{delay: map[string]bool{}, now: map[string]string{}, members: map[string][]string{}}
+	f := &fakeClashAPI{delay: map[string]bool{}, ms: map[string]int{}, now: map[string]string{}, members: map[string][]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -61,7 +62,11 @@ func (f *fakeClashAPI) serve(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/proxies/")
 	if tag, ok := strings.CutSuffix(path, "/delay"); ok {
 		if f.delay[tag] {
-			_, _ = io.WriteString(w, `{"delay":120}`)
+			ms := f.ms[tag]
+			if ms == 0 {
+				ms = 120
+			}
+			_ = json.NewEncoder(w).Encode(map[string]int{"delay": ms})
 			return
 		}
 		w.WriteHeader(http.StatusGatewayTimeout)

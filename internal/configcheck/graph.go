@@ -147,9 +147,9 @@ func (s *subject) graph() GraphResult {
 		}
 	}
 	ex := newExitSet(s)
-	row := func(n int, layer string, li int, id int64, label, summary, out string, backups []model.OutboundRef, m *model.RuleMatch, link string) {
+	row := func(n int, layer string, li int, id int64, label, summary, out string, backups []model.OutboundRef, fastest bool, m *model.RuleMatch, link string) {
 		r := GraphRule{N: n, Layer: layer, LayerIndex: li, RuleID: id, Label: label, Summary: summary,
-			Exit: ex.add(out, backups), Backups: []string{}, Dead: dead[n], Link: link, Findings: []string{}}
+			Exit: ex.add(out, backups, fastest), Backups: []string{}, Dead: dead[n], Link: link, Findings: []string{}}
 		for _, b := range backups {
 			r.Backups = append(r.Backups, string(canon(b)))
 		}
@@ -163,14 +163,14 @@ func (s *subject) graph() GraphResult {
 	}
 	for _, r := range s.Rules {
 		m := r.Match
-		row(r.N, r.Layer, r.LayerIndex, r.RuleID, r.Label, RuleSummary(r.Match), r.Out, r.Backups, &m, r.Link)
+		row(r.N, r.Layer, r.LayerIndex, r.RuleID, r.Label, RuleSummary(r.Match), r.Out, r.Backups, r.Fastest, &m, r.Link)
 	}
 	d := s.defaultRef()
 	sum := "其他所有流量"
 	if s.Kind == subProfile {
 		sum = "没被上面规则接走的流量"
 	}
-	row(d.Effective, d.Layer, 0, 0, d.Label, sum, s.Default, s.DefaultBackups, nil, d.Link)
+	row(d.Effective, d.Layer, 0, 0, d.Label, sum, s.Default, s.DefaultBackups, false, nil, d.Link)
 	g.Exits = ex.list
 	return g
 }
@@ -241,11 +241,11 @@ type exitSet struct {
 func newExitSet(s *subject) *exitSet { return &exitSet{s: s, seen: map[string]bool{}} }
 
 // add registers the exit of out (+ backups) and returns its ref.
-func (e *exitSet) add(out string, backups []model.OutboundRef) string {
+func (e *exitSet) add(out string, backups []model.OutboundRef, fastest bool) string {
 	p := canon(model.OutboundRef(out))
 	if len(backups) > 0 && p.IsExit() {
 		members := model.Members(p, backups)
-		ref := "failover:" + membersKey(members)
+		ref := "failover:" + groupKey(members, fastest)
 		if !e.seen[ref] {
 			e.seen[ref] = true
 			x := GraphExit{Ref: ref, Kind: "failover", Label: fmt.Sprintf("%s + %d 个备用", e.s.outLabel(string(p)), len(backups)),
@@ -253,7 +253,7 @@ func (e *exitSet) add(out string, backups []model.OutboundRef) string {
 			for _, m := range members {
 				x.Members = append(x.Members, string(canon(m)))
 			}
-			if g, ok := e.s.idx.groups[membersKey(members)]; ok {
+			if g, ok := e.s.idx.groups[groupKey(members, fastest)]; ok {
 				x.Health = "ok"
 				if g.AllDown {
 					x.Health = "down"
@@ -264,10 +264,16 @@ func (e *exitSet) add(out string, backups []model.OutboundRef) string {
 			}
 			if x.Detail == "" {
 				x.Detail = "按顺序用第一个能用的"
+				if fastest {
+					x.Detail = "自动选延迟最低的节点"
+				}
+			}
+			if fastest {
+				x.Label = fmt.Sprintf("%d 个节点里自动选最快", len(members))
 			}
 			e.list = append(e.list, x)
 			for _, m := range members {
-				e.add(string(m), nil)
+				e.add(string(m), nil, false)
 			}
 		}
 		return ref
@@ -280,10 +286,10 @@ func (e *exitSet) add(out string, backups []model.OutboundRef) string {
 	x := e.s.exitOf(ref)
 	e.list = append(e.list, x)
 	for _, c := range x.Chain {
-		e.add(c, nil)
+		e.add(c, nil, false)
 	}
 	for _, m := range x.Members {
-		e.add(m, nil)
+		e.add(m, nil, false)
 	}
 	return ref
 }

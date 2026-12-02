@@ -45,7 +45,7 @@ const options = computed(() => {
     { label: '代理设备', options: dev(true) },
     { label: '旁路由设备', options: dev(false) },
     { label: '旁路由', options: gatewayOn.value ? [{ value: 'unknown', label: '未登记设备（旁路由）' }] : [] },
-    { label: '订阅规则方案', options: subs.profiles.map(p => ({ value: `profile:${p.id}`, label: p.name })) },
+    { label: '规则方案（订阅里的样子）', options: subs.profiles.map(p => ({ value: `profile:${p.id}`, label: p.name })) },
   ]
   return groups.filter(g => g.options.length)
 })
@@ -213,7 +213,7 @@ const ready = computed(() => devices.loaded && subs.loaded.profiles)
     </SectionCard>
 
     <SectionCard v-if="!subject && ready">
-      <EmptyState :icon="BranchesOutlined" title="还没有可以看的规则" description="添加一台设备或一个订阅规则方案后，这里会按顺序画出每条规则走哪个出口。" />
+      <EmptyState :icon="BranchesOutlined" title="还没有可以看的规则" description="添加一台设备或一个规则方案后，这里会按顺序画出每条规则走哪个出口。" />
     </SectionCard>
     <SectionCard v-else-if="loading && !data" :loading="true">
       <a-skeleton active />

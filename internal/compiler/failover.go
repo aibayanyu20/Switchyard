@@ -22,6 +22,12 @@ import (
 // FailoverTagPrefix starts every failover selector tag.
 const FailoverTagPrefix = "fo-"
 
+// FastestTagPrefix (v0.20) starts the tag of a selector whose members are
+// unordered: the controller picks the lowest latency (自动测速 / 负载均衡
+// groups of a 规则方案 on a device). The mode is part of the tag, so it
+// survives in the running config.
+const FastestTagPrefix = FailoverTagPrefix + "fast-"
+
 // FailoverTag is the selector tag for members (primary first): "fo-" + the
 // first 12 hex chars of sha256 over the members' outbound tags joined by
 // ",". The tag is hashed (not readable) so it is never mistaken for a node
@@ -40,6 +46,7 @@ func FailoverTag(members []model.OutboundRef) string {
 type FailoverGroup struct {
 	Tag     string              `json:"tag"`
 	Members []model.OutboundRef `json:"members"` // primary first, canonical refs
+	Fastest bool                `json:"fastest"` // v0.20: lowest latency instead of first healthy
 }
 
 // failoverGroups collects the selectors a compile emits (tag → members).
@@ -61,12 +68,15 @@ func canonMembers(primary model.OutboundRef, backups []model.OutboundRef) []mode
 // routeTag is outboundTag(primary) when there are no backups (or the
 // primary cannot have any), else the failover selector tag, which is then
 // recorded in g (g may be nil: tag only).
-func (g failoverGroups) routeTag(primary model.OutboundRef, backups []model.OutboundRef) string {
+func (g failoverGroups) routeTag(primary model.OutboundRef, backups []model.OutboundRef, fastest bool) string {
 	if len(backups) == 0 || !primary.IsExit() {
 		return outboundTag(primary)
 	}
 	m := canonMembers(primary, backups)
 	tag := FailoverTag(m)
+	if fastest {
+		tag = FastestTagPrefix + strings.TrimPrefix(tag, FailoverTagPrefix)
+	}
 	if g != nil {
 		g[tag] = m
 	}
@@ -80,7 +90,7 @@ func (g failoverGroups) list() []FailoverGroup {
 	}
 	out := make([]FailoverGroup, 0, len(g))
 	for tag, m := range g {
-		out = append(out, FailoverGroup{Tag: tag, Members: slices.Clone(m)})
+		out = append(out, FailoverGroup{Tag: tag, Members: slices.Clone(m), Fastest: strings.HasPrefix(tag, FastestTagPrefix)})
 	}
 	slices.SortFunc(out, func(a, b FailoverGroup) int { return strings.Compare(a.Tag, b.Tag) })
 	return out
@@ -110,13 +120,13 @@ func selectorOutbound(fg FailoverGroup) sbSelector {
 // setTarget sets a rule's action for primary with optional backups: reject
 // for block / drop exactly like setAction, otherwise route to the primary's
 // outbound or, with backups, to the failover selector (recorded in g).
-func setTarget(r *sbRule, primary model.OutboundRef, backups []model.OutboundRef, g failoverGroups) {
+func setTarget(r *sbRule, primary model.OutboundRef, backups []model.OutboundRef, fastest bool, g failoverGroups) {
 	if len(backups) == 0 || !primary.IsExit() {
 		setAction(r, primary)
 		return
 	}
 	r.Action = "route"
-	r.Outbound = g.routeTag(primary, backups)
+	r.Outbound = g.routeTag(primary, backups, fastest)
 }
 
 // FailoverGroups lists the failover selectors the compiled config of in

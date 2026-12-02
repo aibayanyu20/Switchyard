@@ -167,7 +167,7 @@ function tryExample(x: string) {
       </div>
       <div class="sy-rt-out">
         <OutboundTag :value="result.outbound" class="sy-rt-tag" />
-        <FailoverTags v-if="result.backups?.length" :primary="result.outbound" :backups="result.backups" />
+        <FailoverTags v-if="result.backups?.length" :primary="result.outbound" :backups="result.backups" :fastest="result.fastest" />
         <span v-if="viaRelay" class="sy-chip sy-chip-signal">经由中转机 {{ viaRelay }}</span>
       </div>
       <div class="text-body-sm sy-row flex-wrap">

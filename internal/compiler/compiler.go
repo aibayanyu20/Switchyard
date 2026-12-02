@@ -158,6 +158,7 @@ type ExplainStep struct {
 	Outbound       model.OutboundRef `json:"outbound"`
 	// Backups (v0.16): the rule's 备用节点 (Outbound is the primary).
 	Backups []model.OutboundRef `json:"backups,omitempty"`
+	Fastest bool                `json:"fastest,omitempty"` // v0.20: model.Rule.Fastest
 	Note    string              `json:"note,omitempty"`
 }
 
@@ -178,9 +179,12 @@ type ExplainResult struct {
 	// Backups (v0.16): 备用节点 of the deciding rule (or of the device
 	// default on the default layer); empty for builtin / block / drop.
 	// Outbound is always the primary.
-	Backups   []model.OutboundRef `json:"backups,omitempty"`
-	Reason    string              `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
-	Uncertain []int               `json:"uncertain"` // device-layer indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
+	Backups []model.OutboundRef `json:"backups,omitempty"`
+	// Fastest / Target (v0.20): see model.Rule.Fastest, EffectiveRule.Target.
+	Fastest   bool   `json:"fastest,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Reason    string `json:"reason"`    // e.g. `域名后缀 "openai.com"`, "无规则命中，使用默认出口"
+	Uncertain []int  `json:"uncertain"` // device-layer indices of earlier rules skipped because they use geosite/geoip or may match a sniffed domain
 
 	// v0.4 layered rules. RuleIndex is set only when Layer == device.
 	Layer              model.RuleLayer  `json:"layer"`              // device | node | global | default | builtin

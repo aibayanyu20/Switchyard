@@ -265,13 +265,13 @@ func TestGroupsFromConfig(t *testing.T) {
 
 func TestFailoverBlockDirectRulesUnchanged(t *testing.T) {
 	r := sbRule{}
-	setTarget(&r, model.OutboundDrop, nil, failoverGroups{})
+	setTarget(&r, model.OutboundDrop, nil, false, failoverGroups{})
 	if r.Action != "reject" || r.Method != "drop" {
 		t.Fatalf("%+v", r)
 	}
 	g := failoverGroups{}
 	r = sbRule{}
-	setTarget(&r, model.NodeRef(2), refs(model.NodeRef(3)), g)
+	setTarget(&r, model.NodeRef(2), refs(model.NodeRef(3)), false, g)
 	if r.Action != "route" || r.Outbound != FailoverTag(refs(model.NodeRef(2), model.NodeRef(3))) || len(g) != 1 {
 		t.Fatalf("%+v %v", r, g)
 	}

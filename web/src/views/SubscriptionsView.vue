@@ -4,45 +4,38 @@ import { computed, onMounted, ref, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { settingsApi } from '@/api'
 import ExternalSubsPanel from '@/components/subscriptions/ExternalSubsPanel.vue'
-import RuleProfilesPanel from '@/components/subscriptions/RuleProfilesPanel.vue'
 import SubscribersPanel from '@/components/subscriptions/SubscribersPanel.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 
-/** 订阅 (v0.10): 订阅用户 · 规则方案 · 外部订阅. ?tab=users|profiles|external */
+/** 订阅 (v0.10): 订阅用户 · 外部订阅. ?tab=users|external (v0.20: 规则方案 moved to 分流规则) */
 const route = useRoute()
 const router = useRouter()
 const store = useSubscriptionsStore()
 
-type Tab = 'users' | 'profiles' | 'external'
+type Tab = 'users' | 'external'
 const tab = computed<Tab>({
-  get: () => (route.query.tab === 'profiles' || route.query.tab === 'external' ? route.query.tab : 'users'),
+  get: () => (route.query.tab === 'external' ? 'external' : 'users'),
   set: (v) => { void router.replace({ query: { tab: v === 'users' ? undefined : v } }) },
 })
 const tabItems = computed(() => [
   { key: 'users', label: store.loaded.subscribers ? `订阅用户 ${store.subscribers.length}` : '订阅用户' },
-  { key: 'profiles', label: '规则方案' },
   { key: 'external', label: store.loaded.externals ? `外部订阅 ${store.externals.length}` : '外部订阅' },
 ])
 
 const users = useTemplateRef<InstanceType<typeof SubscribersPanel>>('users')
-const profiles = useTemplateRef<InstanceType<typeof RuleProfilesPanel>>('profiles')
 const externals = useTemplateRef<InstanceType<typeof ExternalSubsPanel>>('externals')
-const primary = computed(() => ({ users: '添加订阅用户', profiles: '新建规则方案', external: '添加外部订阅' })[tab.value])
+const primary = computed(() => ({ users: '添加订阅用户', external: '添加外部订阅' })[tab.value])
 // v0.16: an empty tab shows its own 「添加…」 button in the empty state; no second one in the header
 const tabEmpty = computed(() => {
   const l = store.loaded
   if (tab.value === 'users')
     return l.subscribers && !store.subscribers.length
-  if (tab.value === 'profiles')
-    return l.profiles && !store.profiles.length
   return l.externals && !store.externals.length
 })
 function add() {
   if (tab.value === 'users')
     users.value?.add()
-  else if (tab.value === 'profiles')
-    profiles.value?.add()
   else externals.value?.add()
 }
 
@@ -86,7 +79,6 @@ onMounted(async () => {
     </a-alert>
 
     <SubscribersPanel v-if="tab === 'users'" ref="users" />
-    <RuleProfilesPanel v-else-if="tab === 'profiles'" ref="profiles" />
     <ExternalSubsPanel v-else ref="externals" />
   </div>
 </template>

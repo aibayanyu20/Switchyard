@@ -39,10 +39,13 @@ const routes: RouteRecordRaw[] = [
       { path: 'servers', name: 'servers', component: () => import('@/views/ServersView.vue'), meta: { title: '我的服务器', nav: 'main', order: 5, icon: CloudServerOutlined } },
       { path: 'gateway', name: 'gateway', component: () => import('@/views/GatewayView.vue'), meta: { title: '旁路由', nav: 'main', order: 3, icon: ApartmentOutlined } },
       // v0.18: rule profiles and server details are pages (were dialogs / a drawer with more dialogs on top)
-      { path: 'subscriptions/profiles/new', name: 'rule-profile-new', component: () => import('@/views/RuleProfileView.vue'), meta: { title: '新建规则方案' } },
-      { path: 'subscriptions/profiles/:id(\\d+)', name: 'rule-profile', component: () => import('@/views/RuleProfileView.vue'), meta: { title: '规则方案' }, props: r => ({ id: Number(r.params.id) }) },
+      // v0.20: they moved from 订阅 to 分流规则 (devices use them too); the old links redirect
+      { path: 'subscriptions/profiles/new', redirect: { name: 'rule-profile-new' } },
+      { path: 'subscriptions/profiles/:id(\\d+)', redirect: to => ({ name: 'rule-profile', params: to.params, query: to.query }) },
+      { path: 'rules/profiles/new', name: 'rule-profile-new', component: () => import('@/views/RuleProfileView.vue'), meta: { title: '新建规则方案' } },
+      { path: 'rules/profiles/:id(\\d+)', name: 'rule-profile', component: () => import('@/views/RuleProfileView.vue'), meta: { title: '规则方案' }, props: r => ({ id: Number(r.params.id) }) },
       { path: 'servers/:id(\\d+)', name: 'server', component: () => import('@/views/ServerDetailView.vue'), meta: { title: '服务器详情' }, props: r => ({ id: Number(r.params.id) }) },
-      { path: 'subscriptions', name: 'subscriptions', component: () => import('@/views/SubscriptionsView.vue'), meta: { title: '订阅', nav: 'main', order: 6, icon: ShareAltOutlined } },
+      { path: 'subscriptions', name: 'subscriptions', component: () => import('@/views/SubscriptionsView.vue'), beforeEnter: to => to.query.tab === 'profiles' ? { name: 'rules', query: { tab: 'profiles' } } : true, meta: { title: '订阅', nav: 'main', order: 6, icon: ShareAltOutlined } },
       { path: 'usage', name: 'usage', component: () => import('@/views/UsageView.vue'), meta: { title: '流量与用量', nav: 'main', order: 7, icon: BarChartOutlined } },
       { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '分流规则', nav: 'advanced', order: 8, icon: BranchesOutlined } },
       { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '配置拓扑', nav: 'advanced', order: 9, icon: NodeIndexOutlined } },

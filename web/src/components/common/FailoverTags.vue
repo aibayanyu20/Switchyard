@@ -15,20 +15,34 @@ const props = withDefaults(defineProps<{
   backups: readonly OutboundRef[] | null | undefined
   /** only the failed-over tag (headers / compact rows) */
   activeOnly?: boolean
-}>(), { activeOnly: false })
+  /** v0.20: the fastest member is used, not the first healthy one */
+  fastest?: boolean
+}>(), { activeOnly: false, fastest: false })
 
 const nodesStore = useNodesStore()
 const failover = useFailoverStatus()
 const label = (r: OutboundRef) => nodesStore.label(r)
 
-const count = computed(() => (props.primary && props.backups?.length ? backupsBadge(props.backups) : ''))
-const chain = computed(() => (props.primary && props.backups?.length ? backupChain(props.primary, props.backups, label) : ''))
-const badge = computed(() => failoverBadge(failover.lookup(props.primary, props.backups), label))
+const status = computed(() => failover.lookup(props.primary, props.backups, props.fastest))
+const count = computed(() => {
+  if (!props.primary || !props.backups?.length)
+    return ''
+  return props.fastest ? `${props.backups.length + 1} 个里选最快` : backupsBadge(props.backups)
+})
+const tip = computed(() => {
+  if (!props.primary || !props.backups?.length)
+    return ''
+  if (!props.fastest)
+    return `${backupChain(props.primary, props.backups, label)}（主节点不可用时按顺序切换，恢复后自动切回）`
+  const now = status.value?.active ? `，现在用 ${label(status.value.active)}` : ''
+  return `在 ${[props.primary, ...props.backups].map(label).join('、')} 里自动用延迟最低的${now}`
+})
+const badge = computed(() => failoverBadge(status.value, label))
 </script>
 
 <template>
   <span v-if="(count && !activeOnly) || badge" class="sy-fot">
-    <a-tooltip v-if="count && !activeOnly" :title="`${chain}（主节点不可用时按顺序切换，恢复后自动切回）`">
+    <a-tooltip v-if="count && !activeOnly" :title="tip">
       <span class="sy-fot-tag sy-chip-accent" tabindex="0">{{ count }}</span>
     </a-tooltip>
     <a-tooltip v-if="badge" :title="badge.title">

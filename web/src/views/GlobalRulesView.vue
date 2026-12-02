@@ -9,6 +9,7 @@ import MergeOrder from '@/components/rules/MergeOrder.vue'
 import RuleCheckPanel from '@/components/rules/RuleCheckPanel.vue'
 import RuleSetsPanel from '@/components/rules/RuleSetsPanel.vue'
 import RulesWorkbench from '@/components/rules/RulesWorkbench.vue'
+import RuleProfilesPanel from '@/components/subscriptions/RuleProfilesPanel.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useAction } from '@/composables/useAsync'
@@ -31,16 +32,17 @@ onMounted(() => {
   void nodesStore.ensure()
 })
 
-// v0.9 tabs: 全局规则 | 我的规则集 (?tab=sets)
+// v0.9 tabs: 全局规则 | 规则方案 (v0.20, ?tab=profiles) | 我的规则集 (?tab=sets)
 const route = useRoute()
 const router = useRouter()
-type Tab = 'rules' | 'sets'
+type Tab = 'rules' | 'profiles' | 'sets'
 const tab = computed<Tab>({
-  get: () => (route.query.tab === 'sets' ? 'sets' : 'rules'),
-  set: (v) => { void router.replace({ query: { ...route.query, tab: v === 'sets' ? 'sets' : undefined } }) },
+  get: () => (route.query.tab === 'sets' || route.query.tab === 'profiles' ? route.query.tab : 'rules'),
+  set: (v) => { void router.replace({ query: { ...route.query, tab: v === 'rules' ? undefined : v } }) },
 })
 const tabItems = [
   { key: 'rules', label: '全局规则' },
+  { key: 'profiles', label: '规则方案' },
   { key: 'sets', label: '我的规则集' },
 ]
 
@@ -133,9 +135,15 @@ async function addRule() {
 </script>
 
 <template>
-  <PageHeader title="分流规则" sub="对所有设备生效的规则。前置规则最先检查，后置规则在设备自己的规则之后。">
+  <PageHeader title="分流规则" sub="全局规则对所有设备生效；规则方案写好一份，给选它的设备和订阅用户一起用。">
     <template #primary>
-      <a-button type="primary" :disabled="!loaded" @click="addRule">
+      <a-button v-if="tab === 'profiles'" type="primary" @click="router.push({ name: 'rule-profile-new' })">
+        <template #icon>
+          <PlusOutlined />
+        </template>
+        新建规则方案
+      </a-button>
+      <a-button v-else type="primary" :disabled="!loaded" @click="addRule">
         <template #icon>
           <PlusOutlined />
         </template>
@@ -149,6 +157,8 @@ async function addRule() {
   <div v-show="tab === 'sets'" class="min-w-0">
     <RuleSetsPanel v-if="tab === 'sets'" />
   </div>
+
+  <RuleProfilesPanel v-if="tab === 'profiles'" />
 
   <div v-show="tab === 'rules'" class="min-w-0">
     <SectionCard v-if="!loaded && error && !loading" title="分流规则加载失败" description="请检查网络或服务状态后重试。">

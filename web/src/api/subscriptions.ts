@@ -18,10 +18,13 @@ export const subscribersApi = {
 }
 
 /** v0.10 规则方案 */
+/** v0.20: `apply` = the config apply a save triggered (devices use the profile) */
+type SavedRuleProfile = RuleProfile & { apply?: ApplyResult }
+
 export const ruleProfilesApi = {
   list: () => http.get<RuleProfile[]>('/rule-profiles'),
-  create: (p: RuleProfileInput) => http.post<RuleProfile>('/rule-profiles', p),
-  update: (id: number, p: RuleProfileInput) => http.put<RuleProfile>(`/rule-profiles/${id}`, p),
+  create: (p: RuleProfileInput) => http.post<SavedRuleProfile>('/rule-profiles', p),
+  update: (id: number, p: RuleProfileInput) => http.put<SavedRuleProfile>(`/rule-profiles/${id}`, p, { quietApply: true }),
   remove: (id: number) => http.del<void>(`/rule-profiles/${id}`),
   /** v0.11 规则体检 over the profile's merged list */
   check: (id: number) => http.get<RuleCheckResponse>(`/rule-profiles/${id}/check`, { silent: true }).then(r => ({ findings: mergeRuleCheck(r) })),

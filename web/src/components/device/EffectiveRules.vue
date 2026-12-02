@@ -7,11 +7,14 @@ import FailoverTags from '@/components/common/FailoverTags.vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useRelaysStore } from '@/stores/relays'
+import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { isGlobalLayer, LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
+import { subTargetLabel } from '@/utils/subscriptions'
 
 /**
- * 生效规则预览: the merged 前置 → device → node → global → external list from the server.
+ * 生效规则预览: the merged 前置 → device → 规则方案 → node → global → external list from the server.
  * Read-only except the per-device 「这台设备不用」 toggle on global rows (emits exclude).
  */
 const props = defineProps<{
@@ -32,6 +35,13 @@ const emit = defineEmits<{
 }>()
 
 const nodesStore = useNodesStore()
+const relays = useRelaysStore()
+const subs = useSubscriptionsStore()
+/** v0.20: a 规则方案 target in the words of its page */
+function targetText(t: string | undefined, profileId: number | undefined) {
+  const groups = subs.profiles.find(p => p.id === profileId)?.groups ?? []
+  return subTargetLabel(t, { server: id => relays.byId(id)?.name, ext: subs.extName, group: id => groups.find(g => g.id === id)?.name })
+}
 const data = shallowRef<EffectiveRulesResponse | null>(null)
 const loading = ref(false)
 const showOff = ref(false)
@@ -59,7 +69,7 @@ const rows = computed(() => (data.value?.rules ?? []).map((r, i) => ({ ...r, eff
 // excluded rows stay visible (so they can be restored); other disabled rows only on request
 const shown = computed(() => showOff.value ? rows.value : rows.value.filter(r => r.rule.enabled || r.excluded))
 const counts = computed(() => {
-  const c = { pre: 0, device: 0, node: 0, global: 0, external: 0, excluded: 0 }
+  const c = { pre: 0, device: 0, profile: 0, node: 0, global: 0, external: 0, excluded: 0 }
   for (const r of rows.value) {
     if (r.excluded)
       c.excluded++
@@ -116,6 +126,10 @@ function markOf(i: number): string {
       </template>
       <span class="sy-chip sy-chip-accent">设备 {{ counts.device }}</span>
       <span class="color-ant-text-tertiary">→</span>
+      <template v-if="counts.profile">
+        <span class="sy-chip" :class="`sy-chip-${LAYER_META.profile.tone}`">方案 {{ counts.profile }}</span>
+        <span class="color-ant-text-tertiary">→</span>
+      </template>
       <span class="sy-chip sy-chip-signal">节点 {{ counts.node }}</span>
       <span class="color-ant-text-tertiary">→</span>
       <span class="sy-chip sy-chip-ok">全局 {{ counts.global }}</span>
@@ -160,6 +174,10 @@ function markOf(i: number): string {
               设备自己的规则 ·
               <a href="#" @click.prevent="emit('editDeviceRule', r.index)">去「分流规则」编辑</a>
             </template>
+            <template v-else-if="r.layer === 'profile'">
+              规则方案「{{ r.source.profileName }}」里写的是「{{ targetText(r.target, r.source.profileId) }}」<span v-if="r.unresolved" class="sy-excl">，没有可用节点，已拦截</span> ·
+              <router-link :to="{ name: 'rule-profile', params: { id: r.source.profileId }, query: { rule: String(r.rule.id) } }">去编辑</router-link>
+            </template>
             <template v-else-if="r.layer === 'node'">
               继承自节点「{{ r.source.nodeName || nodesStore.label(`node:${r.source.nodeId}`) }}」·
               <router-link :to="{ name: 'nodes', query: { rules: String(r.source.nodeId ?? '') } }">去编辑</router-link>
@@ -192,7 +210,7 @@ function markOf(i: number): string {
         <ArrowRightOutlined class="sy-arrow" />
         <span v-if="r.rule.backups?.length" class="sy-target sy-target-fo">
           <OutboundTag :value="r.rule.outbound" class="sy-target-tag" />
-          <FailoverTags :primary="r.rule.outbound" :backups="r.rule.backups" />
+          <FailoverTags :primary="r.rule.outbound" :backups="r.rule.backups" :fastest="r.rule.fastest" />
         </span>
         <OutboundTag v-else :value="r.rule.outbound" class="sy-target" />
       </div>

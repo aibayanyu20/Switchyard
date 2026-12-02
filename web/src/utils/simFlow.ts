@@ -141,7 +141,9 @@ function ruleBox(r: SimResult): { id: string, label: string, sub: string, title:
   const n = (r.layerIndex ?? r.ruleIndex) + 1
   const owner = layer === 'node' && r.source?.nodeName
     ? `「${r.source.nodeName}」`
-    : layer === 'external' && r.source?.extSubName ? `「${r.source.extSubName}」` : ''
+    : layer === 'profile' && r.source?.profileName
+      ? `「${r.source.profileName}」`
+      : layer === 'external' && r.source?.extSubName ? `「${r.source.extSubName}」` : ''
   const why = r.note || r.why || reasonWhy(r.reason)
   return {
     id: `rule:${r.effectiveIndex ?? `${layer}:${n}`}`,

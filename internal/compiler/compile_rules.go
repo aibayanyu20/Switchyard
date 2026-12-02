@@ -86,7 +86,7 @@ func scoped(scope sbRule, m model.RuleMatch) sbRule {
 // routes to its failover selector, recorded in g).
 func scopedRule(scope sbRule, r model.Rule, g failoverGroups) sbRule {
 	out := scoped(scope, r.Match)
-	setTarget(&out, r.Outbound, r.Backups, g)
+	setTarget(&out, r.Outbound, r.Backups, r.Fastest, g)
 	return out
 }
 

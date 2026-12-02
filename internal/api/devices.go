@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 
 	"switchyard/internal/compiler"
 	"switchyard/internal/model"
+	"switchyard/internal/store"
 )
 
 const (
@@ -169,6 +171,9 @@ type deviceBody struct {
 	// v0.11: global rule ids this device skips; nil = [] on create, keep
 	// current on update.
 	ExcludedGlobalRules *[]int64 `json:"excludedGlobalRules"`
+	// v0.20: the device's 规则方案; 0 = none, absent / null = none on
+	// create, keep current on update.
+	RuleProfileID *int64 `json:"ruleProfileId"`
 	// v0.5 旁路由 identifiers: absent/null = [] on create, keep current on
 	// update; present (even []) replaces.
 	SourceIPs  *[]string `json:"sourceIps"`
@@ -338,6 +343,12 @@ func (b deviceBody) apply(d *model.Device) {
 	if d.ExcludedGlobalRules == nil {
 		d.ExcludedGlobalRules = []int64{}
 	}
+	if b.RuleProfileID != nil {
+		d.RuleProfileID = nil
+		if id := *b.RuleProfileID; id > 0 {
+			d.RuleProfileID = &id
+		}
+	}
 	if b.SourceIPs != nil {
 		d.SourceIPs = *b.SourceIPs
 	}
@@ -350,6 +361,24 @@ func (b deviceBody) apply(d *model.Device) {
 	if d.SourceMACs == nil {
 		d.SourceMACs = []string{}
 	}
+}
+
+// loadProfile refreshes d.Profile after deviceBody.apply (validation and
+// the effective rules read it). A missing profile is a problem message.
+func (s *Server) loadProfile(ctx context.Context, d *model.Device) (string, error) {
+	d.Profile = nil
+	if d.RuleProfileID == nil {
+		return "", nil
+	}
+	p, err := s.st.GetRuleProfile(ctx, *d.RuleProfileID)
+	if errors.Is(err, store.ErrNotFound) {
+		return fmt.Sprintf("规则方案 #%d 不存在", *d.RuleProfileID), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	d.Profile = &p
+	return "", nil
 }
 
 // sourceConflictMsg normalises d's identifiers (validateDevice does it too) and
@@ -390,6 +419,13 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.Username = deriveUsername(d.Name, taken)
+	}
+	if msg, err := s.loadProfile(ctx, &d); err != nil {
+		s.writeStoreErr(w, err)
+		return
+	} else if msg != "" {
+		writeProblems(w, "设备校验失败", []string{msg})
+		return
 	}
 	problems, err := s.validateDevice(ctx, d)
 	if err != nil {
@@ -441,6 +477,13 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.Password != "" {
 		d.Password = b.Password
+	}
+	if msg, err := s.loadProfile(ctx, &d); err != nil {
+		s.writeStoreErr(w, err)
+		return
+	} else if msg != "" {
+		writeProblems(w, "设备校验失败", []string{msg})
+		return
 	}
 	problems, err := s.validateDevice(ctx, d)
 	if err != nil {

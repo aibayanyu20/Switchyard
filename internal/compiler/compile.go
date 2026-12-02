@@ -461,7 +461,7 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 				rules = append(rules, buildRule(d.Username, r, groups))
 			}
 			fb := sbRule{AuthUser: []string{d.Username}}
-			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, groups)
+			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, false, groups)
 			rules = append(rules, fb)
 		}
 		rules = append(rules, sbRule{Inbound: []string{inboundTag}, Action: "reject"})

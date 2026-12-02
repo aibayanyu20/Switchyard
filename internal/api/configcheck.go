@@ -116,7 +116,7 @@ func (s *Server) checkInput(ctx context.Context) (configcheck.Input, error) {
 		}
 	}
 	for _, g := range s.fo.snapshot() {
-		gs := configcheck.GroupState{Members: g.Members, AllDown: g.AllDown, Active: g.Active,
+		gs := configcheck.GroupState{Members: g.Members, Fastest: g.Fastest, AllDown: g.AllDown, Active: g.Active,
 			Health: map[model.OutboundRef]string{}}
 		for _, h := range g.Health {
 			gs.Health[h.Ref] = h.State

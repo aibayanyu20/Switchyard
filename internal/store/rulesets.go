@@ -12,10 +12,10 @@ import (
 	"switchyard/internal/model"
 )
 
-// RuleSetRefs lists every rule (device, node and global layers, enabled or
+// RuleSetRefs lists every rule (device, node, global and 规则方案 layers, enabled or
 // not, at any nesting depth) whose match references the user rule set name,
 // as Chinese labels in a stable order: 「设备 A 的规则 #2」, 「节点 B 的规则
-// #1」, 「全局规则 #3」 (numbers are 1-based within each list). Empty when
+// #1」, 「全局规则 #3」, 「规则方案 C 的规则 #1」 (numbers are 1-based within each list). Empty when
 // unreferenced.
 func (s *Store) RuleSetRefs(ctx context.Context, name string) ([]string, error) {
 	return ruleSetRefsQ(ctx, s.db, name)
@@ -32,6 +32,10 @@ func ruleSetRefsQ(ctx context.Context, q queryer, name string) ([]string, error)
 		SELECT 1, nd.id, nd.name, r.match,
 			ROW_NUMBER() OVER (PARTITION BY r.node_id ORDER BY r.position, r.id)
 			FROM node_rules r JOIN nodes nd ON nd.id = r.node_id
+		UNION ALL
+		SELECT 4, p.id, p.name, r.match,
+			ROW_NUMBER() OVER (PARTITION BY r.profile_id ORDER BY r.position, r.id)
+			FROM rule_profile_rules r JOIN rule_profiles p ON p.id = r.profile_id
 		UNION ALL
 		SELECT CASE stage WHEN 'pre' THEN 3 ELSE 2 END, 0, '', match,
 			ROW_NUMBER() OVER (PARTITION BY stage = 'pre' ORDER BY position, id) FROM global_rules
@@ -64,6 +68,8 @@ func ruleSetRefsQ(ctx context.Context, q queryer, name string) ([]string, error)
 			out = append(out, fmt.Sprintf("设备 %s 的规则 #%d", owner, n))
 		case 1:
 			out = append(out, fmt.Sprintf("节点 %s 的规则 #%d", owner, n))
+		case 4:
+			out = append(out, fmt.Sprintf("规则方案 %s 的规则 #%d", owner, n))
 		case 3:
 			out = append(out, fmt.Sprintf("前置全局规则 #%d", n))
 		default:

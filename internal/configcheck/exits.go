@@ -2,6 +2,7 @@ package configcheck
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"switchyard/internal/model"
@@ -15,6 +16,7 @@ type exitUse struct {
 	ref     RuleRef
 	out     model.OutboundRef
 	backups []model.OutboundRef
+	fastest bool
 	global  bool
 }
 
@@ -22,7 +24,7 @@ func (s *subject) exitUses() []exitUse {
 	var out []exitUse
 	for _, r := range s.Rules {
 		if isExit(r.Out) {
-			out = append(out, exitUse{ref: r.ref(), out: model.OutboundRef(r.Out), backups: r.Backups,
+			out = append(out, exitUse{ref: r.ref(), out: model.OutboundRef(r.Out), backups: r.Backups, fastest: r.Fastest,
 				global: r.Layer == string(model.LayerGlobalPre) || r.Layer == string(model.LayerGlobal)})
 		}
 	}
@@ -136,7 +138,7 @@ func (s *subject) exitFindings() []Finding {
 			continue
 		}
 		members := model.Members(p, u.backups)
-		key := membersKey(members)
+		key := groupKey(members, u.fastest)
 		if g, ok := x.groups[key]; ok && g.AllDown {
 			add(KindGroupAllDown, Danger, key, u,
 				fmt.Sprintf("%s 和它的 %d 个备用节点都连不上", s.outLabel(string(p)), len(u.backups)),
@@ -172,6 +174,49 @@ func (s *subject) exitFindings() []Finding {
 			f.Action = &Action{Type: "link", To: "/servers", Label: "去看服务器"}
 		}
 		f.finish(a.extra)
+		out = append(out, f)
+	}
+	return out
+}
+
+// profileFindings (v0.20) are the rules of a device's 规则方案 that cannot
+// do on this device what they do in a subscription.
+func (s *subject) profileFindings() []Finding {
+	if s.Kind != subDevice || s.device.Profile == nil {
+		return nil
+	}
+	prof := &Profile{Profile: *s.device.Profile}
+	var dead, direct []RuleRef
+	var targets []string
+	for _, r := range s.Rules {
+		switch {
+		case r.Unresolved:
+			dead = append(dead, r.ref())
+			if l := s.idx.outLabel(r.Target, prof); !slices.Contains(targets, l) && len(targets) < 3 {
+				targets = append(targets, l)
+			}
+		case r.Out == string(model.OutboundDirect) && r.Target != "" && r.Target != r.Out:
+			direct = append(direct, r.ref())
+		}
+	}
+	name := "规则方案「" + s.device.Profile.Name + "」"
+	var out []Finding
+	if len(dead) > 0 {
+		f := Finding{Kind: KindProfileUnresolved, Severity: Danger, Category: CatExit, Scope: s.Scope, Rules: dead,
+			Title:  fmt.Sprintf("%s的 %d 条规则在这台设备上没有可用节点", name, len(dead)),
+			Detail: fmt.Sprintf("%s 的出口（%s）里一个节点都没有，这部分流量会被拦截（不会改走直连，避免暴露真实 IP）。", refList(dead), strings.Join(targets, "、")),
+			Fix:    "给对应的服务器、外部订阅或分组补上节点，或者把规则改到别的出口。",
+			Action: &Action{Type: "link", To: profileLink(s.device.Profile.ID), Label: "去看方案"}}
+		f.finish("")
+		out = append(out, f)
+	}
+	if len(direct) > 0 {
+		f := Finding{Kind: KindProfileProxyDirect, Severity: Warn, Category: CatExit, Scope: s.Scope, Rules: direct,
+			Title:  fmt.Sprintf("%s里 %d 条走代理的规则在这台设备上是直连", name, len(direct)),
+			Detail: fmt.Sprintf("%s 在设备上实际走直连：「节点选择」「自动选择」用的是设备的默认出口（现在是%s），或者分组里只有直连可用。", refList(direct), s.outLabel(s.Default)),
+			Fix:    "把这台设备的默认出口改成节点，或者在方案里给这些规则指定服务器 / 分组。",
+			Action: &Action{Type: "link", To: s.DefaultLink, Label: "去看设备"}}
+		f.finish("")
 		out = append(out, f)
 	}
 	return out

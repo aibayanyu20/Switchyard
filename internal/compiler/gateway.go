@@ -155,7 +155,7 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			}
 			fb := sbRule{Inbound: []string{tunTag}}
 			ps.set(&fb, ids)
-			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, groups)
+			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, false, groups)
 			p.rules = append(p.rules, fb)
 			ref(d.DefaultOutbound, d.BackupOutbounds...)
 			mirrors = append(mirrors, mirror{src: setD, fallback: d.DefaultOutbound, fallbackBackups: d.BackupOutbounds})
@@ -213,9 +213,9 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 	// (dns-via-fo-…, detour fo-…), so DNS follows the active member and
 	// never falls back to dns-direct when every member is down.
 	usedGroups := map[string]bool{}
-	server := func(ref model.OutboundRef, backups []model.OutboundRef) string {
+	server := func(ref model.OutboundRef, backups []model.OutboundRef, fastest bool) string {
 		if len(backups) > 0 && ref.IsExit() {
-			tag := groups.routeTag(ref, backups)
+			tag := groups.routeTag(ref, backups, fastest)
 			usedGroups[tag] = true
 			return "dns-via-" + tag
 		}
@@ -287,13 +287,13 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			if !ok {
 				continue // nothing domain-shaped to match before resolution
 			}
-			r.Action, r.Server = "route", server(m.rule.Outbound, m.rule.Backups)
+			r.Action, r.Server = "route", server(m.rule.Outbound, m.rule.Backups, m.rule.Fastest)
 			p.dnsRules = append(p.dnsRules, r)
 		default:
 			// Fallback: node → resolve through it; direct/block → dns-direct
 			// (also stops later layers' DNS rules from applying to this
 			// source, mirroring the route fallback).
-			r := sbDNSRule{Inbound: []string{tunTag}, Action: "route", Server: server(m.fallback, m.fallbackBackups)}
+			r := sbDNSRule{Inbound: []string{tunTag}, Action: "route", Server: server(m.fallback, m.fallbackBackups, false)}
 			m.src(&r)
 			p.dnsRules = append(p.dnsRules, r)
 		}

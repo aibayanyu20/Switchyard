@@ -54,7 +54,7 @@ const nodeHint = computed(() => {
 </script>
 
 <template>
-  <SectionCard title="继承规则" description="顺序：前置全局规则 → 设备自己的例外 → 节点规则 → 后置全局规则 → 默认出口">
+  <SectionCard title="继承规则" description="顺序：前置全局规则 → 设备自己的例外 → 规则方案 → 节点规则 → 后置全局规则 → 默认出口">
     <div class="sy-inh">
       <div class="min-w-0">
         <div class="font-500 text-body">

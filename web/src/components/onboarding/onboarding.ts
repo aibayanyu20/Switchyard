@@ -580,6 +580,11 @@ export function routeSentence(mode: RouteMode, exitLabel: string, packs: readonl
   }
 }
 
+/** v0.20: the header sentence of a device that uses 规则方案 `profile` (its rules come before the default exit) */
+export function withProfileSentence(sentence: string, profile: string | undefined): string {
+  return profile ? `规则方案「${profile}」 · ${sentence.replace(/^全部/, '其他')}` : sentence
+}
+
 // ---------------------------------------------------------------------------
 // 接入教程: which tab to open first
 // ---------------------------------------------------------------------------

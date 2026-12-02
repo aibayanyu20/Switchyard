@@ -1,4 +1,4 @@
-// Layered rules (v0.4): (v0.11) 前置 global → device → node → global (后置) → (v0.10) external → default outbound.
+// Layered rules (v0.4): (v0.11) 前置 global → device → (v0.20) 规则方案 → node → global (后置) → (v0.10) external → default outbound.
 // Pure helpers for the rule editor contexts, JSON mode, inherited-count hints and
 // explain wording. No Vue / API imports (unit-tested with node:test).
 
@@ -22,6 +22,7 @@ export interface LayerMeta {
 export const LAYER_META: Readonly<Record<ExplainLayer, LayerMeta>> = {
   pre: { tag: '前置', name: '前置全局规则', tone: 'signal' },
   device: { tag: '设备', name: '设备规则', tone: 'accent' },
+  profile: { tag: '方案', name: '规则方案', tone: 'accent' },
   node: { tag: '节点', name: '节点规则', tone: 'signal' },
   global: { tag: '全局', name: '全局规则', tone: 'ok' },
   external: { tag: '外部订阅', name: '外部订阅规则', tone: 'plain' },
@@ -536,6 +537,8 @@ export function layerHitText(r: LayerHit): string {
   switch (layer) {
     case 'device':
       return `命中第 ${idx} 条设备规则${note}`
+    case 'profile':
+      return `命中规则方案「${r.source?.profileName || (r.source?.profileId ? `#${r.source.profileId}` : '?')}」的第 ${idx} 条规则${note}`
     case 'node':
       return `命中节点「${r.source?.nodeName || (r.source?.nodeId ? `#${r.source.nodeId}` : '?')}」的第 ${idx} 条规则${note}`
     case 'pre':

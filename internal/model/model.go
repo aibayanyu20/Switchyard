@@ -359,6 +359,12 @@ type Device struct {
 	// device skips although it inherits the global rules. Never nil from
 	// the store; ids of deleted rules are harmless.
 	ExcludedGlobalRules []int64 `json:"excludedGlobalRules"`
+	// RuleProfileID (v0.20): the 规则方案 whose rules follow the device's
+	// own (nil = none); see profile_device.go for how its targets resolve.
+	RuleProfileID *int64 `json:"ruleProfileId"`
+	// Profile is that profile. Filled by store.GetDevice / ListDevices;
+	// whoever changes RuleProfileID in memory must replace it too.
+	Profile *RuleProfile `json:"-"`
 	// SourceIPs / SourceMACs (v0.5 旁路由) identify the device on traffic
 	// captured by the gateway (tun) inbound. Stored canonical (see
 	// NormalizeSourceIP / NormalizeMAC); never nil from the store ([] when
@@ -534,7 +540,11 @@ type Rule struct {
 	// Device.BackupOutbounds); omitted when empty so existing rule JSON,
 	// snapshots and hashes are unchanged.
 	Backups []OutboundRef `json:"backups,omitempty"`
-	Note    string        `json:"note"`
+	// Fastest (v0.20, effective 规则方案 rules only, never stored): use the
+	// member of [Outbound, Backups...] with the lowest latency instead of
+	// the first healthy one.
+	Fastest bool   `json:"fastest,omitempty"`
+	Note    string `json:"note"`
 	// Stage (v0.11, global rules only): StagePre = 前置, checked before
 	// every device / profile rule; "" = 后置 (after them, the default).
 	Stage string `json:"stage,omitempty"`
@@ -610,8 +620,10 @@ type RuleLayer string
 
 const (
 	LayerDevice RuleLayer = "device" // the device's own Rules
-	LayerNode   RuleLayer = "node"   // Rules of the node the device defaults to
-	LayerGlobal RuleLayer = "global" // the global rule list (后置: Stage "")
+	// LayerProfile (v0.20): the device's 规则方案, after its own rules.
+	LayerProfile RuleLayer = "profile"
+	LayerNode    RuleLayer = "node"   // Rules of the node the device defaults to
+	LayerGlobal  RuleLayer = "global" // the global rule list (后置: Stage "")
 	// LayerGlobalPre (v0.11): 前置 global rules (Stage "pre"), checked
 	// before the device's own rules.
 	LayerGlobalPre RuleLayer = "pre"
@@ -629,11 +641,14 @@ type RuleSource struct {
 	// ExtSubID / ExtSubName (external layer)
 	ExtSubID   int64  `json:"extSubId,omitempty"`
 	ExtSubName string `json:"extSubName,omitempty"`
+	// ProfileID / ProfileName (profile layer, v0.20)
+	ProfileID   int64  `json:"profileId,omitempty"`
+	ProfileName string `json:"profileName,omitempty"`
 }
 
 // EffectiveRule is one entry of a device's merged rule list.
 type EffectiveRule struct {
-	Layer  RuleLayer  `json:"layer"`  // pre | device | node | global | external
+	Layer  RuleLayer  `json:"layer"`  // pre | device | profile | node | global | external
 	Index  int        `json:"index"`  // 0-based index within that layer's own list (pre / global: within that stage)
 	Rule   Rule       `json:"rule"`   // as stored (disabled rules included); Enabled is false when Excluded
 	Source RuleSource `json:"source"` // node layer only; zero otherwise
@@ -641,6 +656,11 @@ type EffectiveRule struct {
 	// (Device.ExcludedGlobalRules). Rule.Enabled is cleared too, so every
 	// consumer that skips disabled rules skips it.
 	Excluded bool `json:"excluded,omitempty"`
+	// Target (v0.20, profile layer): the profile's own target ("group:2",
+	// "proxy" …) Rule.Outbound / Backups were resolved from. Unresolved: it
+	// has no node at all, so the traffic is blocked.
+	Target     string `json:"target,omitempty"`
+	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
 // GlobalRules is the single global rule list (store.GetGlobalRules /
@@ -654,6 +674,7 @@ type GlobalRules struct {
 //
 //  0. 前置 global rules (Stage "pre"), if d.InheritGlobalRules (layer "pre", v0.11)
 //  1. d.Rules                                   (layer "device")
+//     then the rules of d.Profile, the device's 规则方案 (layer "profile", v0.20)
 //  2. node.Rules, where d.DefaultOutbound == "node:<node.ID>" and
 //     d.InheritNodeRules                         (layer "node")
 //  3. 后置 global rules, if d.InheritGlobalRules (layer "global")
@@ -688,6 +709,7 @@ func EffectiveRules(d Device, nodes []Node, global []Rule) []EffectiveRule {
 	for i, r := range d.Rules {
 		out = append(out, EffectiveRule{Layer: LayerDevice, Index: i, Rule: r})
 	}
+	out = append(out, profileRules(d, nodes)...)
 	if id, ok := d.DefaultOutbound.NodeID(); ok && d.InheritNodeRules {
 		for _, n := range nodes {
 			if n.ID != id {

@@ -21,6 +21,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
+import { useDevicesStore } from '@/stores/devices'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
@@ -64,6 +65,7 @@ const relays = useRelaysStore()
 const ruleSets = useRuleSetsStore()
 const globalRules = useGlobalRulesStore()
 const nodes = useNodesStore()
+const devicesStore = useDevicesStore()
 
 onMounted(() => {
   void subs.ensureProfiles()
@@ -74,6 +76,7 @@ onMounted(() => {
   void ruleSets.ensure()
   void globalRules.ensure()
   void nodes.ensure()
+  void devicesStore.load()
 })
 
 const isNew = computed(() => props.id === undefined)
@@ -753,12 +756,12 @@ async function save() {
   saving.value = true
   try {
     const body = profileBody(current.value)
-    const p = props.id === undefined ? await ruleProfilesApi.create(body) : await ruleProfilesApi.update(props.id, body)
+    const { apply: _apply, ...p } = props.id === undefined ? await ruleProfilesApi.create(body) : await ruleProfilesApi.update(props.id, body)
     const i = subs.profiles.findIndex(x => x.id === p.id)
     if (i >= 0)
       subs.profiles.splice(i, 1, p)
     else subs.profiles.push(p)
-    feedback.message.success(props.id === undefined ? `已添加「${p.name}」` : '已保存，订阅用户下次更新时生效')
+    feedback.message.success(props.id === undefined ? `已添加「${p.name}」` : devices.value.length ? `已保存，${devices.value.length} 台设备立即生效，订阅用户下次更新时生效` : '已保存，订阅用户下次更新时生效')
     const created = props.id === undefined
     loadedFor = p.id
     reset(p)
@@ -785,14 +788,16 @@ function undo() {
 // ---------------------------------------------------------------------------
 
 const users = computed(() => (props.id === undefined ? [] : subs.subscribers.filter(s => s.ruleProfileId === props.id)))
+/** v0.20: devices using this profile */
+const devices = computed(() => (props.id === undefined ? [] : devicesStore.devices.filter(d => d.ruleProfileId === props.id)))
 const title = computed(() => (isNew.value ? '新建规则方案' : profile.value?.name ?? '规则方案'))
-const back = { name: 'subscriptions', query: { tab: 'profiles' } }
+const back = { name: 'rules', query: { tab: 'profiles' } }
 const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) : '自动'))
 </script>
 
 <template>
   <div class="sy-rp">
-    <PageHeader :title="title" sub="订阅用户的手机上，哪些网站直连、哪些走代理、走哪个分组。改完点底部「保存并生效」。" :back="back" />
+    <PageHeader :title="title" sub="哪些网站直连、哪些走代理、走哪个分组。设备和订阅用户都可以选用这个方案，改完点底部「保存并生效」。" :back="back" />
 
     <a-result v-if="notFound" status="404" title="规则方案不存在" sub-title="它可能已被删除。">
       <template #extra>
@@ -806,6 +811,9 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
     <ListSkeleton v-else-if="!ready || (!isNew && !profile)" :rows="4" />
     <template v-else>
       <div id="rp-top" class="sy-rp-meta text-body-sm">
+        <a-tooltip v-if="!isNew" :title="devices.length ? devices.map(d => d.name).join('、') : '还没有设备选这个方案'">
+          <span class="sy-chip" :class="devices.length ? 'sy-chip-accent' : 'sy-chip-plain'">{{ devices.length }} 台设备在用</span>
+        </a-tooltip>
         <a-tooltip v-if="!isNew" :title="users.length ? users.map(u => u.name).join('、') : '还没有订阅用户选这个方案'">
           <span class="sy-chip" :class="users.length ? 'sy-chip-accent' : 'sy-chip-plain'">{{ users.length }} 个订阅用户在用</span>
         </a-tooltip>
@@ -837,7 +845,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                   <span class="text-body-sm">接上全局规则</span>
                 </label>
                 <div class="text-caption text-sy-faint mt-1">
-                  加上「分流规则」页里的全局规则：前置的排在本方案规则前面，其余排在后面。不想要的可以在下面单独跳过
+                  只影响订阅：加上「分流规则」页里的全局规则，前置的排在本方案规则前面，其余排在后面，不想要的可以在下面单独跳过。设备用不用全局规则由设备自己决定
                 </div>
               </a-form-item>
               <a-form-item class="mb-0! mt-3">
@@ -846,7 +854,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                   <span class="text-body-sm">防 DNS 泄露（GEOIP 不在本地解析域名）</span>
                 </label>
                 <div class="text-caption text-sy-faint mt-1">
-                  客户端不再为了判断 GEOIP 先在本地查一遍域名，本地 DNS 看不到你访问了哪些网站。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）
+                  只影响订阅：客户端不再为了判断 GEOIP 先在本地查一遍域名，本地 DNS 看不到你访问了哪些网站。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）
                 </div>
               </a-form-item>
             </a-form>
@@ -1016,7 +1024,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                 />
               </div>
               <div class="text-caption text-sy-faint">
-                「自动」= 用第一个外部订阅的兜底规则，没有就走「节点选择」
+                只影响订阅，设备始终用自己的默认出口。「自动」= 用第一个外部订阅的兜底规则，没有就走「节点选择」
               </div>
             </div>
           </SectionCard>
@@ -1060,14 +1068,29 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
               从上往下检查，命中第一条就停。{{ inheritGlobal ? '' : '现在没接全局规则，灰色两步会跳过。' }}
             </div>
           </SectionCard>
-          <SectionCard v-if="!isNew" :title="`谁在用（${users.length}）`">
-            <div v-if="users.length" class="flex flex-wrap gap-1.5">
+          <SectionCard title="用在设备上时" collapsible :default-open="devices.length > 0">
+            <ul class="m-0 pl-4 text-body-sm">
+              <li>节点选择、自动选择：走这台设备的默认出口</li>
+              <li>服务器、外部订阅：走它下面能用的节点，坏了自动换下一个</li>
+              <li>故障转移分组：按顺序用第一个能用的</li>
+              <li>自动测速、负载均衡分组：用延迟最低的</li>
+              <li>手动选择分组：用第一个有节点的成员</li>
+            </ul>
+            <div class="text-caption text-sy-faint mt-2">
+              一条规则最多用 9 个节点。一个节点都没有时会拦截，不会改走直连。
+            </div>
+          </SectionCard>
+          <SectionCard v-if="!isNew" :title="`谁在用（${devices.length + users.length}）`">
+            <div v-if="devices.length || users.length" class="flex flex-wrap gap-1.5">
+              <RouterLink v-for="d in devices" :key="`d${d.id}`" :to="{ name: 'device', params: { id: d.id }, query: { tab: 'rules' } }" class="sy-chip sy-chip-accent">
+                设备 · {{ d.name }}
+              </RouterLink>
               <RouterLink v-for="u in users" :key="u.id" :to="{ name: 'subscriptions', query: { user: u.id } }" class="sy-chip sy-chip-accent">
                 {{ u.name }}
               </RouterLink>
             </div>
             <div v-else class="text-body-sm text-sy-faint">
-              还没有订阅用户选这个方案。在「订阅用户」里编辑用户就能选它。
+              还没有人用这个方案。在设备的「分流规则」里，或编辑订阅用户时选它。
             </div>
           </SectionCard>
         </aside>

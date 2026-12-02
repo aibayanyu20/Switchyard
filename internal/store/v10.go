@@ -301,10 +301,14 @@ func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, erro
 
 // GetRuleProfile returns one profile.
 func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile, error) {
+	return getRuleProfileQ(ctx, s.db, id)
+}
+
+func getRuleProfileQ(ctx context.Context, q queryer, id int64) (model.RuleProfile, error) {
 	var p model.RuleProfile
 	var ig, nr int
 	var c, u, ex, gr string
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups", geoip_no_resolve FROM rule_profiles WHERE id=?`, id).
+	err := q.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups", geoip_no_resolve FROM rule_profiles WHERE id=?`, id).
 		Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex, &gr, &nr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, fmt.Errorf("%w: rule profile %d", ErrNotFound, id)
@@ -316,7 +320,7 @@ func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile
 	p.GeoIPNoResolve = nr != 0
 	p.ExcludeGlobal = decodeIDs(ex)
 	p.Groups = decodeGroups(gr)
-	p.Rules, err = scanProfileRules(ctx, s.db, id)
+	p.Rules, err = scanProfileRules(ctx, q, id)
 	return p, err
 }
 
@@ -407,16 +411,49 @@ func (s *Store) SaveRuleProfile(ctx context.Context, p model.RuleProfile) (model
 	return s.GetRuleProfile(ctx, p.ID)
 }
 
-// DeleteRuleProfile deletes a profile (subscribers using it fall back to none).
-func (s *Store) DeleteRuleProfile(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM rule_profiles WHERE id=?`, id)
+// ProfileDevices names the devices using profile id (by device id).
+func (s *Store) ProfileDevices(ctx context.Context, id int64) ([]string, error) {
+	return profileDevicesQ(ctx, s.db, id)
+}
+
+func profileDevicesQ(ctx context.Context, q queryer, id int64) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT name FROM devices WHERE rule_profile_id=? ORDER BY id`, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: rule profile %d", ErrNotFound, id)
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
 	}
-	return nil
+	return out, rows.Err()
+}
+
+// DeleteRuleProfile deletes a profile (subscribers using it fall back to
+// none). ErrConflict while a device uses it (v0.20): its traffic would
+// silently change exits.
+func (s *Store) DeleteRuleProfile(ctx context.Context, id int64) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		names, err := profileDevicesQ(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if len(names) > 0 {
+			return fmt.Errorf("%w: 规则方案仍被设备使用: %s", ErrConflict, strings.Join(names, "、"))
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM rule_profiles WHERE id=?`, id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: rule profile %d", ErrNotFound, id)
+		}
+		return nil
+	})
 }
 
 // ---------------------------------------------------------------------------

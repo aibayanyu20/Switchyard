@@ -40,6 +40,7 @@ type Profile struct {
 // GroupState is the live state of one failover selector.
 type GroupState struct {
 	Members []model.OutboundRef // primary first, canonical
+	Fastest bool                // v0.20: lowest latency instead of first healthy
 	AllDown bool
 	Active  model.OutboundRef // "" = unknown
 	// Health by member ref: up | down | unknown.
@@ -71,7 +72,10 @@ type srule struct {
 	Match      model.RuleMatch
 	Out        string
 	Backups    []model.OutboundRef
-	NodeID     int64 // node / external layer: the source node
+	Fastest    bool   // v0.20: model.Rule.Fastest
+	Target     string // v0.20: the 规则方案 target Out was resolved from (device subjects)
+	Unresolved bool   // v0.20: that target has no node (Out is block)
+	NodeID     int64  // node / external layer: the source node
 	ExtSubID   int64
 	ExtSubName string
 	Link       string
@@ -132,7 +136,7 @@ func newIndex(in *Input) *index {
 		x.exts[e.ID] = e
 	}
 	for _, g := range in.Failover {
-		x.groups[membersKey(g.Members)] = g
+		x.groups[groupKey(g.Members, g.Fastest)] = g
 	}
 	pre, post := model.SplitGlobal(in.GlobalRules)
 	for _, r := range pre {
@@ -161,6 +165,14 @@ func membersKey(m []model.OutboundRef) string {
 		s[i] = string(canon(r))
 	}
 	return strings.Join(s, ",")
+}
+
+// groupKey is membersKey plus the mode (as GET /api/failover "key").
+func groupKey(m []model.OutboundRef, fastest bool) string {
+	if fastest {
+		return "fast:" + membersKey(m)
+	}
+	return membersKey(m)
 }
 
 // outLabel names an outbound (device subjects) or a subscription target.
@@ -241,6 +253,9 @@ func LayerLabel(layer string, index int, nodeName, extName string) string {
 	return fmt.Sprintf("设备规则 #%d", n)
 }
 
+// profileLink is the page of a 规则方案.
+func profileLink(id int64) string { return "/rules/profiles/" + strconv.FormatInt(id, 10) }
+
 func globalLink(id int64) string {
 	if id > 0 {
 		return "/rules?rule=" + strconv.FormatInt(id, 10)
@@ -267,11 +282,17 @@ func deviceSubject(in *Input, x *index, d model.Device) *subject {
 		}
 		r := srule{N: len(s.Rules) + 1, Layer: string(er.Layer), LayerIndex: er.Index, RuleID: er.Rule.ID,
 			Match: er.Rule.Match, Out: string(er.Rule.Outbound), Backups: er.Rule.Backups,
+			Fastest: er.Rule.Fastest, Target: er.Target, Unresolved: er.Unresolved,
 			NodeID: er.Source.NodeID, ExtSubID: er.Source.ExtSubID, ExtSubName: er.Source.ExtSubName,
 			Label: LayerLabel(string(er.Layer), er.Index, er.Source.NodeName, er.Source.ExtSubName)}
 		switch er.Layer {
 		case model.LayerGlobalPre, model.LayerGlobal:
 			r.Link = globalLink(er.Rule.ID)
+		case model.LayerProfile:
+			r.Link = profileLink(er.Source.ProfileID)
+			if er.Rule.ID > 0 {
+				r.Link += "?rule=" + strconv.FormatInt(er.Rule.ID, 10)
+			}
 		case model.LayerNode:
 			r.Link = "/nodes/" + strconv.FormatInt(er.Source.NodeID, 10) + "/rules"
 			if er.Rule.ID > 0 {
@@ -342,8 +363,7 @@ func globalSubject(in *Input, x *index) *subject {
 
 // profileSubject is a subscription rule profile.
 func profileSubject(in *Input, x *index, p *Profile) *subject {
-	pid := strconv.FormatInt(p.Profile.ID, 10)
-	link := "/subscriptions/profiles/" + pid
+	link := profileLink(p.Profile.ID)
 	s := &subject{Kind: subProfile, Scope: Scope{Type: ScopeProfile, ID: p.Profile.ID, Name: p.Profile.Name},
 		in: in, idx: x, profile: p, Default: p.Final, DefaultLink: link}
 	pre, post := model.SplitGlobal(in.GlobalRules)

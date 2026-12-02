@@ -362,12 +362,7 @@ func (r *resolved) customGroups(cs []namedCustom) []customOut {
 // NameMatches (v0.19) reports whether a proxy name is auto-included by a
 // group's Include / Exclude keywords, the way the rendered group adds it.
 func NameMatches(name string, include, exclude []string) bool {
-	inc := lowerAll(include)
-	if len(inc) == 0 {
-		return false
-	}
-	n := strings.ToLower(name)
-	return containsAny(n, inc) && !containsAny(n, lowerAll(exclude))
+	return model.NameMatches(name, include, exclude)
 }
 
 func lowerAll(l []string) []string {
@@ -382,36 +377,9 @@ func lowerAll(l []string) []string {
 
 func containsAny(s string, subs []string) bool {
 	for _, x := range subs {
-		if keywordIn(s, x) {
+		if model.KeywordIn(s, x) {
 			return true
 		}
-	}
-	return false
-}
-
-// keywordIn (v0.17): s contains the (lower-case) keyword k. An end of k that
-// is an ASCII letter must not touch another ASCII letter in s, so "us" finds
-// "US 01", "lisa-us-600g" and "US01" but not "Russia" or "Australia", and
-// "la" finds "LA 02" but not "Thailand". Other keywords (中文, emoji, "1")
-// are plain substrings. Keep in step with matchesKeywords in
-// web/src/utils/profileGroups.ts.
-func keywordIn(s, k string) bool {
-	if k == "" {
-		return false
-	}
-	isLetter := func(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
-	checkL, checkR := isLetter(k[0]), isLetter(k[len(k)-1])
-	for from := 0; from <= len(s)-len(k); {
-		i := strings.Index(s[from:], k)
-		if i < 0 {
-			return false
-		}
-		i += from
-		end := i + len(k)
-		if (!checkL || i == 0 || !isLetter(s[i-1])) && (!checkR || end == len(s) || !isLetter(s[end])) {
-			return true
-		}
-		from = i + 1
 	}
 	return false
 }

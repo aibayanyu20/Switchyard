@@ -18,10 +18,10 @@ export function isExitRef(ref: string | null | undefined): ref is `node:${number
 }
 
 /** GET /api/failover group key for an exit: "[primary, ...backups].join(',')"; "" without backups */
-export function failoverKey(primary: OutboundRef | null | undefined, backups: readonly OutboundRef[] | null | undefined): string {
+export function failoverKey(primary: OutboundRef | null | undefined, backups: readonly OutboundRef[] | null | undefined, fastest = false): string {
   if (!primary || !backups?.length)
     return ''
-  return [primary, ...backups].join(',')
+  return (fastest ? 'fast:' : '') + [primary, ...backups].join(',')
 }
 
 /**
@@ -92,6 +92,11 @@ export interface FailoverBadge {
 
 /** the tag shown next to an exit that has failed over (orange) or whose members are all down (red) */
 export function failoverBadge(status: FailoverGroupStatus | null | undefined, labelOf: (ref: OutboundRef) => string): FailoverBadge | null {
+  if (status?.fastest) {
+    return status.allDown
+      ? { text: '全部不可用', tone: 'bad', title: '这些节点都连不上，流量会失败（不会改走直连），有一个恢复就自动切过去' }
+      : null
+  }
   const text = activeLabel(status, labelOf)
   if (!status || !text)
     return null

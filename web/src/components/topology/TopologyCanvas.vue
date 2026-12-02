@@ -253,6 +253,8 @@ function ariaLabel(b: TopoBox): string {
 .kind-layer.tone-pre .topo-label { fill: var(--sy-signal); }
 .kind-layer.tone-device .topo-rect { fill: var(--sy-accent-soft); stroke: var(--sy-accent); }
 .kind-layer.tone-device .topo-label { fill: var(--sy-accent); }
+.kind-layer.tone-profile .topo-rect { fill: var(--sy-surface); stroke: var(--sy-accent); }
+.kind-layer.tone-profile .topo-label { fill: var(--sy-accent); }
 .kind-layer.tone-node .topo-rect { fill: var(--sy-signal-soft); stroke: var(--sy-signal); }
 .kind-layer.tone-node .topo-label { fill: var(--sy-signal); }
 .kind-layer.tone-global .topo-rect { fill: var(--sy-ok-soft); stroke: var(--sy-ok); }

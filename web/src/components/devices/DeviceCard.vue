@@ -4,9 +4,10 @@ import { ApartmentOutlined, EllipsisOutlined, LaptopOutlined } from '@antdv-next
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import FailoverTags from '@/components/common/FailoverTags.vue'
-import { detectMode, routeBackups, routeExit, routeSentence } from '@/components/onboarding/onboarding'
+import { detectMode, routeBackups, routeExit, routeSentence, withProfileSentence } from '@/components/onboarding/onboarding'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import { useNodesStore } from '@/stores/nodes'
+import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { checkText, relativeTime } from '@/utils/cards'
 import { formatTime } from '@/utils/format'
 import { identifiersText } from '@/utils/gateway'
@@ -24,13 +25,17 @@ const emit = defineEmits<{ edit: [], toggle: [enabled: boolean], remove: [] }>()
 
 const router = useRouter()
 const nodesStore = useNodesStore()
+const subs = useSubscriptionsStore()
+if (props.device.ruleProfileId)
+  void subs.ensureProfiles()
 
 const gateway = computed(() => props.device.access === 'gateway')
 const tone = computed(() => deviceTone(props.device, props.activity, props.now))
 const sentence = computed(() => {
   const d = props.device
   const exit = routeExit(d.rules, d.defaultOutbound)
-  return routeSentence(detectMode(d.rules, d.defaultOutbound), exit ? nodesStore.label(exit) : '')
+  const own = routeSentence(detectMode(d.rules, d.defaultOutbound), exit ? nodesStore.label(exit) : '')
+  return withProfileSentence(own, d.ruleProfileId ? subs.profileName(d.ruleProfileId) : undefined)
 })
 /** v0.16: 「+N 备用」 and 「当前使用：备用1 · B」 for the exit */
 const exitRef = computed(() => routeExit(props.device.rules, props.device.defaultOutbound))

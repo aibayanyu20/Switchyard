@@ -7,6 +7,7 @@ import { ApiError, devicesApi } from '@/api'
 import AccessCard from '@/components/device/AccessCard.vue'
 import ConnectGuide from '@/components/device/ConnectGuide.vue'
 import DeviceCheck from '@/components/device/DeviceCheck.vue'
+import DeviceProfileCard from '@/components/device/DeviceProfileCard.vue'
 import DeviceHeader from '@/components/device/DeviceHeader.vue'
 import EffectiveRules from '@/components/device/EffectiveRules.vue'
 import GatewayAccessCard from '@/components/device/GatewayAccessCard.vue'
@@ -30,6 +31,7 @@ import { useSpeedHistory } from '@/composables/useSpeedHistory'
 import { useUndoToast } from '@/composables/useUndoToast'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useAdvanced, useAdvancedForced } from '@/stores/prefs'
+import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { toDeviceCheck } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
@@ -291,6 +293,15 @@ const inheritAction = useAction(async (patch: { inheritNodeRules?: boolean, inhe
   }
 })
 
+// ---- v0.20 规则方案 ----
+const subs = useSubscriptionsStore()
+void subs.ensureProfiles()
+const ruleProfile = computed(() => subs.profiles.find(p => p.id === device.value?.ruleProfileId))
+const profileAction = useAction(async (id: number) => {
+  await update({ ruleProfileId: id })
+  explain.value = null
+})
+
 // ---- v0.11 这台设备不用某条全局规则 ----
 const excluding = ref<number | null>(null)
 async function setExcluded(ruleId: number, exclude: boolean) {
@@ -376,7 +387,7 @@ const effectiveHighlight = computed(() => {
   return { matched, uncertain: r.uncertainEffective ?? [] }
 })
 /** reload the merged preview when anything feeding it on this page was saved */
-const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${(device.value.excludedGlobalRules ?? []).join(',')}|${JSON.stringify(device.value.rules)}` : '')
+const effectiveVersion = computed(() => device.value ? `${device.value.updatedAt}|${device.value.defaultOutbound}|${device.value.inheritNodeRules}|${device.value.inheritGlobalRules}|${(device.value.excludedGlobalRules ?? []).join(',')}|${device.value.ruleProfileId ?? 0}|${JSON.stringify(device.value.rules)}` : '')
 // 规则体检 follows every save that changes the merged list (loaded once 诊断 or 分流规则 is opened)
 let checkedVersion = ''
 watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === 'rules'] as const, ([v, onTab]) => {
@@ -451,13 +462,14 @@ watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === '
         <SectionCard title="分流规则" variant="plain">
           <div class="sy-dd-rules-sum text-body-sm">
             <template v-if="ruleCount">
-              <span>{{ ruleCount }} 条分流规则：特定网站单独指定怎么走，越靠上越优先</span>
+              <span>{{ ruleCount }} 条分流规则：特定网站单独指定怎么走，越靠上越优先<template v-if="ruleProfile">；之后还有规则方案「{{ ruleProfile.name }}」</template></span>
               <RouterLink :to="{ query: { ...route.query, tab: 'rules' } }">
                 去设置 →
               </RouterLink>
             </template>
             <template v-else>
-              <span>还没有分流规则：想让某些网站直连、走别的节点或拦截，就在这里加</span>
+              <span v-if="ruleProfile">用规则方案「{{ ruleProfile.name }}」，没有自己的规则</span>
+              <span v-else>还没有分流规则：想让某些网站直连、走别的节点或拦截，就在这里加</span>
               <RouterLink :to="{ query: { ...route.query, tab: 'rules', add: '1' } }">
                 添加第一条 →
               </RouterLink>
@@ -507,6 +519,7 @@ watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === '
 
       <!-- 分流规则 (v0.16): kept mounted once visited so unsaved edits survive tab switches -->
       <div v-if="rulesMounted" v-show="tab === 'rules'" class="sy-stack">
+        <DeviceProfileCard :device="device" :saving="profileAction.pending.value" @change="profileAction.exec" />
         <RulesWorkbench
           id="rules"
           ref="rulesEditor"

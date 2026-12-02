@@ -200,6 +200,9 @@ var migrations = []string{
 	// v0.19: 防 DNS 泄露 of a rule profile — GEOIP rules rendered with
 	// no-resolve. Existing profiles keep 0 (off).
 	`ALTER TABLE rule_profiles ADD COLUMN geoip_no_resolve INTEGER NOT NULL DEFAULT 0;`,
+	// v0.20: the 规则方案 of a device (NULL = none). Deleting a profile a
+	// device uses is refused (DeleteRuleProfile).
+	`ALTER TABLE devices ADD COLUMN rule_profile_id INTEGER;`,
 }
 
 const (
@@ -709,7 +712,7 @@ func (s *Store) setNodeLatency(ctx context.Context, id int64, ms int) error {
 // ---------------------------------------------------------------------------
 
 const deviceCols = `id, name, note, access, username, password, default_outbound, enabled, created_at, updated_at, last_check,
-	inherit_node_rules, inherit_global_rules, excluded_global, backup_outbounds`
+	inherit_node_rules, inherit_global_rules, excluded_global, backup_outbounds, rule_profile_id`
 
 func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 	var (
@@ -721,10 +724,14 @@ func scanDevice(sc interface{ Scan(...any) error }) (model.Device, error) {
 		inhNode, inhGlobal int
 		excluded           string
 		backups            string
+		profile            sql.NullInt64
 	)
 	if err := sc.Scan(&d.ID, &d.Name, &d.Note, &access, &d.Username, &d.Password, &defOut,
-		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal, &excluded, &backups); err != nil {
+		&enabled, &createdAt, &updated, &lastCheck, &inhNode, &inhGlobal, &excluded, &backups, &profile); err != nil {
 		return d, err
+	}
+	if profile.Valid {
+		d.RuleProfileID = &profile.Int64
 	}
 	d.ExcludedGlobalRules = decodeIDs(excluded)
 	d.BackupOutbounds = decodeRefs(backups)
@@ -854,7 +861,48 @@ func (s *Store) listDevices(ctx context.Context) ([]model.Device, error) {
 			addSource(&out[i], kind, val)
 		}
 	}
-	return out, srows.Err()
+	if err := srows.Err(); err != nil {
+		return nil, err
+	}
+	profiles := map[int64]*model.RuleProfile{}
+	for i := range out {
+		if err := attachProfile(ctx, tx, &out[i], profiles); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// attachProfile fills d.Profile (shared through seen, read-only).
+func attachProfile(ctx context.Context, q queryer, d *model.Device, seen map[int64]*model.RuleProfile) error {
+	if d.RuleProfileID == nil {
+		return nil
+	}
+	id := *d.RuleProfileID
+	if seen[id] == nil {
+		p, err := getRuleProfileQ(ctx, q, id)
+		if err != nil {
+			return fmt.Errorf("device %d: %w", d.ID, err)
+		}
+		seen[id] = &p
+	}
+	d.Profile = seen[id]
+	return nil
+}
+
+// checkProfileRef refuses a device whose 规则方案 does not exist.
+func checkProfileRef(ctx context.Context, tx *sql.Tx, d model.Device) error {
+	if d.RuleProfileID == nil {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rule_profiles WHERE id=?`, *d.RuleProfileID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: rule profile %d", ErrNotFound, *d.RuleProfileID)
+	}
+	return nil
 }
 
 func addSource(d *model.Device, kind, val string) {
@@ -935,7 +983,10 @@ func getDeviceQ(ctx context.Context, q queryer, id int64) (model.Device, error) 
 	if d.Rules, err = loadRules(ctx, q, id); err != nil {
 		return d, err
 	}
-	return d, loadSources(ctx, q, &d)
+	if err := loadSources(ctx, q, &d); err != nil {
+		return d, err
+	}
+	return d, attachProfile(ctx, q, &d, map[int64]*model.RuleProfile{})
 }
 
 func insertRules(ctx context.Context, tx *sql.Tx, deviceID int64, rules []model.Rule) error {
@@ -966,14 +1017,17 @@ func insertRuleList(ctx context.Context, tx *sql.Tx, stmt string, owner *int64, 
 func (s *Store) createDevice(ctx context.Context, d model.Device) (model.Device, error) {
 	var result model.Device
 	err := s.write(ctx, func(tx *sql.Tx) error {
+		if err := checkProfileRef(ctx, tx, d); err != nil {
+			return err
+		}
 		t := fmtTime(now())
 		res, err := tx.ExecContext(ctx, `INSERT INTO devices
 			(name, note, access, username, password, default_outbound, enabled, created_at, updated_at,
-			 inherit_node_rules, inherit_global_rules, excluded_global, backup_outbounds)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 inherit_node_rules, inherit_global_rules, excluded_global, backup_outbounds, rule_profile_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
 			b2i(d.Enabled), t, t, b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules),
-			encodeRefs(d.BackupOutbounds))
+			encodeRefs(d.BackupOutbounds), profArg(d.RuleProfileID))
 		if err != nil {
 			return mapUnique(err, d)
 		}
@@ -996,12 +1050,15 @@ func (s *Store) createDevice(ctx context.Context, d model.Device) (model.Device,
 func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device, error) {
 	var result model.Device
 	err := s.write(ctx, func(tx *sql.Tx) error {
+		if err := checkProfileRef(ctx, tx, d); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE devices SET name=?, note=?, access=?, username=?, password=?,
 			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, excluded_global=?,
-			backup_outbounds=?, updated_at=? WHERE id=?`,
+			backup_outbounds=?, rule_profile_id=?, updated_at=? WHERE id=?`,
 			d.Name, d.Note, string(d.Access), d.Username, d.Password, string(canonRef(d.DefaultOutbound)),
 			b2i(d.Enabled), b2i(d.InheritNodeRules), b2i(d.InheritGlobalRules), encodeIDs(d.ExcludedGlobalRules),
-			encodeRefs(d.BackupOutbounds), fmtTime(now()), d.ID)
+			encodeRefs(d.BackupOutbounds), profArg(d.RuleProfileID), fmtTime(now()), d.ID)
 		if err != nil {
 			return mapUnique(err, d)
 		}

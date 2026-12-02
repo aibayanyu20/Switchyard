@@ -30,6 +30,12 @@ const (
 	failoverDownAfter = 2               // consecutive failures → down
 	failoverUpAfter   = 2               // consecutive successes → up
 	failoverWorkers   = 8
+	// A 自动测速 selector (v0.20) leaves a working member only for one that
+	// was clearly faster several rounds in a row: every switch cuts the
+	// connections of the old member.
+	fastestMinGainMs = 50
+	fastestRounds    = 3
+	latencyExcluded  = -2 // a disabled backup: never chosen, left at once
 	// failoverSettle delays the tick a kick (apply) asks for, so a burst
 	// of applies is probed once and the new sing-box has its API up.
 	failoverSettle = time.Second
@@ -58,7 +64,9 @@ type groupRuntime struct {
 	since       time.Time
 	allDown     bool
 	lastSwitch  string
-	allDownSeen bool // the all-down warning was logged for this episode
+	fasterTag   string // fastest selectors: the better member seen last …
+	fasterRun   int    // … and for how many rounds in a row
+	allDownSeen bool   // the all-down warning was logged for this episode
 }
 
 type failoverState struct {
@@ -304,6 +312,7 @@ func (s *Server) failoverTick(ctx context.Context) {
 		states  []string
 		desired int
 		allDown bool
+		latency []int // fastest selectors only; -1 = not healthy / unknown, or latencyExcluded
 	}
 	plans := make([]plan, 0, len(groups))
 	for _, g := range groups {
@@ -331,6 +340,27 @@ func (s *Server) failoverTick(ctx context.Context) {
 				p.desired = i
 			}
 		}
+		if g.Fastest {
+			// the healthy member with the lowest latency; none measured yet:
+			// the first that is not down (p.desired above)
+			best := -1
+			for i, tag := range p.tags {
+				ms := -1
+				if h := f.health[tag]; h != nil && h.state == healthUp {
+					ms = h.latencyMs
+				}
+				if i > 0 && !enabled[tag] {
+					ms = latencyExcluded
+				}
+				p.latency = append(p.latency, ms)
+				if ms >= 0 && (best < 0 || ms < p.latency[best]) {
+					best = i
+				}
+			}
+			if best >= 0 {
+				p.desired = best
+			}
+		}
 		if p.desired < 0 {
 			p.desired = 0 // nothing healthy: stay on the primary
 		}
@@ -342,13 +372,13 @@ func (s *Server) failoverTick(ctx context.Context) {
 	}
 
 	for _, p := range plans {
-		s.failoverSelect(ctx, p.g, p.tags, p.states, p.desired, p.allDown)
+		s.failoverSelect(ctx, p.g, p.tags, p.states, p.latency, p.desired, p.allDown)
 	}
 }
 
 // failoverSelect reads one selector and switches it to tags[desired] when
 // it is elsewhere, recording what it observed.
-func (s *Server) failoverSelect(ctx context.Context, g compiler.FailoverGroup, tags, states []string, desired int, allDown bool) {
+func (s *Server) failoverSelect(ctx context.Context, g compiler.FailoverGroup, tags, states []string, latency []int, desired int, allDown bool) {
 	f := s.fo
 	cur, _, err := s.rt.Proxy(ctx, g.Tag)
 	if err != nil {
@@ -375,9 +405,24 @@ func (s *Server) failoverSelect(ctx context.Context, g compiler.FailoverGroup, t
 		// health of the one we would switch to is known.
 		want = cur
 	}
+	if g.Fastest {
+		f.mu.Lock()
+		if cur != want && curIdx >= 0 && states[curIdx] != healthDown && latency[curIdx] != latencyExcluded &&
+			!gs.faster(want, latency[curIdx], latency[desired]) {
+			want = cur
+		} else {
+			gs.fasterTag, gs.fasterRun = "", 0
+		}
+		f.mu.Unlock()
+	}
 	if cur != want {
 		reason := "同步运行状态"
 		switch {
+		case g.Fastest && !allDown && curIdx >= 0:
+			reason = "换到延迟更低的节点"
+			if states[curIdx] == healthDown {
+				reason = "正在用的节点不可用"
+			}
 		case prev == "" || prev != cur || curIdx < 0:
 			// sing-box restarted / restored its cache file / was replaced:
 			// reassert the member we want.
@@ -416,6 +461,20 @@ func (s *Server) failoverSelect(ctx context.Context, g compiler.FailoverGroup, t
 	}
 }
 
+// faster records that tag beat the member in use this round and reports
+// whether it did so clearly and for long enough to switch.
+func (gs *groupRuntime) faster(tag string, curMs, bestMs int) bool {
+	if curMs < 0 || bestMs < 0 || curMs-bestMs < max(fastestMinGainMs, curMs*3/10) {
+		gs.fasterTag, gs.fasterRun = "", 0
+		return false
+	}
+	if gs.fasterTag != tag {
+		gs.fasterTag, gs.fasterRun = tag, 0
+	}
+	gs.fasterRun++
+	return gs.fasterRun >= fastestRounds
+}
+
 // refOfTag maps a member tag back to its ref ("node-3" → "node:3"); the tag
 // itself when it is not a node / relay tag.
 func refOfTag(tag string) string {
@@ -438,7 +497,8 @@ type failoverMemberStatus struct {
 type failoverGroupStatus struct {
 	Tag         string                 `json:"tag"`
 	Members     []model.OutboundRef    `json:"members"`
-	Key         string                 `json:"key"`
+	Key         string                 `json:"key"`     // members joined by ","; "fast:" in front when Fastest
+	Fastest     bool                   `json:"fastest"` // v0.20: 自动测速 (lowest latency), else first healthy
 	Active      model.OutboundRef      `json:"active"`
 	ActiveIndex int                    `json:"activeIndex"`
 	AllDown     bool                   `json:"allDown"`
@@ -452,7 +512,7 @@ func (f *failoverState) snapshot() []failoverGroupStatus {
 	defer f.mu.Unlock()
 	out := make([]failoverGroupStatus, 0, len(f.groups))
 	for _, g := range f.groups {
-		gs := failoverGroupStatus{Tag: g.Tag, Members: slices.Clone(g.Members), ActiveIndex: -1,
+		gs := failoverGroupStatus{Tag: g.Tag, Fastest: g.Fastest, Members: slices.Clone(g.Members), ActiveIndex: -1,
 			Health: make([]failoverMemberStatus, 0, len(g.Members))}
 		keys := make([]string, len(g.Members))
 		tags := make([]string, len(g.Members))
@@ -470,6 +530,9 @@ func (f *failoverState) snapshot() []failoverGroupStatus {
 			gs.Health = append(gs.Health, ms)
 		}
 		gs.Key = strings.Join(keys, ",")
+		if g.Fastest {
+			gs.Key = "fast:" + gs.Key
+		}
 		if rt := f.status[g.Tag]; rt != nil {
 			if i := slices.Index(tags, rt.active); i >= 0 {
 				gs.Active, gs.ActiveIndex = g.Members[i], i

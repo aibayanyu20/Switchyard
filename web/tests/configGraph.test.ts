@@ -73,7 +73,7 @@ test('subject keys round-trip', () => {
 })
 
 test('topology layers include 前置 and 外部订阅 (v0.19 fix)', () => {
-  assert.deepEqual([...TOPO_LAYERS], ['pre', 'device', 'node', 'global', 'external', 'default'])
+  assert.deepEqual([...TOPO_LAYERS], ['pre', 'device', 'profile', 'node', 'global', 'external', 'default'])
   // only drawn when used
   assert.deepEqual(topoLayers({ clients: [] }), ['device', 'node', 'global', 'default'])
 })

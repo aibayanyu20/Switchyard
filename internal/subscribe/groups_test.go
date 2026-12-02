@@ -572,7 +572,7 @@ func TestKeywordInWholeEnglishWords(t *testing.T) {
 		{"x", "", false},
 	}
 	for _, c := range cases {
-		if got := keywordIn(c.name, c.k); got != c.want {
+		if got := model.KeywordIn(c.name, c.k); got != c.want {
 			t.Errorf("keywordIn(%q, %q) = %v, want %v", c.name, c.k, got, c.want)
 		}
 	}

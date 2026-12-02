@@ -149,6 +149,8 @@ export interface Rule {
   note: string
   /** v0.11, global rules only: 'pre' = 前置 (before device / profile rules); absent = 后置 */
   stage?: 'pre' | ''
+  /** v0.20, effective 规则方案 rules only (never stored): use the fastest of [outbound, ...backups] */
+  fastest?: boolean
 }
 
 export interface Device {
@@ -169,6 +171,8 @@ export interface Device {
   inheritGlobalRules?: boolean
   /** v0.11: global rule ids this device skips */
   excludedGlobalRules?: number[]
+  /** v0.20: the 规则方案 after the device's own rules; null = none. PUT: 0 = none, absent = keep */
+  ruleProfileId?: number | null
   /** v0.5 旁路由 identifiers: "192.168.1.23", "192.168.1.0/28", "fd00::23" (server always sends []) */
   sourceIps?: string[]
   /** v0.5 旁路由 identifiers, lowercase colon form (server always sends []) */
@@ -258,6 +262,8 @@ export interface ExplainResult {
   relayId?: number
   /** v0.16: 备用节点 of the chosen exit (node / relay primaries only) */
   backups?: OutboundRef[]
+  /** v0.20: see Rule.fastest */
+  fastest?: boolean
 }
 
 // ---- 模拟请求 (v0.11, docs/API.md) ----
@@ -305,7 +311,8 @@ export interface SimulateResponse {
 
 /** v0.10 'external': rules of the external subscription the device's default node belongs to (after global) */
 /** v0.11 'pre': 前置 global rules (before the device's own); 'global' = 后置 global rules */
-export type RuleLayer = 'pre' | 'device' | 'node' | 'global' | 'external'
+/** v0.20 'profile': the device's 规则方案, after its own rules */
+export type RuleLayer = 'pre' | 'device' | 'profile' | 'node' | 'global' | 'external'
 export type ExplainLayer = RuleLayer | 'default' | 'builtin'
 
 export interface RuleSource {
@@ -314,6 +321,9 @@ export interface RuleSource {
   /** v0.10 external layer */
   extSubId?: number
   extSubName?: string
+  /** v0.20 profile layer */
+  profileId?: number
+  profileName?: string
 }
 
 export interface EffectiveRule {
@@ -325,6 +335,10 @@ export interface EffectiveRule {
   source: RuleSource
   /** v0.11: a global rule this device opted out of (rule.enabled is false too) */
   excluded?: boolean
+  /** v0.20 profile layer: the 规则方案 target rule.outbound was resolved from */
+  target?: SubTarget
+  /** v0.20: that target has no node on this device (the traffic is blocked) */
+  unresolved?: boolean
 }
 
 export interface EffectiveRulesResponse {
@@ -401,6 +415,8 @@ export interface DeviceInput {
   inheritGlobalRules?: boolean
   /** v0.11: absent = keep current */
   excludedGlobalRules?: number[]
+  /** v0.20: 0 = none; absent = none on create, keep current on update */
+  ruleProfileId?: number
   /** v0.5; absent → [] on create, keep current on update */
   sourceIps?: string[]
   /** v0.5; absent → [] on create, keep current on update */
@@ -1942,8 +1958,10 @@ export interface FailoverGroupStatus {
   tag: string
   /** [primary, 备用1, …] */
   members: OutboundRef[]
-  /** members.join(",") */
+  /** members.join(","); "fast:" in front when fastest */
   key: string
+  /** v0.20: picks the lowest latency instead of the first healthy member */
+  fastest?: boolean
   /** the member in use; "" while unknown */
   active: OutboundRef | ''
   /** 0 = primary, 1 = 备用1 …; -1 while unknown */

@@ -170,7 +170,7 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 		}
 		if opts.Trace {
 			if len(res.Steps) < maxTraceSteps {
-				st := ExplainStep{EffectiveIndex: ei, Layer: er.Layer, LayerIndex: er.Index, Verdict: "no", Outbound: r.Outbound, Backups: r.Backups, Note: r.Note}
+				st := ExplainStep{EffectiveIndex: ei, Layer: er.Layer, LayerIndex: er.Index, Verdict: "no", Outbound: r.Outbound, Backups: r.Backups, Fastest: r.Fastest, Note: r.Note}
 				switch o.v {
 				case triYes:
 					st.Verdict, st.Why = "yes", o.why
@@ -194,6 +194,8 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 			}
 			res.Outbound = r.Outbound
 			res.Backups = r.Backups
+			res.Fastest = r.Fastest
+			res.Target = er.Target
 			why := o.why
 			if why == "" {
 				why = "条件成立"
@@ -202,6 +204,11 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 				res.Why = why
 			}
 			switch er.Layer {
+			case model.LayerProfile:
+				res.Reason = fmt.Sprintf("命中规则方案「%s」的规则 #%d：%s", er.Source.ProfileName, er.Index+1, why)
+				if er.Unresolved {
+					res.Reason += "（这条规则的出口没有可用节点，已拦截）"
+				}
 			case model.LayerNode:
 				res.Reason = fmt.Sprintf("命中节点「%s」规则 #%d：%s", er.Source.NodeName, er.Index+1, why)
 			case model.LayerGlobal:
@@ -253,6 +260,8 @@ const (
 // layerPrefix names a rule layer for messages.
 func layerPrefix(l model.RuleLayer) string {
 	switch l {
+	case model.LayerProfile:
+		return "规则方案"
 	case model.LayerNode:
 		return "节点规则"
 	case model.LayerGlobal:

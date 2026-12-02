@@ -142,6 +142,21 @@ func (v *validator) validateDevices(all, enabled []model.Device, nodes map[int64
 			v.validateRuleFor(fmt.Sprintf("%s 规则 #%d", dl, i+1), r, nodes, gatewayCapable(d))
 		}
 	}
+	// v0.20: the conditions of every 规则方案 an enabled device uses (once
+	// each; the resolved exits come from nodes, so they exist).
+	checked := map[int64]bool{}
+	for _, d := range enabled {
+		if d.Profile == nil || checked[d.Profile.ID] {
+			continue
+		}
+		checked[d.Profile.ID] = true
+		for i, r := range d.Profile.Rules {
+			if r.Enabled {
+				v.validateRule(fmt.Sprintf("规则方案 %s 规则 #%d", d.Profile.Name, i+1),
+					model.Rule{Match: r.Match, Outbound: model.OutboundDirect}, nodes)
+			}
+		}
+	}
 }
 
 // nodeLabel names a node for messages (its name, else #id).
