@@ -7,7 +7,7 @@ import OutboundTag from '@/components/common/OutboundTag.vue'
 import { useUiStore } from '@/stores/ui'
 import { LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
-import { chainedRelayOf, formatFlow, formatRate, modeLabel, outboundLabelOf, relayStatusLabel, TOPO_LAYERS, viaLabel } from '@/utils/topology'
+import { chainedRelayOf, formatFlow, formatRate, modeLabel, outboundLabelOf, relayStatusLabel, TOPO_LAYERS, unknownState, viaLabel } from '@/utils/topology'
 
 /** Side panel for the selected topology box. */
 const props = defineProps<{ data: TopologyResponse, selected: string }>()
@@ -118,6 +118,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
         <span class="text-title font-600 break-all">{{ client.name }}</span>
         <span class="sy-chip" :class="client.mode === 'proxy' ? 'sy-chip-accent' : client.mode === 'gateway' ? 'sy-chip-signal' : 'sy-chip-plain'">{{ client.kind === 'device' ? modeLabel(client.mode) : '旁路由' }}</span>
         <span v-if="client.kind === 'device' && !client.enabled" class="sy-chip">已停用</span>
+        <span v-else-if="client.kind === 'unknown'" class="color-ant-text-tertiary text-caption">{{ unknownState(client, data.live.available).text }}</span>
         <span v-else-if="client.online" class="lat-good text-caption">● 在线</span>
         <span v-else class="lat-none text-caption">● 离线</span>
       </div>
@@ -166,7 +167,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
       <div v-if="client.kind === 'unknown'" class="grid gap-1">
         <div>{{ unknownText }}</div>
         <div class="color-ant-text-tertiary text-caption">
-          没有登记成设备的局域网设备，把网关指向本服务器后按这个策略上网。
+          这不是一台真实的设备，开着旁路由就会一直显示。没登记的局域网设备把网关指向本服务器后，按这个策略上网。
         </div>
       </div>
 

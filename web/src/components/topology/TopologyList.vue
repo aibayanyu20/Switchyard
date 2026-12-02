@@ -33,6 +33,7 @@ function onChange(keys: string[] | string) {
           <span class="font-500">{{ byId.get(String(item.key))!.name }}</span>
           <span class="color-ant-text-tertiary text-caption">· {{ byId.get(String(item.key))!.modeLabel }}</span>
           <span v-if="!byId.get(String(item.key))!.enabled" class="text-caption color-ant-text-tertiary">· 已停用</span>
+          <span v-else-if="byId.get(String(item.key))!.stateText" class="text-caption color-ant-text-tertiary">· {{ byId.get(String(item.key))!.stateText }}</span>
           <span v-else-if="byId.get(String(item.key))!.online" class="text-caption lat-good">● 在线</span>
           <span v-else class="text-caption lat-none">● 离线</span>
         </span>

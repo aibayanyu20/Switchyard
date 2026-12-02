@@ -110,6 +110,8 @@ export interface TopoBox {
   online: boolean
   /** drawn with a dashed outline (discovered/unknown clients, missing/disabled nodes, inactive inbound) */
   dashed: boolean
+  /** the 其他设备 policy box while no device uses it: drawn pale */
+  idle?: boolean
   /** can be selected (collapsed/more boxes are buttons with their own action) */
   selectable: boolean
 }
@@ -251,9 +253,21 @@ export function viaConnections(c: Pick<TopoClient, 'live'>, via: string): number
 
 interface PathSeg { client: string, inbound: string | null, layer: string, outbound: string }
 
-function clientSub(c: TopoClient): string {
+/**
+ * State of the 其他设备 box. It is the gateway's policy for unregistered devices, not a device, so it is
+ * never 在线/离线. Without live data, or when the policy blocks, "nobody uses it" is not something we know.
+ */
+export function unknownState(c: Pick<TopoClient, 'routes' | 'totals'>, liveAvailable: boolean): { text: string, idle: boolean } {
+  if (c.totals.connections > 0)
+    return { text: `未登记的设备 · ${c.totals.connections} 连接`, idle: false }
+  if (c.routes.length === 1 && c.routes[0]!.layer === 'default' && c.routes[0]!.outbound === 'block')
+    return { text: '未登记的设备一律拦截', idle: false }
+  return liveAvailable ? { text: '目前没有设备在用', idle: true } : { text: '未登记的设备走这里', idle: false }
+}
+
+function clientSub(c: TopoClient, liveAvailable: boolean): string {
   if (c.kind === 'unknown')
-    return c.totals.connections > 0 ? `其他局域网设备 · ${c.totals.connections} 连接` : '其他局域网设备'
+    return unknownState(c, liveAvailable).text
   if (!c.enabled)
     return '已停用'
   if (c.kind === 'device' && !c.inbounds.length)
@@ -392,7 +406,7 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
     }
     const c = row.c
     const faint = c.kind !== 'device'
-    add({ id: c.id, col: 'client', kind: 'client', label: truncate(c.name, 12), title: c.name, sub: clientSub(c), tone: faint ? 'faint' : c.mode, online: c.online, dashed: faint, selectable: true }, i)
+    add({ id: c.id, col: 'client', kind: 'client', label: truncate(c.name, 12), title: c.name, sub: clientSub(c, t.live.available), tone: faint ? 'faint' : c.mode, online: c.online, dashed: faint, idle: c.kind === 'unknown' && unknownState(c, t.live.available).idle, selectable: true }, i)
   })
   t.inbounds.forEach((inb, i) => {
     const sub = inb.id === 'proxy'
@@ -402,6 +416,9 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
   })
   const layerUsers = new Map<string, number>()
   for (const c of t.clients) {
+    // the 其他设备 policy is not a device: it only counts while something uses it
+    if (c.kind === 'unknown' && c.totals.connections === 0)
+      continue
     for (const l of new Set(c.routes.map(r => r.layer))) layerUsers.set(l, (layerUsers.get(l) ?? 0) + 1)
   }
   layers.forEach((l, i) => {
@@ -587,6 +604,13 @@ export function layoutTopology(t: TopologyResponse, opts: TopoLayoutOptions = {}
       if (keepEdges.has(e.id)) {
         if (e.tone !== 'off' && e.tone !== 'block')
           e.tone = 'focus'
+        // relay → outbound → internet lines are shared: show only the selected client's own traffic on them
+        if (selClient && (e.to === 'internet' || e.from.startsWith('relay:'))) {
+          const ref = (e.to === 'internet' ? e.from : e.to).slice(4)
+          const own = selClient.live.reduce((n, f) => f.outbound === ref ? n + f.connections : n, 0)
+          e.width = edgeWidth(own)
+          e.animated = own > 0
+        }
       }
       else {
         e.dim = true
@@ -653,6 +677,8 @@ export interface TopoListItem {
   modeLabel: string
   online: boolean
   enabled: boolean
+  /** 其他设备 policy: shown instead of 在线/离线 ("" = a real device) */
+  stateText: string
   steps: TopoListStep[]
   live: TopoListFlow[]
 }
@@ -671,7 +697,7 @@ export function topologyText(t: TopologyResponse): TopoListItem[] {
       const via = chainedRelayOf(t, f.outbound)?.name ?? ''
       return { ...f, label, relay: via, text: `${via ? `经 ${via} → ` : ''}${label} · ${viaLabel(f.via)} · ${formatFlow(f)}` }
     })
-    return { id: c.id, name: c.name, kind: c.kind, modeLabel: modeLabel(c.mode), online: c.online, enabled: c.enabled, steps, live }
+    return { id: c.id, name: c.name, kind: c.kind, modeLabel: modeLabel(c.mode), online: c.online, enabled: c.enabled, stateText: c.kind === 'unknown' ? unknownState(c, t.live.available).text : '', steps, live }
   })
 }
 

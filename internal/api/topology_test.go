@@ -319,7 +319,7 @@ func TestTopologyGateway(t *testing.T) {
 	if got := routesString(unk.Routes); got != "global>block(2,0) default>direct(0,-1)" {
 		t.Fatalf("unknown allow routes %s", got)
 	}
-	if len(unk.Live) != 1 || unk.Live[0].Connections != 1 || unk.Live[0].Download != 50 || unk.Name != "未登记设备" {
+	if len(unk.Live) != 1 || unk.Live[0].Connections != 1 || unk.Live[0].Download != 50 || unk.Name != "其他设备（默认策略）" {
 		t.Fatalf("unknown live %+v", unk)
 	}
 	if tj.Summary.Discovered != 1 || tj.Summary.DiscoveredHidden != 0 || tj.Summary.Online != 2 {

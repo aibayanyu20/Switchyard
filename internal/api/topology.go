@@ -352,7 +352,7 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 				Inbounds: []string{"gateway"}, Routes: []topoRoute{}, Live: fl, Totals: tot})
 		}
 		g := st.Gateway
-		unk := topoClient{ID: "unknown", Kind: "unknown", Name: "未登记设备", Mode: "gateway", Enabled: true,
+		unk := topoClient{ID: "unknown", Kind: "unknown", Name: "其他设备（默认策略）", Mode: "gateway", Enabled: true,
 			Inbounds: []string{"gateway"}, Live: []topoFlow{}}
 		if g.UnknownPolicy == model.UnknownBlock {
 			unk.Routes = []topoRoute{{Outbound: model.OutboundBlock, Layer: model.LayerDefault, Rules: 0, First: -1}}

@@ -266,7 +266,8 @@ the activity poller's last poll (no extra Clash API call per request).
   `mode` (`proxy`, `both`, `gateway`), then by name (case-insensitive), then
   id; then up to 20 discovered LAN clients (`id` `discovered:<ip>`, newest
   first; the rest counted in `summary.discoveredHidden`); then `unknown`
-  (未登记设备, the unknown-client policy). Discovered/unknown appear only when
+  (named 其他设备（默认策略）: the policy for unregistered clients, not a
+  device, so it is listed even when nobody uses it). Discovered/unknown appear only when
   gateway mode is enabled. `routes` groups the enabled effective rules
   (`model.EffectiveRules`) by (`layer`, `outbound`) in first-appearance
   order — `rules` = count, `first` = effective index of the first one — and

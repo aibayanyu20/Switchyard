@@ -14,6 +14,7 @@ import {
   PAD,
   topologyText,
   truncate,
+  unknownState,
 } from '../src/utils/topology.ts'
 
 const zero: TopoStats = { connections: 0, upload: 0, download: 0, upRate: 0, downRate: 0 }
@@ -130,13 +131,56 @@ test('hidden discovered clients get a "more" box with no edges', () => {
   const t = topo([
     device(1),
     { ...device(0), id: 'discovered:192.168.1.9', kind: 'discovered', deviceId: undefined, name: '192.168.1.9', mode: 'gateway', inbounds: ['gateway'], routes: [] },
-    { ...device(0), id: 'unknown', kind: 'unknown', deviceId: undefined, name: '未登记设备', mode: 'gateway', inbounds: ['gateway'] },
+    { ...device(0), id: 'unknown', kind: 'unknown', deviceId: undefined, name: '其他设备（默认策略）', mode: 'gateway', inbounds: ['gateway'] },
   ])
   t.summary.discoveredHidden = 5
   const l = layoutTopology(t, {})
   assert.deepEqual(ids(l.boxes.filter(b => b.col === 'client')), ['device:1', 'discovered:192.168.1.9', 'discovered-more', 'unknown'])
   assert.equal(l.boxes.find(b => b.id === 'discovered-more')!.label, '其他 5 台未登记')
   assert.ok(!l.edges.some(e => e.from === 'discovered-more' || e.to === 'discovered-more'))
+})
+
+/** An iPad with live traffic and the idle 其他设备 policy, both going direct by default. */
+function withPolicy(policy: Partial<TopoClient> = {}): TopologyResponse {
+  const ipad = device(1, { name: 'iPad', mode: 'gateway', inbounds: ['gateway'], live: [flow('direct', 'gateway', 2), flow('node:3', 'gateway', 1)], totals: stats(3) })
+  const unknown: TopoClient = { ...device(0), id: 'unknown', kind: 'unknown', deviceId: undefined, name: '其他设备（默认策略）', mode: 'gateway', online: false, inbounds: ['gateway'], ...policy }
+  return topo([ipad, unknown], {
+    inbounds: [{ id: 'gateway', label: '旁路由', listen: '10.0.0.2', enabled: true, active: true, error: '' }],
+    outbounds: [out('direct', '直连', { totals: stats(2) }), out('node:3', '香港-01', { nodeId: 3, totals: stats(1) })],
+  })
+}
+
+test('其他设备 policy box: pale and not counted while nobody uses it', () => {
+  const box = (t: TopologyResponse, id: string) => layoutTopology(t).boxes.find(b => b.id === id)!
+  const idle = withPolicy()
+  assert.equal(box(idle, 'unknown').label, '其他设备（默认策略）')
+  assert.equal(box(idle, 'unknown').sub, '目前没有设备在用')
+  assert.equal(box(idle, 'unknown').idle, true)
+  assert.equal(box(idle, 'layer:default').sub, '1 台在用')
+  assert.ok(!box(idle, 'device:1').idle)
+  assert.equal(topologyText(idle)[1]!.stateText, '目前没有设备在用')
+  assert.equal(topologyText(idle)[0]!.stateText, '')
+
+  const used = withPolicy({ online: true, live: [flow('direct', 'gateway', 2)], totals: stats(2) })
+  assert.equal(box(used, 'unknown').sub, '未登记的设备 · 2 连接')
+  assert.equal(box(used, 'unknown').idle, false)
+  assert.equal(box(used, 'layer:default').sub, '2 台在用')
+
+  // no live data or a blocking policy: never claim that nobody uses it
+  assert.deepEqual(unknownState(idle.clients[1]!, false), { text: '未登记的设备走这里', idle: false })
+  const block = withPolicy({ routes: [{ outbound: 'block', layer: 'default', rules: 0, first: -1 }] })
+  assert.deepEqual(unknownState(block.clients[1]!, true), { text: '未登记的设备一律拦截', idle: false })
+})
+
+test('a selected client does not light up other clients\' traffic on shared lines', () => {
+  const edge = (selected: string | null) => layoutTopology(withPolicy(), { selected }).edges.find(e => e.id === 'out:direct>internet')!
+  assert.equal(edge(null).animated, true)
+  // on the path, but the traffic there is the iPad's
+  assert.equal(edge('unknown').tone, 'focus')
+  assert.equal(edge('unknown').animated, false)
+  assert.equal(edge('unknown').width, edgeWidth(0))
+  assert.equal(edge('device:1').animated, true)
+  assert.equal(edge('device:1').width, edgeWidth(2))
 })
 
 test('selecting a device dims the rest and overlays its live flows', () => {

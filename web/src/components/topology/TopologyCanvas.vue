@@ -150,7 +150,7 @@ function ariaLabel(b: TopoBox): string {
           :key="b.id"
           :transform="`translate(${b.x} ${b.y})`"
           class="topo-box"
-          :class="[`kind-${b.kind}`, `tone-${b.tone}`, { 'is-dim': b.dim, 'is-active': b.active, 'is-dashed': b.dashed, 'is-off': b.kind === 'client' && !b.online, 'is-button': b.selectable || b.kind === 'collapsed' }]"
+          :class="[`kind-${b.kind}`, `tone-${b.tone}`, { 'is-dim': b.dim, 'is-active': b.active, 'is-dashed': b.dashed, 'is-idle': b.idle, 'is-off': b.kind === 'client' && !b.online, 'is-button': b.selectable || b.kind === 'collapsed' }]"
           :tabindex="b.selectable || b.kind === 'collapsed' ? 0 : undefined"
           :role="b.selectable || b.kind === 'collapsed' ? 'button' : undefined"
           :aria-label="ariaLabel(b)"
@@ -211,7 +211,9 @@ function ariaLabel(b: TopoBox): string {
 
 .topo-box { transition: opacity 0.15s; }
 .topo-box.is-button { cursor: pointer; }
-.topo-box.is-dim { opacity: 0.25; }
+.topo-box.is-idle:not(.is-active):not(:hover):not(:focus-visible) { opacity: 0.55; }
+.topo-box.is-dim,
+.topo-box.is-dim.is-idle:not(.is-active):not(:hover):not(:focus-visible) { opacity: 0.25; }
 .topo-box:focus { outline: none; }
 .topo-box:focus-visible .topo-rect { stroke: var(--sy-accent); stroke-width: 2; }
 .topo-rect {
