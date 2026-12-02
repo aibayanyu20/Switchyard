@@ -218,7 +218,7 @@ test('layout: big groups collapse into 「另有 N 条线路」', () => {
 })
 
 test('layout tolerates nulls and unknown refs', () => {
-  const g: ConfigGraphResponse = { subject: { kind: 'unknown', name: '未登记设备', via: null }, rules: [rule(1, 'node:42', { backups: null, findings: null })], exits: null, findings: null }
+  const g: ConfigGraphResponse = { subject: { kind: 'unknown', name: '其他设备（默认策略）', via: null }, rules: [rule(1, 'node:42', { backups: null, findings: null })], exits: null, findings: null }
   const l = layoutConfigGraph(g)
   assert.equal(l.exits[0]!.label, 'node:42')
   assert.equal(l.exits[0]!.health, 'unknown')

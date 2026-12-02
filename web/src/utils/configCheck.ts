@@ -40,7 +40,7 @@ export const CATEGORY_LABEL: Readonly<Record<FindingCategory, string>> = {
 
 const SCOPE_TYPE_LABEL: Readonly<Record<string, string>> = {
   device: '设备',
-  unknown: '未登记设备',
+  unknown: '其他设备（默认策略）',
   global: '全局规则',
   profile: '规则方案',
   gateway: '旁路由',
@@ -48,7 +48,7 @@ const SCOPE_TYPE_LABEL: Readonly<Record<string, string>> = {
 }
 
 /** what the check looked at (empty state 「没发现问题」) */
-export const CHECKED_TEXT = '已检查：所有启用的设备、旁路由下的未登记设备、全局规则、每个规则方案，以及旁路由和 DNS 设置。'
+export const CHECKED_TEXT = '已检查：所有启用的设备、旁路由下的其他设备、全局规则、每个规则方案，以及旁路由和 DNS 设置。'
 
 const LAYER_NAME: Readonly<Record<string, string>> = {
   pre: '前置全局规则',

@@ -222,7 +222,7 @@ func (s *Server) handleConfigGraph(w http.ResponseWriter, r *http.Request) {
 		case configcheck.GraphProfile:
 			msg = "找不到这个规则方案"
 		case configcheck.GraphUnknown:
-			msg = "旁路由没有开启，或未登记设备被拦截：没有可看的规则"
+			msg = "旁路由没有开启，或其他设备（没登记的）被拦截：没有可看的规则"
 		}
 		writeError(w, http.StatusNotFound, msg)
 		return

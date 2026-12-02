@@ -29,7 +29,7 @@ function changeType(t: CondType) {
     <a-select
       :value="row.type"
       :options="typeOptions"
-      class="sy-crow-type"
+      class="w-full"
       :popup-match-select-width="false"
       aria-label="条件类型"
       @update:value="(v: unknown) => changeType(v as CondType)"
@@ -69,14 +69,12 @@ function changeType(t: CondType) {
   align-items: start;
   gap: 8px;
 }
-.sy-crow-type { width: 100%; }
 .sy-crow-input { display: grid; gap: 2px; min-width: 0; }
 .sy-crow-ex { color: var(--sy-faint); overflow-wrap: anywhere; }
 .sy-crow-del { margin-top: 4px; color: var(--sy-faint); }
 
 @media (max-width: 640px) {
   .sy-crow { grid-template-columns: minmax(0, 1fr) auto; }
-  .sy-crow-type { grid-column: 1; }
   .sy-crow-del { grid-column: 2; grid-row: 1; margin-top: 0; }
   .sy-crow-input { grid-column: 1 / -1; }
 }

@@ -53,7 +53,8 @@ const list: Finding[] = [
 test('scope keys and labels', () => {
   assert.equal(scopeKey(tv), 'device:3')
   assert.equal(scopeKey(gw), 'gateway')
-  assert.equal(scopeKey({ type: 'unknown', name: '未登记设备' }), 'unknown')
+  assert.equal(scopeKey({ type: 'unknown', name: '其他设备（默认策略）' }), 'unknown')
+  assert.equal(scopeLabel({ type: 'unknown', name: '其他设备（默认策略）' }), '其他设备（默认策略）')
   assert.equal(scopeLabel(tv), '设备 · 小米电视')
   assert.equal(scopeLabel(prof), '规则方案 · 默认')
   assert.equal(scopeLabel(gw), '旁路由')

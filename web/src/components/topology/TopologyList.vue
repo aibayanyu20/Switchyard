@@ -52,7 +52,7 @@ function onChange(keys: string[] | string) {
             </li>
           </ol>
           <div v-else class="text-body-sm color-ant-text-tertiary">
-            {{ byId.get(String(item.key))!.enabled ? '跟随旁路由的未登记设备策略' : '已停用：这台设备现在不能上网' }}
+            {{ byId.get(String(item.key))!.enabled ? '跟随旁路由的「其他设备（默认策略）」' : '已停用：这台设备现在不能上网' }}
           </div>
           <div v-if="byId.get(String(item.key))!.live.length" class="mt-2 grid gap-1">
             <div class="text-caption color-ant-text-tertiary">

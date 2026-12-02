@@ -52,7 +52,7 @@ const canUncombine = (g: CondGroup) => g.groups.length <= 1 && !(g.groups[0]?.gr
     <template v-else>
       <div class="sy-cge-mode">
         <span class="text-body-sm">这些组之间：</span>
-        <a-select v-model:value="group.mode" :options="modeOptions" class="sy-cge-mode-select" aria-label="组合方式" />
+        <a-select v-model:value="group.mode" :options="modeOptions" class="w-[220px] max-w-full" aria-label="组合方式" />
       </div>
       <template v-for="(child, i) in group.groups" :key="child.id">
         <div v-if="i > 0" class="sy-cge-join" aria-hidden="true">
@@ -111,7 +111,6 @@ const canUncombine = (g: CondGroup) => g.groups.length <= 1 && !(g.groups[0]?.gr
 <style scoped>
 .sy-cge { display: grid; gap: 8px; min-width: 0; }
 .sy-cge-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.sy-cge-mode-select { width: 220px; max-width: 100%; }
 .sy-cge-card {
   display: grid;
   gap: 8px;

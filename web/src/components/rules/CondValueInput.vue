@@ -63,7 +63,7 @@ const on = computed({
       :placeholder="meta.placeholder"
       :open="false"
       :suffix-icon="null"
-      class="sy-cvi-tags"
+      class="sy-cvi-tags w-full"
       :status="problems.length ? 'error' : undefined"
       :aria-label="meta.label"
       @update:value="setTags"
@@ -84,7 +84,7 @@ const on = computed({
       :token-separators="separators"
       :placeholder="meta.placeholder"
       option-filter-prop="label"
-      class="sy-cvi-tags"
+      class="sy-cvi-tags w-full"
       :status="problems.length ? 'error' : undefined"
       :aria-label="meta.label"
       @update:value="setTags"
@@ -147,10 +147,7 @@ const on = computed({
   gap: 4px;
   min-width: 0;
 }
-.sy-cvi-tags {
-  width: 100%;
-}
-.sy-cvi-tags :deep(.ant-select-selection-item-content) {
+.sy-cvi :deep(.sy-cvi-tags .ant-select-selection-item-content) {
   font-family: var(--sy-font-mono);
   font-size: 12px;
 }

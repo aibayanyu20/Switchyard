@@ -108,13 +108,13 @@ function filter(input: string, option?: OptionLike): boolean {
       :size="size"
       show-search
       :filter-option="filter"
-      popup-match-select-width
-      class="sy-os-select"
+      :popup-match-select-width="320"
+      class="w-full"
       :status="warnDead && isDead ? 'warning' : undefined"
     >
       <template #optionRender="{ option }">
         <div class="flex items-center justify-between gap-3" :class="{ 'sy-os-dead': option.data?.dead }">
-          <span class="truncate" :class="{ 'color-ant-error': isRejectRef(String(option.value)) }" :title="option.data?.title">{{ option.label }}</span>
+          <span class="min-w-0 whitespace-normal break-words" :class="{ 'color-ant-error': isRejectRef(String(option.value)) }" :title="option.data?.title">{{ option.label }}</span>
           <span class="inline-flex items-center gap-1.5 shrink-0">
             <span v-if="option.value === recommended" class="sy-os-rec">推荐</span>
             <LatencyBadge v-if="typeof option.data?.latencyMs !== 'undefined'" :ms="option.data.latencyMs" />
@@ -145,9 +145,6 @@ function filter(input: string, option?: OptionLike): boolean {
   min-width: 200px;
   max-width: 100%;
   vertical-align: top;
-}
-.sy-os-select {
-  width: 100%;
 }
 .sy-os-dead {
   color: var(--sy-faint);

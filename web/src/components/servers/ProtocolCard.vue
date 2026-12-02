@@ -163,7 +163,7 @@ async function runCheck(field: string) {
               <a-auto-complete
                 :value="selectValue(p.field)"
                 :options="siteOptions(p)"
-                class="sy-pc-site"
+                class="w-[260px] max-w-full"
                 placeholder="www.microsoft.com"
                 @update:value="(v: string) => { set(p.field, v); check = null }"
               />
@@ -182,7 +182,7 @@ async function runCheck(field: string) {
             <a-switch :checked="get('fallback') === 'nginx'" :aria-label="p.label" @update:checked="(v: unknown) => set('fallback', v ? 'nginx' : '')" />
           </a-form-item>
           <a-form-item v-else-if="p.options?.length" :label="p.label" :extra="p.help">
-            <a-select :value="selectValue(p.field)" :options="paramOptions(p)" class="sy-pc-select" @update:value="(v: any) => set(p.field, v ?? '')" />
+            <a-select :value="selectValue(p.field)" :options="paramOptions(p)" class="w-full max-w-[360px]" @update:value="(v: any) => set(p.field, v ?? '')" />
           </a-form-item>
           <a-form-item v-else-if="NUMBER_FIELDS.has(p.field)" :label="p.label">
             <a-input-number :value="get(p.field)" :min="1" :max="100000" :precision="0" class="w-[160px]!" @update:value="(v: number | null) => set(p.field, v ?? 0)" />
@@ -196,7 +196,7 @@ async function runCheck(field: string) {
           <template v-for="p in advParams" :key="p.field">
             <a-form-item v-if="SITE_FIELDS.has(p.field)" :label="p.label" :extra="p.help">
               <div class="flex flex-wrap gap-2 items-center">
-                <a-auto-complete :value="selectValue(p.field)" :options="siteOptions(p)" class="sy-pc-site" placeholder="www.microsoft.com" @update:value="(v: string) => { set(p.field, v); check = null }" />
+                <a-auto-complete :value="selectValue(p.field)" :options="siteOptions(p)" class="w-[260px] max-w-full" placeholder="www.microsoft.com" @update:value="(v: string) => { set(p.field, v); check = null }" />
                 <a-button v-if="checkReality" :loading="checking" :disabled="!isSiteHost(selectValue(p.field))" @click="runCheck(p.field)">
                   检测
                 </a-button>
@@ -211,7 +211,7 @@ async function runCheck(field: string) {
               <a-switch :checked="get('fallback') === 'nginx'" :aria-label="p.label" @update:checked="(v: unknown) => set('fallback', v ? 'nginx' : '')" />
             </a-form-item>
             <a-form-item v-else-if="p.options?.length" :label="p.label" :extra="p.help">
-              <a-select :value="selectValue(p.field)" :options="paramOptions(p)" class="sy-pc-select" @update:value="(v: any) => set(p.field, v ?? '')" />
+              <a-select :value="selectValue(p.field)" :options="paramOptions(p)" class="w-full max-w-[360px]" @update:value="(v: any) => set(p.field, v ?? '')" />
             </a-form-item>
             <a-form-item v-else-if="NUMBER_FIELDS.has(p.field)" :label="p.label">
               <a-input-number :value="get(p.field)" :min="1" :max="100000" :precision="0" class="w-[160px]!" @update:value="(v: number | null) => set(p.field, v ?? 0)" />
@@ -268,14 +268,6 @@ async function runCheck(field: string) {
 }
 .sy-pc-form :deep(.ant-form-item) {
   margin-bottom: 12px;
-}
-.sy-pc-site {
-  width: 260px;
-  max-width: 100%;
-}
-.sy-pc-select {
-  width: 100%;
-  max-width: 360px;
 }
 .sy-pc-seg {
   max-width: 100%;

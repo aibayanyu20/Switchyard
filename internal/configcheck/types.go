@@ -1,7 +1,7 @@
 // Package configcheck is the v0.19 配置体检: one list of findings over the
 // whole configuration — rule conflicts (规则跳转), exits that do not work,
 // 备用节点 gaps and DNS leaks — plus the 规则走向 graph of one subject
-// (a device, the 未登记设备 of the gateway, or a subscription rule
+// (a device, the gateway's 其他设备 policy, or a subscription rule
 // profile).
 //
 // The package is pure: the API layer loads everything into Input (store,
@@ -34,7 +34,7 @@ const (
 // Scope types.
 const (
 	ScopeDevice  = "device"
-	ScopeUnknown = "unknown" // 未登记设备（旁路由）
+	ScopeUnknown = "unknown" // 其他设备（默认策略）: unregistered clients of the gateway
 	ScopeGlobal  = "global"  // 全局规则
 	ScopeProfile = "profile" // 规则方案
 	ScopeGateway = "gateway" // 旁路由设置

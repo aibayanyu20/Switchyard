@@ -17,7 +17,7 @@ import RuleFlowLegend from './RuleFlowLegend.vue'
 import RuleFlowList from './RuleFlowList.vue'
 
 /**
- * v0.19 配置拓扑 · 规则走向: pick a device / 未登记设备 / 规则方案 (?subject=) and see every rule in
+ * v0.19 配置拓扑 · 规则走向: pick a device / 其他设备 / 规则方案 (?subject=) and see every rule in
  * order → its exit → the real line, with where DNS is resolved and what the checks found.
  */
 const route = useRoute()
@@ -35,7 +35,7 @@ onMounted(() => {
 })
 
 // ---- subject picker (?subject=) ----
-// 未登记设备 only have a rule list when the gateway lets them through (block: the API answers 404)
+// 其他设备 only have a rule list when the gateway lets them through (block: the API answers 404)
 const gatewayOn = computed(() => !!gateway.settings?.enabled && gateway.settings?.unknownPolicy !== 'block')
 const options = computed(() => {
   const dev = (proxy: boolean) => devices.devices
@@ -44,7 +44,7 @@ const options = computed(() => {
   const groups = [
     { label: '代理设备', options: dev(true) },
     { label: '旁路由设备', options: dev(false) },
-    { label: '旁路由', options: gatewayOn.value ? [{ value: 'unknown', label: '未登记设备（旁路由）' }] : [] },
+    { label: '旁路由', options: gatewayOn.value ? [{ value: 'unknown', label: '其他设备（默认策略）' }] : [] },
     { label: '规则方案（订阅里的样子）', options: subs.profiles.map(p => ({ value: `profile:${p.id}`, label: p.name })) },
   ]
   return groups.filter(g => g.options.length)

@@ -709,7 +709,7 @@ client that has its own IPv6 DNS from the main router.
 A direct / block rule in the v0.8 shape whose port / port range / network
 conditions cannot be known at query time is mirrored without them (an
 over-approximation). Since v0.19 such a mirror is skipped when a later
-node / relay / 备用节点 rule of the same source (device or 未登记设备)
+node / relay / 备用节点 rule of the same source (device or 其他设备)
 has a DNS mirror that may answer a common domain (equal domain, suffix
 covering a domain / suffix, equal rule-set / geosite name; a keyword,
 regex or inverted part counts as overlapping anything). Example:
@@ -1489,7 +1489,7 @@ Kinds (severity):
   info for Quantumult X only, still warn for an IP condition rendered as a
   logical rule — next to a port / network / source condition, inverted, or
   inside AND / OR / NOT — which cannot carry no-resolve),
-  `dns_gw_iponly_node` (warn; reported for devices / 未登记设备 with their
+  `dns_gw_iponly_node` (warn; reported for devices / 其他设备 with their
   real fallback, never for the global list alone),
   `dns_gw_mirror_shadow` (danger; read from the compiled DNS rules, only for
   a direct / block rule whose mirror drops port / network — the v0.19
@@ -1511,7 +1511,7 @@ A finding about global rules only is listed once (the most serious one among
 the subjects that have it), not per inheriting device. Findings graded
 against a fallback (`ip_only_proxy`, a last-rule `catchall`,
 `dns_gw_iponly_node`) are not made for the global list alone, which has no
-fallback of its own; the devices / 未登记设备 evaluating it report them.
+fallback of its own; the devices / 其他设备 evaluating it report them.
 
 `POST /api/config-check/apply` `{action: "profile.geoipNoResolve", id}` |
 `{action: "gateway.dnsIPv4Only"}` → turns the setting on (profile: saved,
@@ -1538,7 +1538,7 @@ profiles `proxy`, `auto`, `server:<id>`, `ext:<id>`, `group:<id>`. Every ref
 in `members` / `chain` is itself in `exits`. A profile group's `members`
 include the enabled server / external-subscription nodes its Include /
 Exclude keywords add (as the rendered group does). The last row's label is
-「默认出口」 (devices / 未登记设备) or 「兜底」 (profiles). `dead`: shadowed / duplicate,
+「默认出口」 (devices / 其他设备) or 「兜底」 (profiles). `dead`: shadowed / duplicate,
 or after a catch-all. DNS: proxy path — node rules `remote`, direct
 `direct`; gateway path — node rules `node` (经节点 RemoteDNS), direct
 `direct`, `leak` for IP-only node rules with a local fallback and mirror

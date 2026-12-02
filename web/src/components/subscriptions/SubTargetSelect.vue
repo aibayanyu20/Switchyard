@@ -60,10 +60,17 @@ const options = computed(() => {
 })
 </script>
 
+<!-- Width by utility classes: scoped CSS never reaches an a-select (its root has no scope id).
+     The popup is at least 320px so long names stay readable when the select itself is narrow. -->
 <template>
-  <a-select v-model:value="value" :options="options" :size="size" :placeholder="placeholder" show-search option-filter-prop="label" class="sy-sts" />
+  <a-select
+    v-model:value="value"
+    :options="options"
+    :size="size"
+    :placeholder="placeholder"
+    show-search
+    option-filter-prop="label"
+    :popup-match-select-width="320"
+    class="w-full max-w-[320px]"
+  />
 </template>
-
-<style scoped>
-.sy-sts { width: 100%; max-width: 320px; }
-</style>

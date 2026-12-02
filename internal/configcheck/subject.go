@@ -331,7 +331,7 @@ func globalRulesSubject(in *Input, x *index, kind string, scope Scope, def model
 	return s
 }
 
-// unknownSubject is the gateway's 未登记设备 (nil when the gateway is off
+// unknownSubject is the gateway's 其他设备 policy (nil when the gateway is off
 // or unknown clients are blocked).
 func unknownSubject(in *Input, x *index) *subject {
 	g := in.Settings.Gateway
@@ -339,7 +339,7 @@ func unknownSubject(in *Input, x *index) *subject {
 	if !g.Enabled || g.UnknownPolicy == model.UnknownBlock {
 		return nil
 	}
-	s := globalRulesSubject(in, x, subUnknown, Scope{Type: ScopeUnknown, Name: "未登记设备（旁路由）"}, g.UnknownOutbound)
+	s := globalRulesSubject(in, x, subUnknown, Scope{Type: ScopeUnknown, Name: "其他设备（默认策略）"}, g.UnknownOutbound)
 	s.Gateway = true
 	s.DefaultLink = "/gateway"
 	return s
