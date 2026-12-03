@@ -20,7 +20,7 @@ var Catalog = []CatalogSet{
 		Own: RuleMatch{
 			DomainSuffix: []string{
 				"local", "lan", "internal", "msftconnecttest.com", "msftncsi.com",
-				"shanghaidisneyresort.com", "e.qq.com", "ad.qq.com", "ad.toutiao.com", "e.kuaishou.com",
+				"shanghaidisneyresort.com", "universalbeijingresort.com", "tvbc.com.cn", "localbattle.net", "e.qq.com", "ad.qq.com", "ad.toutiao.com", "e.kuaishou.com",
 			},
 			Domain: []string{
 				"connectivitycheck.gstatic.com",
@@ -48,12 +48,18 @@ var Catalog = []CatalogSet{
 				"v0.app", "v0.dev", "bolt.new", "replit.com", "warp.dev",
 				"ampcode.com", "augmentcode.com", "factory.ai", "factory.com", "cognition.ai",
 				"cognition.com", "aiplatform.googleapis.com",
+				"zed.dev", "pi.ai", "inflection.ai", "phind.com", "tabnine.com",
+				"cody.dev", "ampworkers.com", "continue.dev", "kilo.ai", "novita.ai",
+				"livekit.cloud", "synthesia.io", "descript.com", "otter.ai", "repl.co",
+				"replit.dev", "replit.app", "modelcontextprotocol.io", "atmeta.com",
 			},
 			Domain: []string{
 				"accounts.spacex.ai", "anthropic.com.cdn.cloudflare.net", "anthropic-com.ghost.io", "cdn.openaimerge.com", "anysphere-binaries.s3.us-east-1.amazonaws.com",
 				"agent-stores.s3.us-east-1.amazonaws.com", "agent-stores.s3.amazonaws.com", "cursor.blob.core.windows.net", "apple-relay.apple.com", "apple-relay.cloudflare.com",
 				"apple-relay.fastly-edge.com", "apple-relay.mask.apple-dns.net", "production-copilot-host.webpubsub.azure.com", "production-copilot-host-centralus.webpubsub.azure.com", "production-copilot-host-centralus-02.webpubsub.azure.com",
 				"production-copilot-host-eastasia.webpubsub.azure.com", "production-copilot-host-austriaeast.webpubsub.azure.com", "production-copilot-host-westus3.webpubsub.azure.com",
+				"firefly.adobe.com", "firefly.adobe.io", "q.us-east-1.amazonaws.com", "q.eu-central-1.amazonaws.com", "cp4.cloudflare.com",
+				"antigravity.google.com", "webchannel-robinfrontend-pa.googleapis.com", "optimizationguide-pa.googleapis.com", "trae-api-sg.mchost.guru",
 			},
 			DomainKeyword: []string{
 				"-aiplatform.googleapis.com",
@@ -85,8 +91,22 @@ var Catalog = []CatalogSet{
 	},
 	{
 		Name: "builtin-streaming", Label: "流媒体", Suggest: "proxy",
-		Desc:    "YouTube、Netflix、Disney+、Spotify、HBO、Twitch、Prime Video、Apple TV+ 等。",
-		Geosite: []string{"youtube", "netflix", "disney", "spotify", "hbo", "twitch", "primevideo", "apple-tvplus", "bahamut", "vimeo", "soundcloud"},
+		Desc: "YouTube、Netflix、Disney+、Spotify、HBO、Twitch、DAZN、Abema、Viu、TVB、BBC、Crunchyroll 等。",
+		Geosite: []string{"youtube", "netflix", "disney", "spotify", "hbo", "twitch", "primevideo", "apple-tvplus", "bahamut", "vimeo", "soundcloud",
+			"abema", "bbc", "catchplay", "cbs", "dailymotion",
+			"dazn", "deezer", "discoveryplus", "hamivideo", "kkbox",
+			"kktv", "litv", "mubi", "mytvsuper", "nbcuniversal",
+			"niconico", "now", "plutotv", "radiko", "tidal",
+			"tubi", "tvb", "tver", "unext", "viu",
+		},
+		Own: RuleMatch{
+			DomainSuffix: []string{
+				"crunchyroll.com", "itv.com", "itvstatic.com", "channel4.com", "c4assets.com",
+				"channel5.com", "my5.tv", "joox.com", "pandora.com", "qobuz.com",
+				"happyon.jp", "hjholdings.jp", "4gtv.tv", "bilibili.tv", "biliintl.com",
+				"iq.com", "wetv.vip", "wetvinfo.com",
+			},
+		},
 	},
 	{
 		Name: "builtin-google", Label: "Google", Suggest: "ai",
@@ -100,15 +120,58 @@ var Catalog = []CatalogSet{
 		},
 	},
 	{
+		// before cn and apple: both have push hosts, apple all of 17.0.0.0/8
+		Name: "builtin-apple-push", Label: "苹果推送通知", Suggest: "direct", Optional: true,
+		Desc: "iPhone、iPad 的消息通知。平时直连就好；如果收不到 X、Telegram 这类国外应用的通知，再给它选一个稳定的代理出口（这个出口断了，所有通知都会停）。",
+		Own: RuleMatch{
+			DomainSuffix: []string{
+				"push.apple.com", "push-apple.com.akadns.net", "courier-push-apple.com.akadns.net",
+			},
+		},
+		// https://support.apple.com/102266
+		IPCIDR: []string{
+			"17.249.0.0/16", "17.252.0.0/16", "17.57.144.0/22", "17.188.128.0/18", "17.188.20.0/23",
+			"2620:149:a44::/48", "2403:300:a42::/48", "2403:300:a51::/48", "2a01:b740:a42::/48",
+		},
+	},
+	{
 		Name: "builtin-cn", Label: "国内网站与游戏下载", Suggest: "direct",
-		Desc:    "国内网站和国内 AI，加上 Steam 等游戏下载和 Windows 更新。",
-		Geosite: []string{"cn", "category-game-platforms-download"},
+		Desc:    "国内网站和国内 AI，加上 Steam 等游戏下载、Windows 更新、网络对时和群晖、威联通。",
+		Geosite: []string{"cn", "category-game-platforms-download", "synology", "qnap"},
 		Own: RuleMatch{
 			DomainSuffix: []string{
 				"cn", "steamcontent.com", "dashscope.aliyuncs.com", "didiglobal.com", "lakala.com",
 				"windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "do.dsp.mp.microsoft.com", "definitionupdates.microsoft.com",
+				"cm.steampowered.com", "steamserver.net", "packagespc.xboxlive.com", "download.xbox.com", "blzddist2-a.akamaihd.net",
+				"blzddist3-a.akamaihd.net", "pool.ntp.org", "time.windows.com", "time.nist.gov", "time.cloudflare.com",
+				"ntp.ubuntu.com",
+				"cn-shenzhen.aliyuncs.com", "cn-qingdao.aliyuncs.com", "cn-zhangjiakou.aliyuncs.com", "cn-huhehaote.aliyuncs.com", "cn-heyuan.aliyuncs.com",
+				"cn-wulanchabu.aliyuncs.com", "cn-nanjing.aliyuncs.com", "cn-fuzhou.aliyuncs.com", "oss-cn-fuzhou.aliyuncs.com", "sts.aliyuncs.com",
+				"ecs.aliyuncs.com", "vpc.aliyuncs.com", "rds.aliyuncs.com", "slb.aliyuncs.com", "vod.aliyuncs.com",
+				"dysmsapi.aliyuncs.com", "location.aliyuncs.com", "cdn.aliyuncs.com", "dcdn.aliyuncs.com", "alidns.aliyuncs.com",
+				"domain.aliyuncs.com", "cas.aliyuncs.com", "dm.aliyuncs.com", "live.aliyuncs.com", "ros.aliyuncs.com",
+				"cloudauth.aliyuncs.com", "business.aliyuncs.com", "oss-accelerate.aliyuncs.com",
+				"htsc.com", "zhangle.com", "citicsinfo.com", "citics.com", "gtht.com",
+				"czbank.com", "qdccb.com", "cqcbank.com", "bankofshanghai.com", "cgbchina.com",
+				"bjrcb.com", "allinpay.com", "99bill.com", "wechatpay.com", "wechatlegal.net",
+				"12306.com", "kwai.net",
 			},
 		},
+	},
+	{
+		Name: "builtin-bt", Label: "BT 与 PT 网站", Suggest: "direct", Optional: true,
+		Desc:    "PT 站和 BT 下载用到的 Tracker 服务器。走代理时别人可能连不上你，PT 站也可能处罚账号。下载流量本身不归这一类；个别国外站点直连打不开，可以改走代理。",
+		Geosite: []string{"category-public-tracker", "category-pt"},
+		// blocked in China: they only work through the default exit
+		Drop: []string{
+			"avistaz.to", "chdbits.co", "hdbits.org", "dmhy.org", "torrentleech.org",
+			"bt1.archive.org", "bt2.archive.org", "tracker.pussytorrents.org", "anirena.com", "mvgroup.org",
+		},
+	},
+	{
+		Name: "builtin-speedtest", Label: "网络测速", Suggest: "direct", Optional: true,
+		Desc:    "Speedtest 等测速网站。直连测的是家里的宽带，也不耗节点流量；想测某个节点，就把出口改成它。",
+		Geosite: []string{"category-speedtest"},
 	},
 	{
 		// not "ai": exchanges block whole countries, often the one an AI exit is in
@@ -122,6 +185,14 @@ var Catalog = []CatalogSet{
 				"jup.ag", "raydium.io", "dexscreener.com", "alchemy.com", "circle.com",
 				"tether.to", "robinhood.com", "webull.com", "fidelity.com", "tigerbrokers.com",
 				"investing.com", "revolut.com", "payoneer.com", "airwallex.com",
+				"tronlink.org", "backpack.exchange", "backpack.app", "bitmart.com", "coinex.com",
+				"lbank.com", "phemex.com", "bitunix.com", "blofin.com", "bybit.eu",
+				"bybit.tr", "bybit.kz", "kucoin.eu", "hotcoin.com", "rabby.io",
+				"safe.global", "zerion.io", "solflare.com", "tonkeeper.com", "exodus.com",
+				"token.im", "tokenpocket.pro", "basescan.org", "arbiscan.io", "polygonscan.com",
+				"defillama.com", "dextools.io", "solana.com", "futu.com", "futu.hk",
+				"fututrustee.com", "moomoo.com.hk", "tigerfintech.com", "tigerbrokers.net", "tigersecurities.com",
+				"trading212.com", "remitly.com", "monzo.com",
 			},
 			Domain: []string{
 				"finance.yahoo.com", "query1.finance.yahoo.com", "query2.finance.yahoo.com",
@@ -130,8 +201,15 @@ var Catalog = []CatalogSet{
 	},
 	{
 		Name: "builtin-social", Label: "社交通讯", Suggest: "proxy",
-		Desc:    "Telegram、X、Instagram、Facebook、WhatsApp、Discord、TikTok、Reddit 等。",
-		Geosite: []string{"category-social-media-!cn", "category-communication", "tiktok", "reddit", "pinterest"},
+		Desc:    "Telegram、X、Instagram、Facebook、WhatsApp、Discord、TikTok、Reddit、Zoom、KakaoTalk 等。",
+		Geosite: []string{"category-social-media-!cn", "category-communication", "tiktok", "reddit", "pinterest", "kakao", "snap", "zoom", "oculus"},
+		Own: RuleMatch{
+			DomainSuffix: []string{
+				"meta.com", "byteoversea.com", "byteoversea.net", "ibytedtos.com", "ibyteimg.com",
+				"byteglb.com", "byteintlapi.com", "ipstatp.com", "sgpstatp.com", "capcut.com",
+				"capcutcdn-us.com", "lemon8-app.com", "legra.ph", "whatsapp.biz", "instagr.am",
+			},
+		},
 		IPCIDR: []string{
 			"91.108.4.0/22", "91.108.8.0/21", "91.108.16.0/22", "91.108.56.0/22", "149.154.160.0/20",
 			"2001:67c:4e8::/48", "2001:b28:f23d::/48", "2001:b28:f23f::/48",
@@ -148,21 +226,72 @@ var Catalog = []CatalogSet{
 		},
 	},
 	{
+		Name: "builtin-games", Label: "游戏", Suggest: "proxy",
+		Desc:    "Steam 商店、Epic、PlayStation、Xbox、任天堂、Minecraft 等（Xbox 登录的一部分在微软里）。",
+		Geosite: []string{"category-games-!cn"},
+	},
+	{
 		Name: "builtin-microsoft", Label: "微软", Suggest: "proxy",
 		Desc:    "微软官网、登录、Office、OneDrive、必应。",
 		Geosite: []string{"microsoft"},
 	},
 	{
 		Name: "builtin-apple", Label: "苹果", Suggest: "direct",
-		Desc:    "iCloud、App Store、系统更新和推送。",
+		Desc:    "iCloud、App Store 和系统更新。",
 		Geosite: []string{"apple"},
 		IPCIDR: []string{
 			"17.0.0.0/8",
 		},
 	},
 	{
-		Name: "builtin-games", Label: "游戏", Suggest: "proxy",
-		Desc:    "Steam 商店、Epic、PlayStation、Xbox、任天堂等。",
-		Geosite: []string{"category-games-!cn"},
+		// last: here it only sees names no other category took
+		Name: "builtin-cn-more", Label: "更多国内网站", Suggest: "direct", Large: true,
+		Desc:   "约 10 万个不太常见的国内网站，放在最后兜底。按域名的国内解析收录，少数网站的服务器在国外，也会直连。Shadowrocket 和 Quantumult X 的订阅不带这一类。",
+		Lists:  []string{"list-china-domains"},
+		Except: []string{"geolocation-!cn"},
+		Drop: []string{
+			// blocked in China
+			"as.mr", "bilinovel.com", "chinamule.com", "furrybar.com", "hechaji.com",
+			"heyuedi.com", "ldplayer.net", "liuxiaotong.com", "opus-gaming.com", "powercx.com",
+			"zhijianfengyi.com", "00shu.com", "17xsj.com", "22n.com", "23wx.cc",
+			"2kxs.org", "5684t.net", "58coin.com", "9966.com", "a6api.com",
+			"ag8.com", "ausaview.com", "biquw.com", "china95.net", "dytt789.com",
+			"dytt89.com", "gaze.run", "gf.app", "hao5.net", "huobi.io",
+			"jinlianchu.com", "keyfc.net", "mcmssc.com", "mdex.com", "mp4ba.com",
+			"naixi.net", "netbirds.com", "nt.app", "nvpuse.com", "nvpuwo.com",
+			"piaohua.com", "snappea.com", "tushu007.com", "uedbet.bet", "weilaitianwang.com",
+			"wenxuedu.com", "wujie.net", "xb.app", "xbiquke.com", "xiaoshuowu.com",
+			"xyusk.com", "ybvip.com", "yide.com", "yiruan.la", "yunxs.com",
+			"zhonghuadiancang.com", "zzzzzz.me", "1766bbs.com", "aoc.com", "biqige.cc",
+			"bqg5555.cc", "bytesim.com", "dalipan.com", "jrjr.com", "orsoon.com",
+			"thanju.com", "updf.com", "xueshu5.com",
+			// shared name spaces, foreign sites and the overseas side of Chinese brands
+			"zone.id", "cn.net", "kiwifarms.st", "snapp.ir", "snapp.taxi",
+			"snapp.site", "snappmaps.ir", "ford.com", "airasia.com", "myip.la",
+			"rednote.com", "rednotecdn.com", "coinall.ltd", "coinall.live", "kurogame-service.com",
+			"kurogame.net", "kurogames.net", "aki-game.net", "aki-game2.net", "gryphline.com",
+			"gryphline.net", "hg-cdn.com", "skport.com", "tencentgames.com", "levelinfinite.com",
+			"nikke-en.com",
+		},
+	},
+}
+
+// ListSources are the bundled lists that do not come from SagerNet.
+var ListSources = map[string]ListSource{
+	"list-china-domains": { // WTFPL
+		URL:    "https://raw.githubusercontent.com/felixonmars/dnsmasq-china-list/master/accelerated-domains.china.conf",
+		Format: "dnsmasq", Credit: "felixonmars/dnsmasq-china-list",
+	},
+}
+
+// GeoIPExtra are ranges a bundled geoip list misses: the mainland part of
+// Aliyun's 8.128.0.0/10 and three carrier blocks (gaoyifan/china-operator-ip).
+var GeoIPExtra = map[string][]string{
+	"cn": {
+		"8.128.4.0/22", "8.128.32.0/19", "8.128.64.0/19", "8.128.96.0/20", "8.129.0.0/16", "8.130.0.0/15",
+		"8.132.0.0/14", "8.136.0.0/13", "8.144.0.0/14", "8.148.0.0/19", "8.148.36.0/23", "8.148.38.0/24",
+		"8.148.64.0/18", "8.148.128.0/17", "8.149.0.0/16", "8.150.0.0/19", "8.150.32.0/21", "8.150.64.0/23",
+		"8.152.0.0/13", "8.160.0.0/15", "8.162.0.0/17", "8.163.0.0/16", "8.164.0.0/14", "8.168.0.0/14",
+		"8.176.0.0/17", "8.176.128.0/19", "117.134.232.0/21", "117.134.240.0/20", "161.163.0.0/21",
 	},
 }

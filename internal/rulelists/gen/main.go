@@ -39,7 +39,23 @@ func main() {
 	tags := model.BundledLists()
 	slices.Sort(tags)
 	files := map[string][]byte{}
+	save := func(tag string, src []byte) {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		_, _ = zw.Write(src)
+		check(zw.Close())
+		files[tag] = buf.Bytes()
+		fmt.Printf("%-44s %6d entries %7d bytes\n", tag, rulelists.Count(src), buf.Len())
+	}
 	for _, tag := range tags {
+		if l, ok := model.ListSources[tag]; ok {
+			raw, err := load(l.URL)
+			check(err)
+			src, err := rulelists.FromDnsmasq(raw)
+			check(err)
+			save(tag, src)
+			continue
+		}
 		tpl, name := *geosite, strings.TrimPrefix(tag, "geosite-")
 		if n, ok := strings.CutPrefix(tag, "geoip-"); ok {
 			tpl, name = *geoip, n
@@ -55,12 +71,7 @@ func main() {
 		check(err)
 		src, err := rulelists.Compact(raw)
 		check(err)
-		var buf bytes.Buffer
-		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-		_, _ = zw.Write(src)
-		check(zw.Close())
-		files[tag] = buf.Bytes()
-		fmt.Printf("%-44s %6d entries %7d bytes\n", tag, rulelists.Count(src), buf.Len())
+		save(tag, src)
 	}
 	// everything downloaded: replace the old set
 	for _, f := range old {

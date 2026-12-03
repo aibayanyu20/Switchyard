@@ -7,8 +7,14 @@ import type { OutboundRef, Rule, RuleMatch } from '../api/types.ts'
 /** Which outbound a pack is normally used with. "proxy" = the user picks a node. */
 export type PackTarget = 'direct' | 'block' | 'proxy'
 
-/** Where a pack's rules go when added to an existing list. */
-export type PackPosition = 'top' | 'bottom'
+/**
+ * Where a pack's main rule goes when added to an existing list: 'guard' behind
+ * 局域网 and the rules the user put first, before every other pack; 'top' right
+ * after the packs before it; 'middle' before the packs after it, but never in
+ * front of the user's own rules; 'bottom' at the end, before 国内 IP. Its other
+ * rules go to the end.
+ */
+export type PackPosition = 'guard' | 'top' | 'middle' | 'bottom'
 
 export interface RulePack {
   key: string
@@ -55,7 +61,7 @@ export const RULE_PACKS: readonly RulePack[] = [
   {
     key: 'streaming',
     label: '流媒体',
-    desc: 'YouTube、Netflix、Disney+、Spotify、HBO、Twitch 等。',
+    desc: 'YouTube、Netflix、Disney+、Spotify、HBO、DAZN、Abema、Viu 等。',
     target: 'proxy',
     position: 'top',
     rules: [{ match: builtin('streaming'), note: '流媒体' }],
@@ -69,6 +75,38 @@ export const RULE_PACKS: readonly RulePack[] = [
     rules: [{ match: builtin('google'), note: 'Google' }],
   },
   {
+    key: 'apple-push',
+    label: '苹果推送通知',
+    desc: 'iPhone 收不到 X、Telegram 这类国外应用的通知时，给推送选一个稳定的节点。平时不用加。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('apple-push'), note: '苹果推送通知' }],
+  },
+  {
+    key: 'cn',
+    label: '国内直连',
+    desc: '国内网站、国内 IP 和游戏下载直接访问，速度快也不浪费流量。',
+    target: 'direct',
+    position: 'middle',
+    rules: [{ match: builtin('cn'), note: '国内直连' }, { match: { geoip: ['cn'] }, note: '国内 IP' }],
+  },
+  {
+    key: 'bt',
+    label: 'BT 与 PT 网站',
+    desc: 'PT 站和 BT 的 Tracker 服务器直连，免得别人连不上你。下载流量本身不归它管。',
+    target: 'direct',
+    position: 'top',
+    rules: [{ match: builtin('bt'), note: 'BT 与 PT 网站' }],
+  },
+  {
+    key: 'speedtest',
+    label: '网络测速',
+    desc: 'Speedtest 等测速网站直连，测的是家里的宽带，也不耗节点流量。',
+    target: 'direct',
+    position: 'top',
+    rules: [{ match: builtin('speedtest'), note: '网络测速' }],
+  },
+  {
     key: 'finance',
     label: '金融与加密货币',
     desc: '币安、OKX、Coinbase、TradingView、PayPal、Wise、盈透、富途等。别选美国节点，币安、OKX 等不向美国 IP 提供服务。',
@@ -79,7 +117,7 @@ export const RULE_PACKS: readonly RulePack[] = [
   {
     key: 'social',
     label: '社交通讯',
-    desc: 'Telegram、X、Instagram、WhatsApp、Discord、TikTok 等。',
+    desc: 'Telegram、X、Instagram、WhatsApp、Discord、TikTok、Zoom 等。',
     target: 'proxy',
     position: 'top',
     rules: [{ match: builtin('social'), note: '社交通讯' }],
@@ -93,6 +131,14 @@ export const RULE_PACKS: readonly RulePack[] = [
     rules: [{ match: builtin('dev'), note: '开发工具' }],
   },
   {
+    key: 'games',
+    label: '游戏',
+    desc: 'Steam 商店、Epic、PlayStation、Xbox、任天堂、Minecraft 等。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('games'), note: '游戏' }],
+  },
+  {
     key: 'microsoft',
     label: '微软',
     desc: '微软登录、Office、OneDrive、必应。',
@@ -101,27 +147,19 @@ export const RULE_PACKS: readonly RulePack[] = [
     rules: [{ match: builtin('microsoft'), note: '微软' }],
   },
   {
-    key: 'games',
-    label: '游戏',
-    desc: 'Steam 商店、Epic、PlayStation、Xbox、任天堂等。',
-    target: 'proxy',
-    position: 'top',
-    rules: [{ match: builtin('games'), note: '游戏' }],
-  },
-  {
-    key: 'cn',
-    label: '国内直连',
-    desc: '国内网站、国内 IP 和游戏下载直接访问，速度快也不浪费流量。',
+    key: 'cn-more',
+    label: '更多国内网站',
+    desc: '约 10 万个不太常见的国内网站直连，放在最后兜底。',
     target: 'direct',
     position: 'bottom',
-    rules: [{ match: builtin('cn'), note: '国内直连' }, { match: { geoip: ['cn'] }, note: '国内 IP' }],
+    rules: [{ match: builtin('cn-more'), note: '更多国内网站' }],
   },
   {
     key: 'smtp',
     label: '禁止发邮件端口',
     desc: '拦截 25 / 465 / 587 端口，防止 VM 被用来发垃圾邮件导致节点被封。',
     target: 'block',
-    position: 'top',
+    position: 'guard',
     rules: [{ match: { port: [25, 465, 587] }, note: '禁止 SMTP' }],
   },
 ]
@@ -156,21 +194,49 @@ function packRules(pack: RulePack, outbound: OutboundRef): Rule[] {
 }
 
 /**
- * Add a pack to an existing rule list without mutating it. Packs at the top
- * of the list stay in RULE_PACKS order (the first match wins: AI before
- * Google, for example): the new one goes right after the last pack that comes
- * before it, else first; "bottom" packs are appended. Adding a pack whose notes already exist replaces those rules
+ * Add a pack to an existing rule list without mutating it. Packs stay in
+ * RULE_PACKS order, the first match wins (AI before Google, 国内 before 游戏);
+ * the user's own rules keep going first wherever the order allows it, see
+ * PackPosition. Adding a pack whose notes already exist replaces those rules
  * instead of duplicating them.
  */
 export function addPack(rules: readonly Rule[], pack: RulePack, outbound: OutboundRef): Rule[] {
   const notes = new Set(pack.rules.map(r => r.note))
   const kept = rules.filter(r => !notes.has(r.note))
-  const added = packRules(pack, outbound)
-  if (pack.position === 'bottom')
-    return [...kept, ...added]
+  const [main, ...rest] = packRules(pack, outbound)
+  const i = packPlace(kept, pack)
+  return [...kept.slice(0, i), main!, ...kept.slice(i), ...rest]
+}
+
+function packPlace(kept: readonly Rule[], pack: RulePack): number {
   const mine = RULE_PACKS.indexOf(pack)
-  const i = kept.findLastIndex(r => topPackIndex(r) < mine) + 1
-  return [...kept.slice(0, i), ...added, ...kept.slice(i)]
+  const idx = kept.map(packIndex)
+  // what closes the list: 国内 IP, and 更多国内网站 for the packs before it
+  let end = kept.length
+  while (end > 0 && (isCnIp(kept[end - 1]!) || (pack.position !== 'bottom' && idx[end - 1] === RULE_PACKS.findIndex(p => p.position === 'bottom'))))
+    end--
+  if (pack.position === 'bottom')
+    return end
+  const afterEarlier = idx.findLastIndex(x => x < mine) + 1
+  if (pack.position === 'guard') {
+    const other = idx.findIndex(x => x > 0 && x < Infinity)
+    return other < 0 ? end : other
+  }
+  if (pack.position === 'top') {
+    // behind 禁止发邮件端口, unless that one stands behind later packs
+    const guard = kept.findIndex(isGuard)
+    return mine > 0 && guard >= afterEarlier && !idx.slice(0, guard).some(x => x > mine && x < Infinity) ? guard + 1 : afterEarlier
+  }
+  const later = idx.findIndex(x => x > mine && x < Infinity)
+  const own = kept.slice(0, end).findLastIndex((r, k) => idx[k] === Infinity && !isGuard(r) && !isCnIp(r))
+  return Math.min(end, Math.max(later < 0 ? end : later, own + 1, afterEarlier))
+}
+
+const isGuard = (r: Rule) => RULE_PACKS.some(p => p.position === 'guard' && isPackRule(r, p))
+
+/** a plain 国内 IP rule */
+function isCnIp(r: Rule): boolean {
+  return r.note === '国内 IP' || (!r.match.invert && Object.keys(r.match).length === 1 && r.match.geoip?.length === 1 && r.match.geoip[0] === 'cn')
 }
 
 /** The rule is this pack's main rule: by its note (a version the user changed counts) or by its category. */
@@ -180,8 +246,9 @@ function isPackRule(r: Pick<Rule, 'match' | 'note'>, pack: RulePack): boolean {
   return r.note === main.note || (!!set && !r.match.invert && !!r.match.ruleSet?.includes(set))
 }
 
-function topPackIndex(r: Rule): number {
-  const i = RULE_PACKS.findIndex(p => p.position === 'top' && isPackRule(r, p))
+/** place of the rule's pack in RULE_PACKS; Infinity = not a pack that has one */
+function packIndex(r: Rule): number {
+  const i = RULE_PACKS.findIndex(p => p.position !== 'guard' && isPackRule(r, p))
   return i < 0 ? Infinity : i
 }
 
@@ -238,6 +305,7 @@ export function buildMode(mode: ModeKey, opts: ModeOptions): { rules: Rule[], de
     add('ads')
   if (mode === 'smart') {
     add('cn')
+    add('cn-more')
     return { rules, defaultOutbound: opts.node }
   }
   if (mode === 'proxy-all')

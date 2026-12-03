@@ -65,6 +65,7 @@ function show(s: LibrarySet) {
           <span class="text-sy-faint">{{ s.order }}</span>
           <span class="font-500">{{ s.label }}</span>
           <span class="sy-chip" :class="`sy-chip-${SUGGEST_META[s.suggest].tone}`">{{ SUGGEST_META[s.suggest].text }}</span>
+          <span v-if="s.optional" class="sy-chip">需要时再加</span>
           <span class="text-caption text-sy-faint ml-auto">{{ s.count }} 条</span>
         </span>
         <span class="text-caption text-sy-muted">{{ s.desc }}</span>
@@ -90,7 +91,7 @@ function show(s: LibrarySet) {
             </div>
           </div>
         </a-spin>
-        <div class="text-caption text-sy-faint">
+        <div v-if="current.lists.length" class="text-caption text-sy-faint">
           社区名单：{{ current.lists.join('、') }}
         </div>
       </div>

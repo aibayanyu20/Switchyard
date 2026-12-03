@@ -39,7 +39,7 @@ var legacy = map[string][]string{
 	"lib-ads":          {"ads"},
 	"lib-apple-proxy":  {"dev"},
 	"lib-apple-direct": {"apple"},
-	"lib-cn-direct":    {"cn"},
+	"lib-cn-direct":    {"cn", "cn-more"},
 	"lib-cn-tld":       {"cn"},
 	"lib-proxy-key":    {"streaming", "google", "social"},
 	"lib-proxy":        {"streaming", "google", "finance", "social", "dev", "microsoft", "games"},
@@ -110,20 +110,40 @@ func Convert(rules []Item) (out []NewRule, skipped []int, ok bool) {
 		}
 	}
 	out = before
+	var large []NewRule
 	for _, c := range model.Catalog {
 		key := strings.TrimPrefix(c.Name, model.CatalogPrefix)
 		i := exitRule(rules, from, key)
 		if i < 0 {
 			continue
 		}
-		out = append(out, NewRule{From: i, Category: c.Name, Note: c.Label, Enabled: rules[i].Enabled, Target: rules[i].Target,
-			Match: model.RuleMatch{RuleSet: []string{c.Name}}})
+		n := NewRule{From: i, Category: c.Name, Note: c.Label, Enabled: rules[i].Enabled, Target: rules[i].Target,
+			Match: model.RuleMatch{RuleSet: []string{c.Name}}}
+		if c.Large { // a fallback: behind the rules the user has at the end
+			large = append(large, n)
+		} else {
+			out = append(out, n)
+		}
 	}
+	end := len(after)
+	if end > 0 && onlyCNIP(after[end-1].Match) {
+		end--
+	}
+	after = slices.Insert(after, end, large...)
 	if i := exitRule(rules, from, "cn"); i >= 0 && !hasCNIP {
 		after = append(after, NewRule{From: i, Category: "geoip-cn", Note: "国内 IP", Enabled: rules[i].Enabled, Target: rules[i].Target,
 			Match: model.RuleMatch{GeoIP: []string{"cn"}}})
 	}
 	return append(out, after...), skipped, true
+}
+
+// onlyCNIP: m is the plain 国内 IP rule.
+func onlyCNIP(m model.RuleMatch) bool {
+	if m.Invert || m.Logical != nil || len(m.GeoIP) != 1 || m.GeoIP[0] != "cn" {
+		return false
+	}
+	m.GeoIP = nil
+	return m.IsEmpty()
 }
 
 // exitRule is the old rule whose exit category key takes over (-1 = the old
@@ -178,11 +198,12 @@ type Change struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Category string `json:"category,omitempty"` // category that decides now ("" = your own rule or the default)
-	Listed   bool   `json:"listed"`             // named in one of the old sets
+	Listed   bool   `json:"listed"`             // named in one of the old sets or an own rule
 }
 
-// Compare routes every site named in the old sets and in the categories
-// (except the long 国内网站 and 广告 lists) through both lists and returns
+// Compare routes every site named in the old sets, the user's own rules and
+// the categories
+// (except the long 国内 and 广告 lists) through both lists and returns
 // the ones whose exit changes. Rules with conditions besides the site — a
 // port, a source, 组合条件, an IP range — are the same in both lists and are
 // left out.
@@ -221,6 +242,9 @@ func (s *Store) Compare(old []Item, conv []NewRule, final string, sets []model.U
 		if !it.Enabled {
 			continue
 		}
+		if !it.Match.Invert {
+			add(ownRule(it.Match), true)
+		}
 		names, _ := LegacySets(it.Match)
 		for _, n := range names {
 			for _, m := range byName[n].Rules {
@@ -229,7 +253,7 @@ func (s *Store) Compare(old []Item, conv []NewRule, final string, sets []model.U
 		}
 	}
 	for _, c := range model.Catalog {
-		if c.Name == "builtin-cn" || c.Name == "builtin-ads" {
+		if c.Name == "builtin-cn" || c.Name == "builtin-ads" || c.Large {
 			continue
 		}
 		r, err := s.category(c.Name)

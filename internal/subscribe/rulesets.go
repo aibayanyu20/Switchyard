@@ -105,7 +105,7 @@ func ParseRuleSetSource(b []byte) (RuleSetSource, error) {
 }
 
 // ListFormats are the list formats RuleSetList accepts.
-var ListFormats = []string{"clash", "shadowrocket", "quanx"}
+var ListFormats = []string{"clash", "clash-domain", "shadowrocket", "quanx"}
 
 // RuleSetList converts src to a list for format. skipped counts entries
 // the format cannot carry (logical / inverted rules, regexes for
@@ -118,6 +118,15 @@ func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte,
 			return
 		}
 		switch format {
+		case "clash-domain": // behavior: domain, mihomo looks names up in a tree
+			switch kind {
+			case "DOMAIN":
+				b.WriteString(v + "\n")
+			case "DOMAIN-SUFFIX":
+				b.WriteString("+." + v + "\n")
+			default:
+				skipped++
+			}
 		case "clash", "shadowrocket":
 			b.WriteString(kind + "," + v + "\n")
 		case "quanx":
@@ -125,7 +134,7 @@ func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte,
 		}
 	}
 	switch format {
-	case "clash", "shadowrocket", "quanx":
+	case "clash", "clash-domain", "shadowrocket", "quanx":
 	default:
 		return nil, 0, fmt.Errorf("未知的规则集格式 %q", format)
 	}

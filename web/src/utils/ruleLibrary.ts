@@ -32,11 +32,11 @@ export function applyConversion(old: readonly Rule[], next: readonly LibraryNewR
   })
 }
 
-/** every category in the recommended order with its usual exit, then 国内 IP; 广告 off */
+/** every category in the recommended order with its usual exit, then 国内 IP; 广告 and the optional ones off */
 export function libraryRules(library: readonly LibrarySet[], exit: (s: LibrarySet['suggest']) => OutboundRef): Rule[] {
   const rule = (match: RuleMatch, outbound: OutboundRef, note: string, enabled = true): Rule => ({ id: 0, enabled, match, outbound, note })
   return [
-    ...[...library].sort((a, b) => a.order - b.order).map(s => rule({ ruleSet: [s.name] }, exit(s.suggest), s.label, s.suggest !== 'block')),
+    ...[...library].sort((a, b) => a.order - b.order).map(s => rule({ ruleSet: [s.name] }, exit(s.suggest), s.label, s.suggest !== 'block' && !s.optional)),
     rule({ geoip: ['cn'] }, exit('direct'), '国内 IP'),
   ]
 }

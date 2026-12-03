@@ -411,7 +411,7 @@ function fillFromLibrary() {
   const g = groups.value.find(x => /\bAI\b/i.test(x.name))
   const ai = (g ? `group:${g.id}` : 'proxy') as OutboundRef
   items.value = libraryRules(ruleSets.library, s => s === 'direct' || s === 'block' ? s : s === 'ai' ? ai : 'proxy' as OutboundRef).map(r => newItem(r))
-  feedback.message.success('已填入，每一类的出口都可以改。广告默认停用，需要时再打开')
+  feedback.message.success('已填入，每一类的出口都可以改。广告、苹果推送、BT 和测速默认停用，需要时再打开')
 }
 
 /** a new rule at the top of 本方案规则, opened */

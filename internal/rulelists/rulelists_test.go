@@ -29,7 +29,7 @@ func TestCatalogEntries(t *testing.T) {
 	owner := map[string]string{}
 	names := map[string]bool{}
 	for i, c := range model.Catalog {
-		if names[c.Name] || !strings.HasPrefix(c.Name, model.CatalogPrefix) || len(c.Name) > 32 || c.Label == "" || c.Desc == "" || len(c.Geosite) == 0 {
+		if names[c.Name] || !strings.HasPrefix(c.Name, model.CatalogPrefix) || len(c.Name) > 32 || c.Label == "" || c.Desc == "" || len(c.Geosite)+len(c.Lists) == 0 && c.Own.IsEmpty() {
 			t.Errorf("%s: incomplete", c.Name)
 		}
 		names[c.Name] = true
@@ -117,6 +117,91 @@ func TestReplace(t *testing.T) {
 	}
 }
 
+func TestFromDnsmasq(t *testing.T) {
+	b, err := FromDnsmasq([]byte("# x\nserver=/top/114.114.114.114\nserver=/xn--fiqs8s/1.1.1.1\r\nserver=/A.Example.com/1.1.1.1\n\nserver=/bad name.com/1\naddress=/no.com/1\nserver=/cut.com\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := parse(b); len(r.DomainSuffix) != 1 || r.DomainSuffix[0] != "a.example.com" || r.count() != 1 {
+		t.Fatalf("%+v", r)
+	}
+	if _, err := FromDnsmasq([]byte("<html>")); err == nil {
+		t.Fatal("accepted a page")
+	}
+}
+
+// Left-out sites are gone from the category, whatever form the list has them in.
+func TestCatalogLeftOut(t *testing.T) {
+	s := open(t)
+	ms := &matchers{s: s, cache: map[string]*matcher{}}
+	for _, c := range model.Catalog {
+		for _, d := range c.Drop {
+			if ms.tag(CategoryTag(c.Name)).hit(d) {
+				t.Errorf("%s still has %s", c.Name, d)
+			}
+		}
+	}
+	more := ms.tag(CategoryTag("builtin-cn-more"))
+	foreign, err := s.read("geosite-geolocation-!cn")
+	if err != nil || ms.err != nil {
+		t.Fatal(err, ms.err)
+	}
+	for _, d := range append(foreign.Domain, foreign.DomainSuffix...) {
+		if d = strings.TrimPrefix(d, "."); strings.Contains(d, ".") && more.suffix[d] {
+			t.Errorf("foreign site %s", d)
+		}
+	}
+	for d := range more.suffix {
+		if !strings.Contains(strings.Trim(d, "."), ".") {
+			t.Errorf("a whole top-level domain: %s", d)
+		}
+	}
+	if len(more.suffix) < 100000 || !more.hit("www.processon.com") || more.hit("anything.top") {
+		t.Errorf("%d sites", len(more.suffix))
+	}
+	// a filter that changes rebuilds the category
+	foreign.DomainSuffix = append(foreign.DomainSuffix, "processon.com")
+	if err := s.Replace("geosite-geolocation-!cn", encode(foreign)); err != nil {
+		t.Fatal(err)
+	}
+	if _, n, _ := s.Entries("builtin-cn-more", "processon.com", 1); n != 0 {
+		t.Error("not rebuilt")
+	}
+}
+
+// The extra ranges are in the copy that ships, in one refreshed by an older
+// version and in every new download.
+func TestGeoIPExtra(t *testing.T) {
+	s := open(t)
+	has := func(when string) {
+		t.Helper()
+		if r, err := s.read("geoip-cn"); err != nil || !slices.Contains(r.IPCIDR, "8.136.0.0/13") {
+			t.Fatalf("%s: missing (%v)", when, err)
+		}
+	}
+	has("bundled")
+	plain, err := bundled("geoip-cn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := BundleDate().Add(time.Minute)
+	if err := os.WriteFile(s.Path("geoip-cn"), plain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(s.Path("geoip-cn"), at, at)
+	if s, err = Open(s.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	has("kept copy")
+	if fi, _ := os.Stat(s.Path("geoip-cn")); !fi.ModTime().Equal(at) {
+		t.Error("the copy looks refreshed")
+	}
+	if err := s.Replace("geoip-cn", plain); err != nil {
+		t.Fatal(err)
+	}
+	has("refreshed")
+}
+
 func set(target string, names ...string) Item {
 	return Item{Enabled: true, Match: model.RuleMatch{RuleSet: names}, Target: target}
 }
@@ -148,8 +233,8 @@ func TestConvert(t *testing.T) {
 	}
 	want := "mine.test>node:9 my-ai>group:1 lib-direct-custom>direct " +
 		"builtin-lan>direct builtin-ai>group:1 builtin-ai-support>group:1 builtin-ads>block builtin-streaming>proxy builtin-google>group:1 " +
-		"builtin-cn>direct builtin-finance>proxy builtin-social>proxy builtin-dev>proxy builtin-microsoft>proxy builtin-apple>direct builtin-games>proxy " +
-		"!lib-ai>x last.test>direct geoip:cn>direct"
+		"builtin-cn>direct builtin-finance>proxy builtin-social>proxy builtin-dev>proxy builtin-games>proxy builtin-microsoft>proxy builtin-apple>direct " +
+		"!lib-ai>x last.test>direct builtin-cn-more>direct geoip:cn>direct"
 	if g := strings.Join(lines, " "); g != want {
 		t.Errorf("got  %s\nwant %s", g, want)
 	}
@@ -186,6 +271,23 @@ func TestCompare(t *testing.T) {
 	}
 	if c := by["bing.com"]; c.From != "ai" || c.To != "proxy" || c.Category != "builtin-microsoft" || !c.Listed {
 		t.Errorf("bing: %+v", c)
+	}
+	// an own rule behind the old sets: kept ahead of the big China list, and
+	// checked when a category takes its site
+	old = []Item{set("direct", "lib-cn-direct"),
+		{Enabled: true, Match: model.RuleMatch{DomainSuffix: []string{"processon.com", "baidu.com"}}, Target: "node:5"},
+		{Enabled: true, Match: model.RuleMatch{GeoIP: []string{"cn"}}, Target: "direct"}}
+	conv, _, _ = Convert(old)
+	if len(conv) != 4 || conv[1].Target != "node:5" || conv[2].Category != "builtin-cn-more" || conv[3].Match.GeoIP == nil {
+		t.Errorf("%+v", conv)
+	}
+	own, _, err := s.Compare(old, conv, "node:1", nil)
+	moved := map[string]string{}
+	for _, c := range own {
+		moved[c.Host] = c.From + ">" + c.To
+	}
+	if err != nil || moved["baidu.com"] != "node:5>direct" || moved["processon.com"] != "" {
+		t.Errorf("own rule: %q %q %v", moved["baidu.com"], moved["processon.com"], err)
 	}
 	for _, h := range []string{"openai.com", "github.com"} {
 		if c, ok := by[h]; ok {

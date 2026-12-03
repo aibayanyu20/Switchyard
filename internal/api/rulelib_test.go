@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -64,22 +65,27 @@ func TestRuleLibraryRoutes(t *testing.T) {
 		d.Rules = append(d.Rules, model.Rule{Enabled: true, Outbound: model.NodeRef(int64(i + 1)), Note: strings.TrimPrefix(c.Name, "builtin-"), Match: model.RuleMatch{RuleSet: []string{c.Name}}})
 	}
 	for want, hosts := range map[string]string{
-		"lan": "192.168.1.1 www.msftconnecttest.com nas.local",
+		"lan": "192.168.1.1 www.msftconnecttest.com nas.local www.universalbeijingresort.com",
 		"ai": "api.openai.com claude.ai gemini.google.com us-central1-aiplatform.googleapis.com aiplatform.googleapis.com grok.com api.x.ai accounts.spacexsi.com " +
 			"auth.grokusercontent.com perplexity.ai poe.com cursor.com copilot.microsoft.com api.githubcopilot.com huggingface.co suno.com meta.ai mistral.ai " +
-			"production-copilot-host-eastasia.webpubsub.azure.com kimi.ai 160.79.104.9",
+			"production-copilot-host-eastasia.webpubsub.azure.com kimi.ai zed.dev antigravity.google.com 160.79.104.9",
 		"ai-support": "challenges.cloudflare.com js.stripe.com o207216.ingest.sentry.io rum.browser-intake-datadoghq.com",
 		"ads":        "googleads.g.doubleclick.net",
-		"streaming":  "www.youtube.com rr1.googlevideo.com",
+		"streaming":  "www.youtube.com rr1.googlevideo.com abema.tv www.dazn.com www.viu.com www.crunchyroll.com fast.com",
 		"google":     "accounts.google.com www.google.com fonts.gstatic.com www.recaptcha.net",
-		"cn":         "chat.deepseek.com www.kimi.com www.doubao.com www.baidu.com www.hsbc.com.cn download.windowsupdate.com fe3cr.delivery.mp.microsoft.com steamcontent.com",
-		"finance":    "www.binance.com api.binance.com www.okx.com www.bybit.com bybit-exchange.github.io www.tradingview.com www.paypal.com wise.com www.ibkr.com upbit.com finance.yahoo.com",
-		"social":     "x.com t.me 149.154.167.50",
-		"dev":        "github.com",
-		"microsoft":  "login.microsoftonline.com",
-		"apple":      "www.icloud.com",
-		"games":      "store.steampowered.com",
-		"":           "www.wikipedia.org",
+		"cn": "chat.deepseek.com www.kimi.com www.doubao.com www.baidu.com www.hsbc.com.cn download.windowsupdate.com fe3cr.delivery.mp.microsoft.com steamcontent.com " +
+			"ext1-hkg1.steamserver.net packagespc.xboxlive.com pool.ntp.org time.windows.com quickconnect.to www.htsc.com www.12306.com sts.aliyuncs.com",
+		"finance":    "www.binance.com api.binance.com www.okx.com www.bybit.com bybit-exchange.github.io www.tradingview.com www.paypal.com wise.com www.ibkr.com upbit.com finance.yahoo.com basescan.org www.futu.com tigerbrokers.net",
+		"social":     "x.com t.me 149.154.167.50 p16-sign.ibyteimg.com auth.meta.com zoom.us",
+		"apple-push": "courier.push.apple.com init-p01st.push.apple.com 17.57.145.3",
+		"bt":         "tracker.opentrackr.org kp.m-team.cc torrent.ubuntu.com",
+		"speedtest":  "www.speedtest.net speed.cloudflare.com",
+		"cn-more":    "www.processon.com",
+		"dev":        "github.com react.com",
+		"microsoft":  "login.microsoftonline.com login.live.com",
+		"apple":      "www.icloud.com 17.253.1.1",
+		"games":      "store.steampowered.com www.xbox.com www.minecraft.net",
+		"":           "www.wikipedia.org avistaz.to anything.top linux.do",
 	} {
 		for _, h := range strings.Fields(hosts) {
 			if r := e.srv.explainLocal(ctx, d, nil, nil, st, h); r.Note != want {
@@ -127,6 +133,10 @@ func TestRefreshRuleListsSkipsMissing(t *testing.T) {
 	}))
 	defer ts.Close()
 	st, _ := e.st.GetSettings(ctx)
+	for k, l := range model.ListSources {
+		defer func() { model.ListSources[k] = l }()
+		model.ListSources[k] = model.ListSource{URL: ts.URL + "/" + k, Format: l.Format}
+	}
 	st.GeositeURL, st.GeoIPURL, st.GithubMirror = ts.URL+"/{name}", ts.URL+"/ip-{name}", ""
 	if err := e.st.SaveSettings(ctx, st); err != nil {
 		t.Fatal(err)
@@ -164,5 +174,37 @@ func TestGlobalRuleReplacesAPI(t *testing.T) {
 	got, err := e.st.GetDevice(context.Background(), d.Device.ID)
 	if err != nil || len(got.ExcludedGlobalRules) != 1 || got.ExcludedGlobalRules[0] != b {
 		t.Fatalf("%v, want [%d] (%v)", got.ExcludedGlobalRules, b, err)
+	}
+}
+
+// The large list is converted once, and again after it changed.
+func TestBinaryRuleList(t *testing.T) {
+	bin, err := exec.LookPath("sing-box")
+	if err != nil {
+		t.Skip("no sing-box")
+	}
+	e := newAuthedEnv(t)
+	e.srv.sbBin = bin
+	const tag = "user-builtin-cn-more"
+	get := func() []byte {
+		t.Helper()
+		b, err := e.srv.binaryRuleList(context.Background(), tag)
+		if err != nil || !strings.HasPrefix(string(b), "SRS") {
+			t.Fatalf("%d bytes, %v", len(b), err)
+		}
+		return b
+	}
+	a := get()
+	if len(a) < 300_000 || len(a) > 1<<20 {
+		t.Fatalf("%d bytes", len(a))
+	}
+	e.srv.sbBin = "/nonexistent"
+	get() // from the file
+	e.srv.sbBin = bin
+	if err := os.WriteFile(e.srv.lists.Path(tag), []byte(`{"version":3,"rules":[{"domain_suffix":["a.test"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b := get(); len(b) > 1000 {
+		t.Fatal("the old file was served")
 	}
 }

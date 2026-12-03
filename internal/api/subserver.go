@@ -25,6 +25,7 @@ import (
 
 	"switchyard/internal/compiler"
 	"switchyard/internal/model"
+	"switchyard/internal/rulelists"
 	"switchyard/internal/subscribe"
 )
 
@@ -42,7 +43,7 @@ const (
 
 var (
 	reSubToken  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
-	reRuleFile  = regexp.MustCompile(`^((geosite|geoip|user)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|shadowrocket|quanx|json)$`)
+	reRuleFile  = regexp.MustCompile(`^((geosite|geoip|user)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|clash-domain|shadowrocket|quanx|json|srs)$`)
 	extByTarget = map[string]string{subscribe.TargetClash: "yaml", subscribe.TargetShadowrocket: "conf", subscribe.TargetQuanX: "conf",
 		subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
 )
@@ -268,10 +269,21 @@ func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if format == "json" {
-		// sing-box source files: the built-in categories and bundled lists
+	if format == "json" || format == "srs" {
+		// sing-box files: the built-in categories and bundled lists
 		if s.lists == nil || !s.lists.Has(name) {
 			http.NotFound(w, r)
+			return
+		}
+		if format == "srs" {
+			b, err := s.binaryRuleList(r.Context(), name)
+			if err != nil {
+				s.log.Info("subscription: rule set", "name", name, "err", err)
+				http.Error(w, "rule set unavailable", http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(b)
 			return
 		}
 		b, err := os.ReadFile(s.lists.Path(name))
@@ -372,6 +384,9 @@ func (s *Server) rulesetCache(st model.Settings, name string) string {
 
 // rulesetURL is where a geosite / geoip / remote user set is downloaded from.
 func rulesetURL(st model.Settings, name string) (u, format string) {
+	if l, ok := model.ListSources[name]; ok {
+		return l.URL, l.Format
+	}
 	if n, ok := strings.CutPrefix(name, "geosite-"); ok {
 		return strings.ReplaceAll(st.GeositeURL, "{name}", n), "binary"
 	}
@@ -456,6 +471,43 @@ func (s *Server) rulesetSource(ctx context.Context, st model.Settings, name stri
 	return subscribe.ParseRuleSetSource(b)
 }
 
+var binaryListMu sync.Mutex
+
+// binaryRuleList is a list file in sing-box's binary format. The big China
+// list costs a phone 70 MB to read as JSON and 6 MB as .srs. It is converted
+// once for every version of the list.
+func (s *Server) binaryRuleList(ctx context.Context, name string) ([]byte, error) {
+	src := s.lists.Path(name)
+	binaryListMu.Lock()
+	defer binaryListMu.Unlock()
+	fi, err := os.Stat(src)
+	if err != nil {
+		return nil, err
+	}
+	out := strings.TrimSuffix(src, ".json") + ".srs"
+	if o, err := os.Stat(out); err == nil && o.ModTime().Equal(fi.ModTime()) {
+		return os.ReadFile(out)
+	}
+	if s.sbBin == "" {
+		return nil, errors.New("本机没有 sing-box，无法转换规则集")
+	}
+	tmp := out + ".tmp"
+	defer os.Remove(tmp)
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if o, err := exec.CommandContext(cctx, s.sbBin, "rule-set", "compile", "--output", tmp, src).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("转换规则集失败：%s", strings.TrimSpace(string(o)))
+	}
+	// the time of the list it was made from: a list replaced meanwhile is converted again
+	if err := os.Chtimes(tmp, fi.ModTime(), fi.ModTime()); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, out); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(out)
+}
+
 func (s *Server) fetchRulesetSource(ctx context.Context, st model.Settings, name, dir string) ([]byte, error) {
 	u, format := rulesetURL(st, name)
 	if u == "" {
@@ -468,8 +520,11 @@ func (s *Server) fetchRulesetSource(ctx context.Context, st model.Settings, name
 	if err != nil {
 		return nil, err
 	}
-	if format == "source" {
+	switch format {
+	case "source":
 		return data, nil
+	case "dnsmasq":
+		return rulelists.FromDnsmasq(data)
 	}
 	if s.sbBin == "" {
 		return nil, errors.New("本机没有 sing-box，无法转换 .srs 规则集")

@@ -2,25 +2,60 @@ import type { LibraryNewRule, LibrarySet, Rule } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { addPack, getPack, hasPack, RULE_PACKS } from '../src/utils/presets.ts'
+import { addPack, buildMode, getPack, hasPack, RULE_PACKS } from '../src/utils/presets.ts'
+import { switchMode } from '../src/components/onboarding/onboarding.ts'
 import { applyConversion, libraryRules, ruleSetItems, ruleSetSample, usesLegacySets } from '../src/utils/ruleLibrary.ts'
 
 const r = (ruleSet: string[], outbound: Rule['outbound'] = 'node:1', extra: Partial<Rule> = {}): Rule => ({ id: 7, enabled: true, match: { ruleSet }, outbound, note: 'x', ...extra })
 const catalog = [...readFileSync(new URL('../../internal/model/catalog_data.go', import.meta.url), 'utf8').matchAll(/Name: "(builtin-[a-z-]+)"/g)].map(m => m[1]!)
 
 test('packs use categories that exist, in the catalogue order', () => {
-  assert.equal(catalog.length, 13)
+  assert.equal(catalog.length, 17)
   const used = RULE_PACKS.flatMap(p => p.rules.flatMap(x => x.match.ruleSet ?? []))
   assert.ok(used.length >= 10)
   for (const n of used)
     assert.ok(catalog.includes(n), n)
-  const top = RULE_PACKS.filter(p => p.position === 'top').flatMap(p => p.rules.flatMap(x => x.match.ruleSet ?? []))
-  assert.deepEqual(top, [...top].sort((a, b) => catalog.indexOf(a) - catalog.indexOf(b)))
+  assert.deepEqual(used, [...used].sort((a, b) => catalog.indexOf(a) - catalog.indexOf(b)))
   // whatever the order they are added in
   let rules: Rule[] = [r(['mine'])]
   for (const p of [...RULE_PACKS].reverse())
     rules = addPack(rules, p, 'node:1')
-  assert.deepEqual(rules.map(x => x.note), [...RULE_PACKS.filter(p => p.position === 'top').map(p => p.rules[0]!.note), 'x', '国内直连', '国内 IP'])
+  const order = rules.flatMap(x => x.match.ruleSet ?? []).filter(n => n !== 'mine')
+  assert.deepEqual(order, used)
+  assert.deepEqual(rules.slice(0, 3).map(x => x.note), ['局域网直连', 'x', '禁止 SMTP'])
+  assert.equal(rules.at(-1)!.note, '国内 IP')
+  assert.deepEqual(RULE_PACKS.reduce<Rule[]>((l, p) => addPack(l, p, 'node:1'), []).flatMap(x => x.match.ruleSet ?? []), used)
+})
+
+test('国内直连 goes before 游戏 and behind the rules the user made', () => {
+  const notes = (l: Rule[]) => l.map(x => x.note)
+  const mine = r(['mine'])
+  const smart = buildMode('smart', { node: 'node:1' }).rules
+  assert.deepEqual(notes(smart), ['局域网直连', '国内直连', '更多国内网站', '国内 IP'])
+  assert.deepEqual(notes(addPack(smart, getPack('games')!, 'node:1')), ['局域网直连', '国内直连', '游戏', '更多国内网站', '国内 IP'])
+  assert.deepEqual(notes(addPack([smart[0]!, mine], getPack('cn')!, 'direct')), ['局域网直连', 'x', '国内直连', '国内 IP'])
+  const games = r(['builtin-games'], 'node:1', { note: '游戏' })
+  assert.deepEqual(notes(addPack([smart[0]!, mine, games], getPack('cn')!, 'direct')), ['局域网直连', 'x', '国内直连', '游戏', '国内 IP'])
+  // own rules behind a later pack keep winning over 国内直连
+  const social = r(['builtin-social'], 'node:1', { note: '社交通讯' })
+  const behind = [smart[0]!, social, mine]
+  const full = addPack(behind, getPack('cn')!, 'direct')
+  assert.deepEqual(notes(full), ['局域网直连', '社交通讯', 'x', '国内直连', '国内 IP'])
+  const all = switchMode(full, 'node:1', 'proxy-all', null)
+  assert.deepEqual(notes(switchMode(all.rules, all.defaultOutbound, 'smart', null).rules), ['局域网直连', '社交通讯', 'x', '国内直连', '更多国内网站', '国内 IP'])
+  // a 国内 IP rule of the user at the top does not end the list
+  const ip: Rule = { id: 3, enabled: true, match: { geoip: ['cn'] }, outbound: 'direct', note: 'ip' }
+  const ai = r(['builtin-ai'], 'node:1', { note: 'AI 服务' })
+  assert.deepEqual(notes(addPack([ip, mine, smart[0]!, ai], getPack('cn')!, 'direct')), ['ip', 'x', '局域网直连', 'AI 服务', '国内直连', '国内 IP'])
+  assert.deepEqual(notes(addPack([ip, mine, smart[0]!, ai, social], getPack('cn-more')!, 'direct')).at(-1), '更多国内网站')
+  // 禁止发邮件端口 leaves the user's mail server and the LAN alone
+  const guarded = addPack([mine, ...smart], getPack('smtp')!, 'block')
+  assert.deepEqual(notes(guarded), ['x', '局域网直连', '禁止 SMTP', '国内直连', '更多国内网站', '国内 IP'])
+  assert.deepEqual(notes(addPack(guarded, getPack('ai')!, 'node:1')).slice(0, 4), ['x', '局域网直连', '禁止 SMTP', 'AI 服务'])
+  // a device from before 更多国内网站 existed
+  const old = smart.filter(x => x.note !== '更多国内网站')
+  assert.equal(hasPack(old, getPack('cn-more')!), false)
+  assert.deepEqual(notes(addPack(old, getPack('cn-more')!, 'direct')), notes(smart))
 })
 
 test('packs recognise a switched list by its categories', () => {
@@ -71,6 +106,7 @@ test('proxyPackKeys: only the packs the chips can remove', async () => {
 
 test('libraryRules / samples', () => {
   const s = (name: string, order: number, suggest: LibrarySet['suggest']): LibrarySet => ({ name, label: name, desc: '', suggest, order, lists: [], count: 1, own: 0 })
+  assert.equal(libraryRules([{ ...s('o', 1, 'direct'), optional: true }], () => 'direct')[0]!.enabled, false)
   const out = libraryRules([s('b', 2, 'block'), s('a', 1, 'ai')], x => (x === 'direct' || x === 'block' ? x : 'node:1'))
   assert.deepEqual(out.map(x => [x.note, x.outbound, x.enabled]), [['a', 'node:1', true], ['b', 'block', false], ['国内 IP', 'direct', true]])
   assert.deepEqual(ruleSetItems([{ domain: ['a.com'], logical: { mode: 'or', rules: [{ ipCidr: ['1.1.1.1/32'] }] } }]), ['a.com', '1.1.1.1/32'])

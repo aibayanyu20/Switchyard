@@ -422,7 +422,7 @@ export function checkErrorSuggestions(err: Pick<ApiError, 'status' | 'message'>)
 // ---------------------------------------------------------------------------
 
 /** Rule notes owned by the presets (switching 上网方式 rewrites them, everything else is kept). */
-const BASE_NOTES = new Set(['局域网直连', '去广告', '国内直连', '国内 IP'])
+const BASE_NOTES = new Set(['局域网直连', '去广告', '国内直连', '更多国内网站', '国内 IP'])
 const PROXY_PACKS = RULE_PACKS.filter(p => p.target === 'proxy')
 const PROXY_NOTES = new Set([...PROXY_PACKS.flatMap(p => p.rules.map(r => r.note)), ...RETIRED_PROXY_NOTES])
 

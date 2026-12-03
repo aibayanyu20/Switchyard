@@ -143,6 +143,8 @@ export interface LibrarySet {
   /** all entries; own = how many of them we added to the lists */
   count: number
   own: number
+  /** only some people need it: adding the whole library leaves it off */
+  optional?: boolean
 }
 
 /** v0.22 POST /api/rule-library/convert: switching a rule list from the old built-in sets */

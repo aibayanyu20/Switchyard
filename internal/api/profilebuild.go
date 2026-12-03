@@ -186,10 +186,14 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 		if len(c.IPCIDR) > 0 {
 			names = append(names, c.Name+model.CatalogIPSuffix)
 		}
+		format, ext := "source", ".json"
+		if c.Large && s.sbBin != "" {
+			format, ext = "binary", ".srs"
+		}
 		for _, n := range names {
 			p.UserRuleSets[n] = subscribe.RuleSetRef{Name: n, NoResolve: true, SingBox: map[string]any{
-				"type": "remote", "format": "source", "download_detour": "direct", "update_interval": "1d",
-				"url": base + "/sub/" + token + "/rules/user-" + url.PathEscape(n) + ".json"}}
+				"type": "remote", "format": format, "download_detour": "direct", "update_interval": "1d",
+				"url": base + "/sub/" + token + "/rules/user-" + url.PathEscape(n) + ext}}
 		}
 	}
 	p.RuleSetURL = func(name, format string) string {

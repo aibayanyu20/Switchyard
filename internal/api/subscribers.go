@@ -451,7 +451,8 @@ func (s *Server) defaultProfile(ctx context.Context) (*int64, error) {
 }
 
 // defaultProfileRules is every built-in category in order, so each one has
-// its own exit to change, then 国内 IP. 广告 is off: it can break sites.
+// its own exit to change, then 国内 IP. 广告 is off (it can break sites), and
+// so are the categories only some people need.
 func defaultProfileRules() []model.ProfileRule {
 	var out []model.ProfileRule
 	for _, c := range model.Catalog {
@@ -462,7 +463,7 @@ func defaultProfileRules() []model.ProfileRule {
 		case "block":
 			t = subscribe.OutBlock
 		}
-		out = append(out, model.ProfileRule{Enabled: c.Suggest != "block", Match: model.RuleMatch{RuleSet: []string{c.Name}}, Target: t, Note: c.Label})
+		out = append(out, model.ProfileRule{Enabled: c.Suggest != "block" && !c.Optional, Match: model.RuleMatch{RuleSet: []string{c.Name}}, Target: t, Note: c.Label})
 	}
 	return append(out, model.ProfileRule{Enabled: true, Match: model.RuleMatch{GeoIP: []string{"cn"}}, Target: subscribe.OutDirect, Note: "国内 IP"})
 }

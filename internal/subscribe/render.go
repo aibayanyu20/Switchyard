@@ -145,8 +145,12 @@ func (r *resolved) clashProviders(ru Rule, providers map[string]any, w *warner) 
 // otherwise the request goes through the rules, which match nothing until the
 // lists are there, and a proxy exit cannot reach a LAN panel address.
 func (r *resolved) clashProvider(name string) map[string]any {
-	return map[string]any{"type": "http", "behavior": "classical", "format": "text", "proxy": "DIRECT",
-		"url": r.ruleSetURL(name, "clash"), "interval": 86400, "path": "./ruleset/" + name + ".txt"}
+	behavior, format := "classical", "clash"
+	if c, ok := model.CatalogByName(strings.TrimPrefix(name, "user-")); ok && c.Large {
+		behavior, format = "domain", "clash-domain" // a classical list is searched line by line
+	}
+	return map[string]any{"type": "http", "behavior": behavior, "format": "text", "proxy": "DIRECT",
+		"url": r.ruleSetURL(name, format), "interval": 86400, "path": "./ruleset/" + name + ".txt"}
 }
 
 func (r *resolved) allProxies() []Proxy {
@@ -253,6 +257,10 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	url := func(name string) string { return r.ruleSetURL(name, "shadowrocket") }
 	atomFn := noResolve(func(a atom) (string, string) { return rocketAtom(a, url) }, r.p, false)
 	for _, ru := range r.p.Rules {
+		ru, ok := withoutLarge(ru, w, "Shadowrocket")
+		if !ok {
+			continue
+		}
 		pol, ok := r.policy(ru.Target, "DIRECT", "REJECT", "REJECT-DROP")
 		if !ok {
 			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
@@ -278,6 +286,55 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	fmt.Fprintf(&b, "FINAL,%s\n", fin)
 	return []byte(b.String())
+}
+
+// withoutLarge leaves the Large categories out of a rule; false = nothing is
+// left of it.
+func withoutLarge(ru Rule, w *warner, app string) (Rule, bool) {
+	var gone []string
+	m, ok := stripLarge(ru.Match, &gone)
+	if len(gone) == 0 {
+		return ru, true
+	}
+	w.rule(ru, "%s名单太大，%s 的订阅不带它", strings.Join(gone, ""), app)
+	ru.Match = m
+	return ru, ok
+}
+
+// stripLarge is m without the Large categories, as a copy where it changes.
+// Inverted conditions are left alone: without a site they would match more,
+// and neither app can use rule sets there, so the rule is skipped later.
+func stripLarge(m modelRuleMatch, gone *[]string) (modelRuleMatch, bool) {
+	if m.Invert {
+		return m, true
+	}
+	if m.Logical != nil {
+		l := *m.Logical
+		l.Rules = nil
+		for _, c := range m.Logical.Rules {
+			if c, ok := stripLarge(c, gone); ok {
+				l.Rules = append(l.Rules, c)
+			} else if l.Mode == model.LogicalAnd {
+				return m, false
+			}
+		}
+		m.Logical = &l
+		return m, len(l.Rules) > 0
+	}
+	var kept []string
+	for _, n := range m.RuleSet {
+		if c, ok := model.CatalogByName(n); ok && c.Large {
+			*gone = append(*gone, "「"+c.Label+"」")
+		} else {
+			kept = append(kept, n)
+		}
+	}
+	if len(kept) == len(m.RuleSet) {
+		return m, true
+	}
+	m.RuleSet = kept
+	sites := len(kept) + len(m.Domain) + len(m.DomainSuffix) + len(m.DomainKeyword) + len(m.DomainRegex) + len(m.Geosite) + len(m.GeoIP) + len(m.IPCIDR)
+	return m, sites > 0 || m.IPIsPrivate
 }
 
 // hasLineBreak reports whether s would break out of its line in a
@@ -353,6 +410,10 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	var local []string
 	mixedWarned := false
 	for _, ru := range r.p.Rules {
+		ru, ok := withoutLarge(ru, w, "Quantumult X")
+		if !ok {
+			continue
+		}
 		pol, ok := r.policy(ru.Target, "direct", "reject", "reject")
 		if !ok {
 			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)

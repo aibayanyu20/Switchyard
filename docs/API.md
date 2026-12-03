@@ -1375,14 +1375,19 @@ renewal"); cleared when the date is removed or moved later.
 
 ### 规则库 / rule library (v0.22)
 
-`model.Catalog` is a fixed, ordered list of 13 read-only categories
-(`builtin-lan`, `builtin-ai`, …; `builtin-finance` since v0.23). A rule references them by name in
+`model.Catalog` is a fixed, ordered list of 17 read-only categories
+(`builtin-lan`, `builtin-ai`, …; `builtin-finance` since v0.23, `-apple-push`,
+`-bt`, `-speedtest` and `-cn-more` since v0.24). A rule references them by name in
 `match.ruleSet` like any user set, but they are never stored in
 `Settings.ruleSets`; the prefix `builtin-` is reserved (400 for a user set).
 Order matters: first match wins, see the comment in
 `internal/model/catalog_data.go`.
 
-A category is made of SagerNet geosite lists plus a few entries of our own.
+A category is made of SagerNet geosite lists plus a few entries of our own,
+minus the sites in `Except` (geosite lists) and `Drop`. `builtin-cn-more` comes
+from felixonmars/dnsmasq-china-list instead (`model.ListSources`); whole
+top-level domains in it are ignored. `geoip-cn` gets the ranges of
+`model.GeoIPExtra`.
 The lists are embedded (`internal/rulelists/data`, refreshed before a release
 with `go run ./internal/rulelists/gen`), written to `<data>/rulelists` at boot
 and refreshed once a day (direct, then `githubMirror`; a download with less
@@ -1392,8 +1397,9 @@ than half of the bundled entries is refused). They compile to sing-box
 bundled compile to local files in ordinary rules as well.
 
 - `GET /api/rule-library` → `{sets: [{name, label, desc, suggest:
-  direct|proxy|block|ai, order, lists, count, own}], updatedAt}`. `ai` = proxy,
-  preferably one fixed exit.
+  direct|proxy|block|ai, order, lists, count, own, optional}], updatedAt}`. `ai` =
+  proxy, preferably one fixed exit. `optional` (v0.24): adding the whole library
+  leaves this category switched off.
 - `GET /api/rule-library/{name}?q=` → `{entries: string[], total}` (filtered
   by `q`, cut to a page; `total` counts all matches).
 - `POST /api/rule-library/convert` body `{rules: [{enabled, match, target}],

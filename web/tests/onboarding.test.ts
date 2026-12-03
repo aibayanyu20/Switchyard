@@ -134,7 +134,7 @@ test('rulePreview reads like plain language', () => {
   const smart = buildMode('smart', { node: 'node:7', blockAds: true })
   assert.deepEqual(
     rulePreview(smart.rules, smart.defaultOutbound, label).map(l => `${l.subject} → ${l.label}`),
-    ['内网 → 直连', '广告 → 拦截', '国内网站 → 直连', '国内 IP → 直连', '其他 → 美国-01'],
+    ['内网 → 直连', '广告 → 拦截', '国内网站 → 直连', '更多国内网站 → 直连', '国内 IP → 直连', '其他 → 美国-01'],
   )
   const only = buildMode('only-sites', { node: 'node:7', packs: ['ai', 'dev'] })
   assert.deepEqual(
@@ -230,7 +230,7 @@ test('route choice validation and build', () => {
   assert.match(routeChoiceProblem({ ...c, mode: 'only-sites', node: 'node:2', packs: [] }), /勾选/)
   const built = buildRoute({ ...c, node: 'node:2' })
   assert.equal(built.defaultOutbound, 'node:2')
-  assert.deepEqual(built.rules.map(r => r.note), ['局域网直连', '国内直连', '国内 IP'])
+  assert.deepEqual(built.rules.map(r => r.note), ['局域网直连', '国内直连', '更多国内网站', '国内 IP'])
   assert.equal(buildRoute({ ...c, mode: 'direct-all' }).defaultOutbound, 'direct')
 })
 

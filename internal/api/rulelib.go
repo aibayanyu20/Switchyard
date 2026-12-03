@@ -71,6 +71,8 @@ type libraryEntry struct {
 	Lists []string `json:"lists"`
 	Count int      `json:"count"`
 	Own   int      `json:"own"`
+	// Optional: adding the whole library leaves this one switched off.
+	Optional bool `json:"optional"`
 }
 
 // handleRuleLibrary: GET /api/rule-library → {sets, updatedAt}.
@@ -86,7 +88,11 @@ func (s *Server) handleRuleLibrary(w http.ResponseWriter, r *http.Request) {
 			s.writeStoreErr(w, err)
 			return
 		}
-		out = append(out, libraryEntry{Name: c.Name, Label: c.Label, Desc: c.Desc, Suggest: c.Suggest, Order: i + 1, Lists: c.Geosite,
+		lists := append([]string{}, c.Geosite...)
+		for _, l := range c.Lists {
+			lists = append(lists, model.ListSources[l].Credit)
+		}
+		out = append(out, libraryEntry{Name: c.Name, Label: c.Label, Desc: c.Desc, Suggest: c.Suggest, Order: i + 1, Lists: lists, Optional: c.Optional,
 			Count: n, Own: len(c.Own.Domain) + len(c.Own.DomainSuffix) + len(c.Own.DomainKeyword) + len(c.IPCIDR)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sets": out, "updatedAt": s.lists.Updated().UTC()})
