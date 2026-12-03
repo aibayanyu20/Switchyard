@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -214,58 +213,7 @@ const (
 	kvSetupToken        = "setup_token"
 	kvSetupTokenExpires = "setup_token_expires"
 	kvWebListen         = "web_listen"
-	// kvRuleLibrary is the highest model.RuleLibrary Since seeded into
-	// Settings.RuleSets (v0.11).
-	kvRuleLibrary = "rule_library_version"
 )
-
-// maxSeededRuleSets mirrors the compiler's limit on Settings.RuleSets.
-const maxSeededRuleSets = 128
-
-// seedRuleLibrary adds the library rule sets newer than the version seeded
-// last time to Settings.RuleSets (skipping names already taken and never
-// going over the limit), then records the version. Unreferenced sets have
-// no effect on the config, and a set the user deleted is not seeded again.
-func seedRuleLibrary(ctx context.Context, tx *sql.Tx) error {
-	want := model.RuleLibraryVersion()
-	raw, err := kvGetQ(ctx, tx, kvRuleLibrary)
-	if err != nil {
-		return err
-	}
-	have, _ := strconv.Atoi(raw)
-	if have >= want {
-		return nil
-	}
-	var data string
-	if err := tx.QueryRowContext(ctx, `SELECT data FROM settings WHERE id=1`).Scan(&data); err != nil {
-		return err
-	}
-	var st model.Settings
-	if err := json.Unmarshal([]byte(data), &st); err != nil {
-		return err
-	}
-	added := false
-	for _, ls := range model.RuleLibrary {
-		if ls.Since <= have || len(st.RuleSets) >= maxSeededRuleSets {
-			continue
-		}
-		if _, taken := st.RuleSetByName(ls.Name); taken {
-			continue
-		}
-		st.RuleSets = append(st.RuleSets, ls.UserRuleSet)
-		added = true
-	}
-	if added {
-		b, err := json.Marshal(st)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE settings SET data=? WHERE id=1`, string(b)); err != nil {
-			return err
-		}
-	}
-	return kvSetTx(ctx, tx, kvRuleLibrary, strconv.Itoa(want))
-}
 
 func open(path string) (*Store, error) {
 	q := url.Values{}
@@ -367,9 +315,6 @@ func (s *Store) migrate(ctx context.Context) error {
 	def, _ := json.Marshal(model.DefaultSettings())
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings(id, data) VALUES (1, ?)`, string(def)); err != nil {
 		return fmt.Errorf("seed settings: %w", err)
-	}
-	if err := seedRuleLibrary(ctx, tx); err != nil {
-		return fmt.Errorf("seed rule library: %w", err)
 	}
 	return tx.Commit()
 }
@@ -1634,6 +1579,51 @@ func globalRulesRefer(ctx context.Context, tx *sql.Tx, like string, match func(s
 	return in, rows.Err()
 }
 
+// inheritExclusions adds to every exclusion list that names a replaced global
+// rule the rules that took over from it (Rule.Replaces), and drops the
+// replaced id when that rule is gone (not in kept).
+func inheritExclusions(ctx context.Context, tx *sql.Tx, table, col string, heirs map[int64][]int64, kept map[int64]bool) error {
+	if len(heirs) == 0 {
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, `+col+` FROM `+table+` WHERE `+col+` <> '[]'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	next := map[int64][]int64{}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		var out []int64
+		changed := false
+		for _, x := range decodeIDs(raw) {
+			h := heirs[x]
+			if len(h) == 0 || kept[x] {
+				out = append(out, x)
+			}
+			out = append(out, h...)
+			changed = changed || len(h) > 0
+		}
+		if changed {
+			next[id] = out
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for id, ids := range next {
+		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET `+col+`=? WHERE id=?`, encodeIDs(ids), id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // setGlobalRules replaces the global list. v0.11: a rule sent with the id of
 // an existing global rule keeps that id (exclusions refer to it); rules
 // with no or an unknown id get a new one; existing rules not sent are
@@ -1659,6 +1649,7 @@ func (s *Store) setGlobalRules(ctx context.Context, rules []model.Rule) ([]model
 			return err
 		}
 		used := map[int64]bool{}
+		heirs := map[int64][]int64{} // replaced rule → the rules that took over
 		for i, r := range rules {
 			m, err := json.Marshal(r.Match)
 			if err != nil {
@@ -1675,7 +1666,20 @@ func (s *Store) setGlobalRules(ctx context.Context, rules []model.Rule) ([]model
 				q = `INSERT INTO global_rules(id, position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?,?)`
 				args = append([]any{r.ID}, args...)
 			}
-			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			res, err := tx.ExecContext(ctx, q, args...)
+			if err != nil {
+				return err
+			}
+			if old[r.Replaces] {
+				id, err := res.LastInsertId()
+				if err != nil {
+					return err
+				}
+				heirs[r.Replaces] = append(heirs[r.Replaces], id)
+			}
+		}
+		for _, c := range [][2]string{{"devices", "excluded_global"}, {"rule_profiles", "exclude_global"}} {
+			if err := inheritExclusions(ctx, tx, c[0], c[1], heirs, used); err != nil {
 				return err
 			}
 		}

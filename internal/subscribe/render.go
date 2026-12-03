@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"switchyard/internal/model"
 )
 
 func (r *resolved) ruleSetURL(name, format string) string {
@@ -51,7 +53,7 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 		if !ok {
 			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
 		}
-		lines := surgeLines(ru, pol, geoipNoResolve(clashAtom, r.p.GeoIPNoResolve), w, "Clash")
+		lines := surgeLines(ru, pol, noResolve(clashAtom, r.p, true), w, "Clash")
 		for _, l := range lines {
 			rules = append(rules, l)
 		}
@@ -117,10 +119,14 @@ func (r *resolved) clashProviders(ru Rule, providers map[string]any, w *warner) 
 			return
 		}
 		switch e.a.k {
-		case aRuleSet:
+		case aRuleSet, aGeosite:
 			name := "user-" + e.a.v
-			providers[name] = map[string]any{"type": "http", "behavior": "classical", "format": "text",
-				"url": r.ruleSetURL(name, "clash"), "interval": 86400, "path": "./ruleset/" + name + ".txt"}
+			if e.a.k == aGeosite {
+				if name = "geosite-" + e.a.v; !model.BundledList(name) {
+					return // a GEOSITE rule
+				}
+			}
+			providers[name] = r.clashProvider(name)
 		case aExtSet:
 			for _, ex := range r.p.External {
 				if def, ok := ex.ClashProviders[e.a.v]; ok {
@@ -128,12 +134,19 @@ func (r *resolved) clashProviders(ru Rule, providers map[string]any, w *warner) 
 					return
 				}
 			}
-			providers[e.a.v] = map[string]any{"type": "http", "behavior": "classical", "format": "text",
-				"url": r.ruleSetURL(e.a.v, "clash"), "interval": 86400, "path": "./ruleset/" + e.a.v + ".txt"}
+			providers[e.a.v] = r.clashProvider(e.a.v)
 		}
 	}
 	e, _ := buildExpr(ru.Match)
 	walk(e)
+}
+
+// clashProvider is a list served by the panel. It is fetched directly:
+// otherwise the request goes through the rules, which match nothing until the
+// lists are there, and a proxy exit cannot reach a LAN panel address.
+func (r *resolved) clashProvider(name string) map[string]any {
+	return map[string]any{"type": "http", "behavior": "classical", "format": "text", "proxy": "DIRECT",
+		"url": r.ruleSetURL(name, "clash"), "interval": 86400, "path": "./ruleset/" + name + ".txt"}
 }
 
 func (r *resolved) allProxies() []Proxy {
@@ -238,7 +251,7 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	b.WriteString("\n[Rule]\n")
 	url := func(name string) string { return r.ruleSetURL(name, "shadowrocket") }
-	atomFn := geoipNoResolve(func(a atom) (string, string) { return rocketAtom(a, url) }, r.p.GeoIPNoResolve)
+	atomFn := noResolve(func(a atom) (string, string) { return rocketAtom(a, url) }, r.p, false)
 	for _, ru := range r.p.Rules {
 		pol, ok := r.policy(ru.Target, "DIRECT", "REJECT", "REJECT-DROP")
 		if !ok {
@@ -546,7 +559,18 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		rules = append(rules, m)
 	}
 	var sets []any
+	served := func(tag string) bool {
+		if r.p.Served == nil || r.p.RuleSetURL == nil || !r.p.Served(tag) {
+			return false
+		}
+		sets = append(sets, map[string]any{"type": "remote", "tag": tag, "format": "source",
+			"url": r.p.RuleSetURL(tag, "json"), "download_detour": "direct", "update_interval": "1d"})
+		return true
+	}
 	for _, n := range sortedKeys(geosites) {
+		if served("geosite-" + n) {
+			continue
+		}
 		if r.p.GeositeURL == "" {
 			continue
 		}
@@ -572,6 +596,9 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		collectGeoIP(ru.Match, geoips)
 	}
 	for _, n := range sortedKeys(geoips) {
+		if served("geoip-" + n) {
+			continue
+		}
 		u := r.p.GeoIPURL
 		if u == "" {
 			u = "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-{name}.srs"
@@ -640,6 +667,9 @@ func collectSets(m modelRuleMatch, geo, users map[string]bool) {
 	}
 	for _, s := range m.RuleSet {
 		users[s] = true
+		if c, ok := model.CatalogByName(s); ok && len(c.IPCIDR) > 0 {
+			users[s+model.CatalogIPSuffix] = true
+		}
 	}
 	if m.Logical != nil {
 		for _, c := range m.Logical.Rules {

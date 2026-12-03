@@ -20,6 +20,7 @@ import (
 	"switchyard/internal/guard"
 	"switchyard/internal/model"
 	"switchyard/internal/relay"
+	"switchyard/internal/rulelists"
 	"switchyard/internal/runtime"
 	"switchyard/internal/store"
 	"switchyard/internal/upgrade"
@@ -118,6 +119,7 @@ type Server struct {
 
 	// v0.10 subscriptions / usage / external subscriptions
 	dataDir     string
+	lists       *rulelists.Store // bundled lists of the built-in categories (nil = could not be written)
 	subPort     int
 	subLim      subLimiter
 	tp          trustedProxyCache // Settings.TrustedProxies (v0.10.2)
@@ -227,6 +229,11 @@ func New(opts Options) *Server {
 		upEvery:       upgradeTickInterval,
 		fo:            newFailoverState(),
 	}
+	if ls, err := rulelists.Open(srv.ruleListPath()); err != nil {
+		lg.Error("rule lists", "err", err)
+	} else {
+		srv.lists = ls
+	}
 	srv.activityFastEvery = activityFastInterval
 	srv.activityFastLease = activityFastLeaseTime
 	srv.actKick = make(chan struct{}, 1)
@@ -320,6 +327,8 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/failover", s.handleFailoverStatus)
 	priv("POST /api/simulate", s.handleSimulate)
 	priv("GET /api/rule-library", s.handleRuleLibrary)
+	priv("GET /api/rule-library/{name}", s.handleRuleLibraryEntries)
+	priv("POST /api/rule-library/convert", s.handleRuleLibraryConvert)
 	priv("POST /api/rule-sets/import/preview", s.handleImportPreview)
 
 	priv("GET /api/gateway/settings", s.handleGetGatewaySettings)

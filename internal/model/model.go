@@ -548,6 +548,10 @@ type Rule struct {
 	// Stage (v0.11, global rules only): StagePre = 前置, checked before
 	// every device / profile rule; "" = 后置 (after them, the default).
 	Stage string `json:"stage,omitempty"`
+	// Replaces (v0.22, PUT /api/rules/global only, never stored): id of the
+	// global rule this one takes over from. Devices and profiles that skip
+	// that rule skip this one too.
+	Replaces int64 `json:"replaces,omitempty"`
 }
 
 // Global rule stages (Rule.Stage).
@@ -842,8 +846,21 @@ type UserRuleSet struct {
 	Origin  string `json:"origin,omitempty"`
 }
 
-// RuleSetByName returns the user rule set with that name.
+// AllRuleSets returns the user's rule sets followed by the built-in ones.
+func (s Settings) AllRuleSets() []UserRuleSet {
+	out := make([]UserRuleSet, 0, len(s.RuleSets)+len(Catalog))
+	out = append(out, s.RuleSets...)
+	for _, c := range Catalog {
+		out = append(out, c.RuleSet())
+	}
+	return out
+}
+
+// RuleSetByName returns the user or built-in rule set with that name.
 func (s Settings) RuleSetByName(name string) (UserRuleSet, bool) {
+	if c, ok := CatalogByName(name); ok {
+		return c.RuleSet(), true
+	}
 	for _, rs := range s.RuleSets {
 		if rs.Name == name {
 			return rs, true

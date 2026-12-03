@@ -1,58 +1,43 @@
 <script setup lang="ts">
-import type { LibraryRuleSet, UserRuleSet } from '@/api/types'
-import { BookOutlined, DatabaseOutlined, EllipsisOutlined, ImportOutlined, PlusOutlined } from '@antdv-next/icons'
+import type { UserRuleSet } from '@/api/types'
+import { DatabaseOutlined, EllipsisOutlined, ImportOutlined, PlusOutlined } from '@antdv-next/icons'
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
-import { ApiError, rulesApi } from '@/api'
+import { ApiError } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { feedback } from '@/utils/feedback'
-import { libraryEntryOf, missingLibrarySets, ruleSetSample, ruleSetSections, SUGGEST_META, toUserRuleSet } from '@/utils/ruleLibrary'
+import { isLegacySet, ruleSetSample, ruleSetSections, SUGGEST_META } from '@/utils/ruleLibrary'
 import { describeCondition } from '@/utils/rules'
 import ClashImportModal from './ClashImportModal.vue'
 import RuleSetEditModal from './RuleSetEditModal.vue'
 
-/** 我的规则集: user rule sets (Settings.ruleSets) that rules reference with 「我的规则集」. */
+/** 我的规则集: user rule sets (Settings.ruleSets) that rules reference with 「规则集」. */
 const store = useRuleSetsStore()
-onMounted(() => {
-  void store.load()
-  void loadLibrary()
-})
-
-// ---- v0.11 规则库 ----
-const library = ref<LibraryRuleSet[]>([])
-async function loadLibrary() {
-  try {
-    library.value = (await rulesApi.library()).sets
-  }
-  catch {}
-}
-const libByName = computed(() => new Map(library.value.map(s => [s.name, s])))
-const libOf = (s: UserRuleSet) => libraryEntryOf(s, libByName.value)
-const missing = computed(() => missingLibrarySets(library.value, store.ruleSets))
-const libOpen = ref(false)
-async function addFromLibrary(sets: LibraryRuleSet[]) {
-  if (!sets.length)
-    return
-  const ok = await persist([...store.ruleSets, ...sets.map(toUserRuleSet)], sets.length === 1 ? `已加入「${sets[0]!.label}」` : `已加入 ${sets.length} 个规则集`)
-  if (ok)
-    void loadLibrary()
-}
+onMounted(() => void store.load())
 
 // ---- v0.11 我的规则库: import Clash rules as a group ----
 const importOpen = ref(false)
 async function onImport(sets: UserRuleSet[]) {
-  if (await persist([...store.ruleSets, ...sets], `已导入 ${sets.length} 个规则集，在规则里选「我的规则集」即可使用`))
+  if (await persist([...store.ruleSets, ...sets], `已导入 ${sets.length} 个规则集，在规则里选「规则集」即可使用`))
     importOpen.value = false
 }
-const sections = computed(() => ruleSetSections(store.ruleSets, s => !!libOf(s)))
+const sections = computed(() => ruleSetSections(store.ruleSets))
 async function removeGroup(title: string, sets: UserRuleSet[]) {
   const ok = await feedback.confirm({ title: `删除规则组「${title}」的 ${sets.length} 个规则集？`, content: '还有规则在用其中的规则集时不能删除。', okText: '删除', danger: true })
   if (!ok)
     return
   const drop = new Set(sets.map(s => s.name))
   await persist(store.ruleSets.filter(s => !drop.has(s.name)), `已删除规则组「${title}」`)
+}
+
+async function removeLegacy(sets: UserRuleSet[]) {
+  const ok = await feedback.confirm({ title: `删除 ${sets.length} 个旧的内置规则集？`, content: '包括你自己往里面加过的网站，删除后不能恢复。还有规则在用其中的规则集时不能删除，请先在那里点「对比并切换」。', okText: '删除', danger: true })
+  if (!ok)
+    return
+  const drop = new Set(sets.map(s => s.name))
+  await persist(store.ruleSets.filter(s => !drop.has(s.name)), '旧的内置规则集已删除')
 }
 
 const editOpen = ref(false)
@@ -102,7 +87,7 @@ async function onSave(s: UserRuleSet) {
   if (i >= 0)
     list[i] = s
   else list.push(s)
-  if (await persist(list, i >= 0 ? '规则集已保存并生效' : '规则集已添加，在规则里选「我的规则集」即可使用'))
+  if (await persist(list, i >= 0 ? '规则集已保存并生效' : '规则集已添加，在规则里选「规则集」即可使用'))
     modal.value?.close()
 }
 
@@ -123,7 +108,7 @@ const menu = { items: [{ key: 'edit', label: '编辑' }, { type: 'divider' as co
 function summary(s: UserRuleSet): string {
   if (s.kind === 'remote')
     return s.url ?? ''
-  if (libOf(s) || s.group)
+  if (isLegacySet(s.name) || s.group)
     return ruleSetSample(s.rules)
   const rules = s.rules ?? []
   if (rules.length === 1)
@@ -136,12 +121,6 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
 <template>
   <SectionCard title="我的规则集" description="一组域名 / IP 的集合，可以在多条规则里重复使用">
     <template #extra>
-      <a-button size="small" :disabled="!store.loaded || !library.length" @click="libOpen = true">
-        <template #icon>
-          <BookOutlined />
-        </template>
-        规则库<span v-if="missing.length" class="ml-1 color-ant-text-tertiary">（{{ missing.length }} 个未加入）</span>
-      </a-button>
       <a-button size="small" :disabled="!store.loaded" @click="importOpen = true">
         <template #icon>
           <ImportOutlined />
@@ -161,7 +140,7 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
       v-else-if="!store.ruleSets.length"
       :icon="DatabaseOutlined"
       title="还没有规则集"
-      description="订阅一个现成的列表（如广告域名），或者自己写一组网站，然后在规则里选「我的规则集」。"
+      description="上面的分类不够用时，订阅一个现成的列表，或者自己写一组网站，然后在规则里选「规则集」。"
     >
       <template #action>
         <div class="flex flex-wrap gap-2 justify-center">
@@ -175,30 +154,27 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
       </template>
     </EmptyState>
     <div v-else class="grid gap-2">
-      <a-alert v-if="store.ruleSets.some(x => libOf(x) || x.group)" type="info" show-icon class="mb-1">
+      <a-alert v-if="store.ruleSets.some(x => x.group)" type="info" show-icon class="mb-1">
         <template #title>
-          内置规则库和导入的规则组放在这里不会自动生效。
+          导入的规则组放在这里不会自动生效。
         </template>
         <template #description>
-          要用时，在设备规则、全局规则或订阅方案里加一条规则：条件选「我的规则集」，再选它走哪个出口（例如「AI 服务」走专线节点、「国内常用网站」直连）。多个一起用时，按序号从小到大排列。
+          要用时，在设备规则、全局规则或规则方案里加一条规则：条件选「规则集」，再选它走哪个出口。多个一起用时，按序号从小到大排列。
         </template>
       </a-alert>
       <template v-for="sec in sections" :key="sec.key">
         <div v-if="sec.title" class="sy-rs-sec">
           <span class="font-500">{{ sec.title }}</span>
           <span class="text-caption color-ant-text-tertiary">{{ sec.sets.length }} 个</span>
-          <a v-if="sec.kind === 'group'" class="text-caption ml-auto" role="button" tabindex="0" @click="removeGroup(sec.title, sec.sets)" @keydown.enter.prevent="removeGroup(sec.title, sec.sets)">删除整组</a>
+          <a v-if="sec.kind === 'legacy'" class="text-caption ml-auto" role="button" tabindex="0" @click="removeLegacy(sec.sets)" @keydown.enter.prevent="removeLegacy(sec.sets)">全部删除</a>
+          <a v-else-if="sec.kind === 'group'" class="text-caption ml-auto" role="button" tabindex="0" @click="removeGroup(sec.title, sec.sets)" @keydown.enter.prevent="removeGroup(sec.title, sec.sets)">删除整组</a>
         </div>
         <div v-for="s in sec.sets" :key="s.name" class="sy-rs-row">
           <div class="sy-rs-body" @dblclick="openEdit(s)">
             <div class="sy-rs-title">
               <span class="font-500">{{ s.label || s.name }}</span>
               <span v-if="s.label" class="mono text-caption color-ant-text-tertiary">{{ s.name }}</span>
-              <template v-if="libOf(s)">
-                <span class="sy-chip sy-chip-signal">规则库 #{{ libOf(s)!.order }}</span>
-                <span class="sy-chip" :class="`sy-chip-${SUGGEST_META[libOf(s)!.suggest].tone}`">{{ SUGGEST_META[libOf(s)!.suggest].text }}</span>
-              </template>
-              <template v-else-if="s.group">
+              <template v-if="s.group">
                 <span class="sy-chip sy-chip-signal">#{{ s.order }} · {{ s.origin }}</span>
                 <span v-if="s.suggest" class="sy-chip" :class="`sy-chip-${SUGGEST_META[s.suggest].tone}`">{{ SUGGEST_META[s.suggest].text }}</span>
               </template>
@@ -230,38 +206,6 @@ const intervalText = (v?: string) => (!v || v === '1d' ? '每天更新' : `每 $
 
     <ClashImportModal v-model:open="importOpen" :saving="saving" @import="onImport" />
     <RuleSetEditModal ref="modal" v-model:open="editOpen" :set="editing" :taken="taken" @save="onSave" />
-
-    <a-modal v-model:open="libOpen" title="规则库" :footer="null" :width="640">
-      <div class="text-body-sm color-ant-text-secondary mb-3">
-        内置的常用规则集。加入「我的规则集」后不会自动生效，需要在规则里选用并指定出口。删掉的可以随时从这里加回来。
-      </div>
-      <div class="grid gap-2">
-        <div v-for="l in [...library].sort((a, b) => a.order - b.order)" :key="l.name" class="sy-rs-row">
-          <div class="sy-rs-body">
-            <div class="sy-rs-title">
-              <span class="mono text-caption color-ant-text-tertiary">#{{ l.order }}</span>
-              <span class="font-500">{{ l.label }}</span>
-              <span class="sy-chip" :class="`sy-chip-${SUGGEST_META[l.suggest].tone}`">{{ SUGGEST_META[l.suggest].text }}</span>
-            </div>
-            <div class="text-caption color-ant-text-tertiary sy-rs-sum">
-              {{ ruleSetSample(l.rules) }}
-            </div>
-            <div v-if="l.note" class="text-caption color-ant-text-secondary">
-              {{ l.note }}
-            </div>
-          </div>
-          <span v-if="store.byName(l.name)" class="text-caption color-ant-text-tertiary self-center">{{ libOf(store.byName(l.name)!) ? '已加入' : '名称已被你的规则集占用' }}</span>
-          <a-button v-else size="small" :loading="saving" @click="addFromLibrary([l])">
-            加入
-          </a-button>
-        </div>
-      </div>
-      <div v-if="missing.length > 1" class="mt-3 flex justify-end">
-        <a-button type="primary" :loading="saving" @click="addFromLibrary(missing)">
-          全部加入（{{ missing.length }} 个）
-        </a-button>
-      </div>
-    </a-modal>
   </SectionCard>
 </template>
 

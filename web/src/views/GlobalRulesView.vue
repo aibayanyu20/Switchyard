@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ApiError, rulesApi } from '@/api'
 import MergeOrder from '@/components/rules/MergeOrder.vue'
 import RuleCheckPanel from '@/components/rules/RuleCheckPanel.vue'
+import LibraryCard from '@/components/rules/LibraryCard.vue'
 import RuleSetsPanel from '@/components/rules/RuleSetsPanel.vue'
 import RulesWorkbench from '@/components/rules/RulesWorkbench.vue'
 import RuleProfilesPanel from '@/components/subscriptions/RuleProfilesPanel.vue'
@@ -32,7 +33,7 @@ onMounted(() => {
   void nodesStore.ensure()
 })
 
-// v0.9 tabs: 全局规则 | 规则方案 (v0.20, ?tab=profiles) | 我的规则集 (?tab=sets)
+// v0.9 tabs: 全局规则 | 规则方案 (v0.20, ?tab=profiles) | 规则库 (?tab=sets)
 const route = useRoute()
 const router = useRouter()
 type Tab = 'rules' | 'profiles' | 'sets'
@@ -43,7 +44,7 @@ const tab = computed<Tab>({
 const tabItems = [
   { key: 'rules', label: '全局规则' },
   { key: 'profiles', label: '规则方案' },
-  { key: 'sets', label: '我的规则集' },
+  { key: 'sets', label: '规则库' },
 ]
 
 const stages = computed(() => splitStages(rules.value))
@@ -155,7 +156,10 @@ async function addRule() {
   <a-tabs v-model:active-key="tab" :items="tabItems" class="sy-gr-tabs" />
 
   <div v-show="tab === 'sets'" class="min-w-0">
-    <RuleSetsPanel v-if="tab === 'sets'" />
+    <div v-if="tab === 'sets'" class="sy-stack">
+      <LibraryCard />
+      <RuleSetsPanel />
+    </div>
   </div>
 
   <RuleProfilesPanel v-if="tab === 'profiles'" />

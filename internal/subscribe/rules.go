@@ -244,6 +244,11 @@ func clashAtom(a atom) (string, string) {
 	case aRegex:
 		return "DOMAIN-REGEX," + a.v, ""
 	case aGeosite:
+		// The panel serves the lists it has itself, so a phone needs no
+		// geosite.dat (4 MB from GitHub) for them.
+		if model.BundledList("geosite-" + a.v) {
+			return "RULE-SET,geosite-" + a.v, ""
+		}
 		return "GEOSITE," + a.v, ""
 	case aRuleSet:
 		return "RULE-SET,user-" + a.v, ""
@@ -391,18 +396,19 @@ func surgeLines(r Rule, policy string, atomFn func(atom) (string, string), w *wa
 	return []string{s + "," + policy}
 }
 
-// geoipNoResolve (v0.19) wraps a Clash / Shadowrocket atom renderer so
-// GEOIP lines get ",no-resolve" when on: the client then only tests GEOIP
-// against connections that already carry an IP and never resolves a
-// domain locally for it. Inside a logical rule the option is dropped
-// (logicalLine), as for IP-CIDR.
-func geoipNoResolve(fn func(atom) (string, string), on bool) func(atom) (string, string) {
-	if !on {
-		return fn
-	}
+// noResolve wraps a Clash / Shadowrocket atom renderer so IP lines get
+// ",no-resolve": the client then only tests them against connections that
+// already carry an IP and never resolves a domain locally for them. GEOIP
+// and remote rule sets follow the profile's switch (v0.19); on Clash the
+// rule sets kept on this server (RuleSetRef.NoResolve) always have it — on
+// Shadowrocket it is on the lines inside the list. Inside a logical rule the
+// option is dropped (logicalLine), as for IP-CIDR.
+func noResolve(fn func(atom) (string, string), p Profile, clash bool) func(atom) (string, string) {
 	return func(a atom) (string, string) {
 		s, why := fn(a)
-		if a.k == aGeoIP && s != "" && !strings.HasSuffix(s, ",no-resolve") {
+		on := a.k == aGeoIP && p.GeoIPNoResolve ||
+			a.k == aRuleSet && clash && (p.GeoIPNoResolve || p.UserRuleSets[a.v].NoResolve)
+		if on && s != "" && !strings.HasSuffix(s, ",no-resolve") {
 			s += ",no-resolve"
 		}
 		return s, why

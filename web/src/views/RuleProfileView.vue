@@ -9,6 +9,7 @@ import { ArrowRightOutlined, PlusOutlined } from '@antdv-next/icons'
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, ruleProfilesApi } from '@/api'
+import LibrarySwitch from '@/components/rules/LibrarySwitch.vue'
 import RuleCheckPanel from '@/components/rules/RuleCheckPanel.vue'
 import RuleListVisual from '@/components/rules/RuleListVisual.vue'
 import SmartRuleInput from '@/components/rules/SmartRuleInput.vue'
@@ -47,6 +48,7 @@ import {
   subTargetTone,
 } from '@/utils/ruleExit'
 import { duplicateRule, moveItem, newItem } from '@/utils/ruleItems'
+import { libraryRules } from '@/utils/ruleLibrary'
 import { describeCondition } from '@/utils/rules'
 import { matchToTree, newGroup, newRow } from '@/utils/ruleTree'
 import { isExitServer } from '@/utils/servers'
@@ -395,6 +397,21 @@ function onAction(uid: number, key: RowAction) {
       items.value.splice(f.index, 1)
       feedback.message.info(`已删除${where(f.index)}，点「撤销修改」可以恢复`)
   }
+}
+
+/** v0.22 切换到新规则库 (an unsaved change like any other) */
+function onLibrarySwitch(next: Rule[]) {
+  const byRule = new Map(items.value.map(it => [it.rule, it]))
+  expandedUid.value = null
+  items.value = next.map(rule => byRule.get(rule) ?? newItem(rule))
+  feedback.message.success('已换成新规则库，检查后点「保存并生效」')
+}
+/** an empty profile: every built-in category with its usual exit (AI and Google: the profile's AI group, if it has one) */
+function fillFromLibrary() {
+  const g = groups.value.find(x => /\bAI\b/i.test(x.name))
+  const ai = (g ? `group:${g.id}` : 'proxy') as OutboundRef
+  items.value = libraryRules(ruleSets.library, s => s === 'direct' || s === 'block' ? s : s === 'ai' ? ai : 'proxy' as OutboundRef).map(r => newItem(r))
+  feedback.message.success('已填入，每一类的出口都可以改。广告默认停用，需要时再打开')
 }
 
 /** a new rule at the top of 本方案规则, opened */
@@ -886,6 +903,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
               <a-segmented size="small" :value="view" :options="viewOptions" aria-label="规则的显示方式" @change="(v: unknown) => (view = v as View)" />
             </template>
             <div class="sy-stack">
+              <LibrarySwitch :rules="items.map(i => i.rule)" :final="finalTarget" :label="label" @apply="onLibrarySwitch" />
               <SmartRuleInput @add="onSmartAdd" @advanced="(m, o) => addNew(m, o)">
                 <template #action="{ value, update }">
                   <div class="sy-rp-quick-exit">
@@ -955,6 +973,11 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                   />
                   <div v-if="!items.length" class="sy-rp-empty text-body-sm">
                     还没有规则。在上面粘贴网址，或点「新建规则」。没有命中的网站都走「最后兜底」。
+                    <div class="mt-2">
+                      <a-button size="small" :disabled="!ruleSets.library.length" @click="fillFromLibrary">
+                        填入内置规则库的 12 类
+                      </a-button>
+                    </div>
                   </div>
                 </section>
 

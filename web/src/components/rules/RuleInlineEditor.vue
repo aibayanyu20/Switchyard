@@ -57,7 +57,7 @@ const enabled = ref(r0.enabled !== false)
 
 /** v0.16: 备用节点 in use for this exit right now */
 const activeIndex = computed(() => failover.lookup(outbound.value, backups.value)?.activeIndex ?? -1)
-const known = computed(() => (ruleSetsStore.loaded ? ruleSetsStore.ruleSets.map(s => s.name) : undefined))
+const known = computed(() => (ruleSetsStore.loaded ? ruleSetsStore.names : undefined))
 const checked = computed(() => treeToMatch(tree.value, { ruleSets: known.value }))
 const warnings = computed(() => checked.value.match
   ? ruleWarnings(checked.value.match, { context: exit?.warnContext ?? props.scope, gateway: props.gateway, proxy: props.proxy })
@@ -162,7 +162,7 @@ onMounted(() => {
       </div>
       <a-alert v-for="w in warnings.filter(x => x.level !== 'error')" :key="w.text" :type="w.level" show-icon :title="w.text" />
       <div v-if="usesSets" class="text-caption color-ant-text-tertiary">
-        规则集在「分流规则 → 我的规则集」里管理。
+        规则集在「分流规则 → 规则库」里查看和管理。
       </div>
       <a-alert v-if="problems.length" class="sy-rie-problems" type="error" show-icon :title="item.isNew && !submitted ? '还没填完' : '还不能保存'">
         <template #description>

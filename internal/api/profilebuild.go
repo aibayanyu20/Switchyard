@@ -159,7 +159,9 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 	p.GeositeURL, p.GeoIPURL, p.TestURL = st.GeositeURL, st.GeoIPURL, st.LatencyTestURL
 	p.UserRuleSets = map[string]subscribe.RuleSetRef{}
 	for _, rs := range st.RuleSets {
-		ref := subscribe.RuleSetRef{Name: rs.Name}
+		// v0.22: IP entries of a set kept here never make the client resolve
+		// every domain just to test them.
+		ref := subscribe.RuleSetRef{Name: rs.Name, NoResolve: rs.Kind == model.RuleSetInline}
 		switch rs.Kind {
 		case model.RuleSetRemote:
 			f := rs.Format
@@ -179,11 +181,25 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 		}
 		p.UserRuleSets[rs.Name] = ref
 	}
+	for _, c := range model.Catalog {
+		names := []string{c.Name}
+		if len(c.IPCIDR) > 0 {
+			names = append(names, c.Name+model.CatalogIPSuffix)
+		}
+		for _, n := range names {
+			p.UserRuleSets[n] = subscribe.RuleSetRef{Name: n, NoResolve: true, SingBox: map[string]any{
+				"type": "remote", "format": "source", "download_detour": "direct", "update_interval": "1d",
+				"url": base + "/sub/" + token + "/rules/user-" + url.PathEscape(n) + ".json"}}
+		}
+	}
 	p.RuleSetURL = func(name, format string) string {
 		if format == "shadowrocket-conf" {
 			return base + "/sub/" + token + "/" + subscribe.TargetShadowrocket
 		}
 		return base + "/sub/" + token + "/rules/" + url.PathEscape(name) + "." + format
+	}
+	if s.lists != nil {
+		p.Served = s.lists.Has
 	}
 	p.UpdateHours = 12
 	return p, nil

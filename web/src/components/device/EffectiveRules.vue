@@ -8,6 +8,7 @@ import OutboundTag from '@/components/common/OutboundTag.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
+import { useRuleSetsStore } from '@/stores/ruleSets'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { isGlobalLayer, LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
@@ -37,6 +38,8 @@ const emit = defineEmits<{
 const nodesStore = useNodesStore()
 const relays = useRelaysStore()
 const subs = useSubscriptionsStore()
+const ruleSets = useRuleSetsStore()
+void ruleSets.ensure()
 /** v0.20: a 规则方案 target in the words of its page */
 function targetText(t: string | undefined, profileId: number | undefined) {
   const groups = subs.profiles.find(p => p.id === profileId)?.groups ?? []
@@ -167,7 +170,7 @@ function markOf(i: number): string {
         <div class="min-w-0">
           <div class="text-body-sm truncate">
             <span v-if="r.rule.note" class="font-500 mr-1.5">{{ r.rule.note }}</span>
-            <span class="color-ant-text-secondary">{{ describeCondition(r.rule.match) }}</span>
+            <span class="color-ant-text-secondary">{{ describeCondition(r.rule.match, ruleSets.label) }}</span>
           </div>
           <div class="text-caption color-ant-text-tertiary">
             <template v-if="r.layer === 'device'">

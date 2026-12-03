@@ -1,19 +1,28 @@
 import type { RequestOptions } from '@/api/http'
-import type { UserRuleSet } from '@/api/types'
+import type { LibrarySet, UserRuleSet } from '@/api/types'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import { settingsApi } from '@/api'
+import { computed, ref } from 'vue'
+import { rulesApi, settingsApi } from '@/api'
 
-/** v0.9 我的规则集 (Settings.ruleSets): loaded once, saved through PUT /api/settings. */
+/**
+ * What a rule's 规则集 condition can pick: the built-in categories (v0.22
+ * 内置规则库, read-only) and the user's own sets (Settings.ruleSets, saved
+ * through PUT /api/settings).
+ */
 export const useRuleSetsStore = defineStore('ruleSets', () => {
   const ruleSets = ref<UserRuleSet[]>([])
+  const library = ref<LibrarySet[]>([])
+  const libraryUpdatedAt = ref('')
   const loaded = ref(false)
   const loading = ref(false)
 
   async function load() {
     loading.value = true
     try {
-      ruleSets.value = (await settingsApi.get()).settings.ruleSets ?? []
+      const [st, lib] = await Promise.all([settingsApi.get(), rulesApi.library()])
+      ruleSets.value = st.settings.ruleSets ?? []
+      library.value = lib.sets
+      libraryUpdatedAt.value = lib.updatedAt
       loaded.value = true
     }
     catch {
@@ -37,9 +46,10 @@ export const useRuleSetsStore = defineStore('ruleSets', () => {
     return res
   }
 
-  const byName = (name: string) => ruleSets.value.find(s => s.name === name)
-  /** 「广告列表」 (label) or the name */
-  const label = (name: string) => byName(name)?.label || name
+  /** every name a rule may use */
+  const names = computed(() => [...library.value.map(s => s.name), ...ruleSets.value.map(s => s.name)])
+  /** 「AI 服务」 (label) or the name */
+  const label = (name: string) => (library.value.find(s => s.name === name) ?? ruleSets.value.find(s => s.name === name))?.label || name
 
-  return { ruleSets, loaded, loading, load, ensure, save, byName, label }
+  return { ruleSets, library, libraryUpdatedAt, names, loaded, loading, load, ensure, save, label }
 })

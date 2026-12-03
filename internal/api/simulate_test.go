@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,7 +25,8 @@ func TestSimulateEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := `{"version":3,"rules":[{"domain_suffix":["cn","Bilibili.com"]},{"domain":["opaque.example"],"process_name":["x"]}]}`
-	if err := os.WriteFile(filepath.Join(dir, "geosite-cn.json"), []byte(src), 0o600); err != nil {
+	st, _ := e.st.GetSettings(context.Background())
+	if err := os.WriteFile(e.srv.rulesetCache(st, "geosite-bilibili"), []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var dr struct {
@@ -37,7 +37,7 @@ func TestSimulateEndpoint(t *testing.T) {
 	e.mustStatus(e.do("POST", "/api/devices", map[string]any{
 		"name": "sim", "defaultOutbound": "block",
 		"rules": []map[string]any{
-			{"match": map[string]any{"geosite": []string{"cn"}}, "outbound": "direct"},
+			{"match": map[string]any{"geosite": []string{"bilibili"}}, "outbound": "direct"},
 		},
 	}), 200).json(t, &dr)
 
@@ -60,7 +60,7 @@ func TestSimulateEndpoint(t *testing.T) {
 	if out.Via != "proxy" || len(out.Results) != 3 {
 		t.Fatalf("%+v", out)
 	}
-	if r := out.Results[0]; r.Outbound != "direct" || !strings.Contains(r.Reason, "geosite:cn") || len(r.Steps) != 1 || len(r.RuleSetsUsed) != 1 {
+	if r := out.Results[0]; r.Outbound != "direct" || !strings.Contains(r.Reason, "geosite:bilibili") || len(r.Steps) != 1 || len(r.RuleSetsUsed) != 1 {
 		t.Fatalf("bilibili: %+v", r)
 	}
 	if r := out.Results[1]; r.Outbound != "block" || !strings.Contains(r.Reason, "geosite") {
@@ -132,13 +132,13 @@ func TestSimSetRulesDetachedDownload(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
-	if _, err := e.srv.simSetRules(short, compiler.SetUser, "slow"); err == nil || !strings.Contains(err.Error(), "还在下载") {
+	if _, err := e.srv.simSetRules(short, st, compiler.SetUser, "slow"); err == nil || !strings.Contains(err.Error(), "还在下载") {
 		t.Fatalf("first call: %v", err)
 	}
 	// a second waiter joins the same download
 	done := make(chan []compiler.SetRule, 1)
 	go func() {
-		rs, _ := e.srv.simSetRules(ctx, compiler.SetUser, "slow")
+		rs, _ := e.srv.simSetRules(ctx, st, compiler.SetUser, "slow")
 		done <- rs
 	}()
 	time.Sleep(50 * time.Millisecond)
@@ -155,7 +155,7 @@ func TestSimSetRulesDetachedDownload(t *testing.T) {
 		t.Fatalf("downloads: %d", n)
 	}
 	// cached now
-	rs, err := e.srv.simSetRules(short, compiler.SetUser, "slow")
+	rs, err := e.srv.simSetRules(short, st, compiler.SetUser, "slow")
 	if err != nil || len(rs) != 1 {
 		t.Fatalf("cached: %v %v", rs, err)
 	}

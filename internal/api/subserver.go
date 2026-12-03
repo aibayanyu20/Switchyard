@@ -29,9 +29,12 @@ import (
 )
 
 const (
-	defaultSubPort   = 8881
-	subRateWindow    = time.Minute
-	subRateMax       = 60 // requests per IP per window
+	defaultSubPort = 8881
+	subRateWindow  = time.Minute
+	// requests per IP per window. One client fetches up to ~20 rule lists at
+	// once and sing-box refuses to start when one fails; a household (or a
+	// carrier NAT) shares the address. Guessing tokens is stopped by subFailMax.
+	subRateMax       = 240
 	subFailMax       = 10 // unknown-token requests per IP per window
 	rulesetTTL       = 24 * time.Hour
 	maxRulesetSource = 32 << 20
@@ -39,7 +42,7 @@ const (
 
 var (
 	reSubToken  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
-	reRuleFile  = regexp.MustCompile(`^((geosite|user)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|shadowrocket|quanx)$`)
+	reRuleFile  = regexp.MustCompile(`^((geosite|geoip|user)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|shadowrocket|quanx|json)$`)
 	extByTarget = map[string]string{subscribe.TargetClash: "yaml", subscribe.TargetShadowrocket: "conf", subscribe.TargetQuanX: "conf",
 		subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
 )
@@ -260,13 +263,34 @@ func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	src, err := s.rulesetSource(r.Context(), name)
+	st, err := s.st.GetSettings(r.Context())
+	if err != nil {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if format == "json" {
+		// sing-box source files: the built-in categories and bundled lists
+		if s.lists == nil || !s.lists.Has(name) {
+			http.NotFound(w, r)
+			return
+		}
+		b, err := os.ReadFile(s.lists.Path(name))
+		if err != nil {
+			http.Error(w, "rule set unavailable", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(b)
+		return
+	}
+	src, err := s.rulesetSource(r.Context(), st, name)
 	if err != nil {
 		s.log.Info("subscription: rule set", "name", name, "err", err)
 		http.Error(w, "rule set unavailable", http.StatusBadGateway)
 		return
 	}
-	body, _, err := subscribe.RuleSetList(src, format)
+	ref := p.UserRuleSets[strings.TrimPrefix(name, "user-")]
+	body, _, err := subscribe.RuleSetList(src, format, ref.NoResolve || p.GeoIPNoResolve)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -287,7 +311,7 @@ func (s *Server) rulesetDir() string {
 }
 
 // profileRuleSetNames is the set of rule-set files ("geosite-<n>",
-// "user-<n>") the rules reference, the names the renderers put in the
+// "geoip-<n>", "user-<n>") the rules reference, the names the renderers put in the
 // rule-set URLs. External provider sets are not served here.
 func profileRuleSetNames(rules []subscribe.Rule) map[string]bool {
 	out := map[string]bool{}
@@ -296,9 +320,15 @@ func profileRuleSetNames(rules []subscribe.Rule) map[string]bool {
 		for _, g := range m.Geosite {
 			out["geosite-"+g] = true
 		}
+		for _, g := range m.GeoIP {
+			out["geoip-"+g] = true
+		}
 		for _, n := range m.RuleSet {
 			if !strings.HasPrefix(n, subscribe.ExtSetPrefix) {
 				out["user-"+n] = true
+				if c, ok := model.CatalogByName(n); ok && len(c.IPCIDR) > 0 {
+					out["user-"+n+model.CatalogIPSuffix] = true
+				}
 			}
 		}
 		if m.Logical != nil {
@@ -332,12 +362,63 @@ func readFreshRuleset(cache string) ([]byte, bool) {
 	return b, err == nil
 }
 
+// rulesetCache is the cache file of a downloaded rule set. It depends on the
+// URL, so changing a set's address takes effect at once.
+func (s *Server) rulesetCache(st model.Settings, name string) string {
+	u, format := rulesetURL(st, name)
+	sum := sha256.Sum256([]byte(format + " " + u))
+	return filepath.Join(s.rulesetDir(), name+"."+hex.EncodeToString(sum[:4])+".json")
+}
+
+// rulesetURL is where a geosite / geoip / remote user set is downloaded from.
+func rulesetURL(st model.Settings, name string) (u, format string) {
+	if n, ok := strings.CutPrefix(name, "geosite-"); ok {
+		return strings.ReplaceAll(st.GeositeURL, "{name}", n), "binary"
+	}
+	if n, ok := strings.CutPrefix(name, "geoip-"); ok {
+		return strings.ReplaceAll(st.GeoIPURL, "{name}", n), "binary"
+	}
+	if n, ok := strings.CutPrefix(name, "user-"); ok {
+		if rs, ok := st.RuleSetByName(n); ok && rs.Kind == model.RuleSetRemote {
+			if rs.Format != "" {
+				return rs.URL, rs.Format
+			}
+			if strings.HasSuffix(strings.ToLower(rs.URL), ".json") {
+				return rs.URL, "source"
+			}
+			return rs.URL, "binary"
+		}
+	}
+	return "", ""
+}
+
 // rulesetSource returns the rule-set source of name ("geosite-<n>",
-// "geoip-<n>" (v0.11, 模拟请求) or "user-<n>"), downloading / decompiling at most once per rulesetTTL; a
-// stale copy is served when a refresh fails.
-func (s *Server) rulesetSource(ctx context.Context, name string) (subscribe.RuleSetSource, error) {
+// "geoip-<n>" (v0.11, 模拟请求) or "user-<n>"). Built-in categories, bundled
+// lists and inline sets come from this machine; anything else is downloaded
+// / decompiled at most once per rulesetTTL (a stale copy is served when a
+// refresh fails).
+func (s *Server) rulesetSource(ctx context.Context, st model.Settings, name string) (subscribe.RuleSetSource, error) {
+	if s.lists != nil && s.lists.Has(name) {
+		return s.localRulesetSource(name)
+	}
+	if n, ok := strings.CutPrefix(name, "user-"); ok {
+		rs, ok := st.RuleSetByName(n)
+		if !ok {
+			return subscribe.RuleSetSource{}, errors.New("规则集不存在")
+		}
+		if rs.Kind == model.RuleSetInline {
+			src := subscribe.RuleSetSource{Version: 3}
+			for _, m := range rs.Rules {
+				b, _ := json.Marshal(compiler.MatchJSON(m))
+				var hr subscribe.HeadlessRule
+				_ = json.Unmarshal(b, &hr)
+				src.Rules = append(src.Rules, hr)
+			}
+			return src, nil
+		}
+	}
 	dir := s.rulesetDir()
-	cache := filepath.Join(dir, name+".json")
+	cache := s.rulesetCache(st, name)
 	// fresh copy: no lock (writes are tmp + rename)
 	if b, ok := readFreshRuleset(cache); ok {
 		return subscribe.ParseRuleSetSource(b)
@@ -360,7 +441,7 @@ func (s *Server) rulesetSource(ctx context.Context, name string) (subscribe.Rule
 		return stale(errors.New("规则集刚刚下载失败，稍后再试"))
 	}
 	_ = os.MkdirAll(dir, 0o700)
-	b, err := s.fetchRulesetSource(ctx, name, dir)
+	b, err := s.fetchRulesetSource(ctx, st, name, dir)
 	if err != nil {
 		if ctx.Err() == nil { // a client hanging up is not a failure of the set
 			rulesetFailed.Store(cache, time.Now())
@@ -375,56 +456,15 @@ func (s *Server) rulesetSource(ctx context.Context, name string) (subscribe.Rule
 	return subscribe.ParseRuleSetSource(b)
 }
 
-func (s *Server) fetchRulesetSource(ctx context.Context, name, dir string) ([]byte, error) {
-	st, err := s.st.GetSettings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var u, format string
-	switch {
-	case strings.HasPrefix(name, "geosite-"):
-		u, format = strings.ReplaceAll(st.GeositeURL, "{name}", strings.TrimPrefix(name, "geosite-")), "binary"
-	case strings.HasPrefix(name, "geoip-"):
-		u, format = strings.ReplaceAll(st.GeoIPURL, "{name}", strings.TrimPrefix(name, "geoip-")), "binary"
-	case strings.HasPrefix(name, "user-"):
-		rs, ok := st.RuleSetByName(strings.TrimPrefix(name, "user-"))
-		if !ok {
-			return nil, errors.New("规则集不存在")
-		}
-		if rs.Kind == model.RuleSetInline {
-			src := subscribe.RuleSetSource{Version: 3}
-			for _, m := range rs.Rules {
-				b, _ := json.Marshal(compiler.MatchJSON(m))
-				var hr subscribe.HeadlessRule
-				_ = json.Unmarshal(b, &hr)
-				src.Rules = append(src.Rules, hr)
-			}
-			return json.Marshal(src)
-		}
-		u, format = rs.URL, rs.Format
-		if format == "" {
-			format = "binary"
-			if strings.HasSuffix(strings.ToLower(u), ".json") {
-				format = "source"
-			}
-		}
-	default:
+func (s *Server) fetchRulesetSource(ctx context.Context, st model.Settings, name, dir string) ([]byte, error) {
+	u, format := rulesetURL(st, name)
+	if u == "" {
 		return nil, errors.New("未知的规则集")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
+	data, err := downloadRuleset(ctx, u)
+	if m := mirrorURL(st, u); err != nil && m != u && ctx.Err() == nil {
+		data, err = downloadRuleset(ctx, m) // 下载加速
 	}
-	cl := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := cl.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("下载规则集失败：%s", resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRulesetSource))
 	if err != nil {
 		return nil, err
 	}
@@ -434,8 +474,12 @@ func (s *Server) fetchRulesetSource(ctx context.Context, name, dir string) ([]by
 	if s.sbBin == "" {
 		return nil, errors.New("本机没有 sing-box，无法转换 .srs 规则集")
 	}
-	sum := sha256.Sum256([]byte(name))
-	in := filepath.Join(dir, "tmp-"+hex.EncodeToString(sum[:6])+".srs")
+	f, err := os.CreateTemp(dir, "tmp-*.srs")
+	if err != nil {
+		return nil, err
+	}
+	_ = f.Close()
+	in := f.Name()
 	out := in + ".json"
 	defer os.Remove(in)
 	defer os.Remove(out)
@@ -448,4 +492,31 @@ func (s *Server) fetchRulesetSource(ctx context.Context, name, dir string) ([]by
 		return nil, fmt.Errorf("转换规则集失败：%s", strings.TrimSpace(string(o)))
 	}
 	return os.ReadFile(out)
+}
+
+// mirrorURL is u through 下载加速 (Settings.GithubMirror), for GitHub
+// addresses only.
+func mirrorURL(st model.Settings, u string) string {
+	if st.GithubMirror != "" && (strings.HasPrefix(u, "https://github.com/") || strings.HasPrefix(u, "https://raw.githubusercontent.com/")) {
+		return st.GithubMirror + u
+	}
+	return u
+}
+
+func downloadRuleset(ctx context.Context, u string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
+	cl := &http.Client{Timeout: 60 * time.Second, Transport: tr}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("下载规则集失败：%s", resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxRulesetSource))
 }

@@ -109,8 +109,8 @@ var ListFormats = []string{"clash", "shadowrocket", "quanx"}
 
 // RuleSetList converts src to a list for format. skipped counts entries
 // the format cannot carry (logical / inverted rules, regexes for
-// Shadowrocket / Quantumult X, ports).
-func RuleSetList(src RuleSetSource, format string) (body []byte, skipped int, err error) {
+// Shadowrocket / Quantumult X, ports). noResolve: see RuleSetRef.NoResolve.
+func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte, skipped int, err error) {
 	var b strings.Builder
 	write := func(kind, v string) {
 		if hasLineBreak(v) {
@@ -172,6 +172,9 @@ func RuleSetList(src RuleSetSource, format string) (body []byte, skipped int, er
 			kind := "IP-CIDR"
 			if strings.Contains(c, ":") {
 				kind = pick(format, "IP-CIDR6", "IP-CIDR6", "IP6-CIDR")
+			}
+			if noResolve && format == "shadowrocket" {
+				c += ",no-resolve" // Clash has it on the RULE-SET rule instead
 			}
 			write(kind, c)
 		}

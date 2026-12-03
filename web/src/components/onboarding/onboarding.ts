@@ -6,7 +6,7 @@ import type { AccessMethod, Device, DeviceActivity, DeviceCheck, DeviceCheckResu
 import type { ModeKey } from '../../utils/presets.ts'
 import { sanitizeBackups, withBackups } from '../../utils/failover.ts'
 import { pickFastestHealthy } from '../../utils/outbound.ts'
-import { addPack, buildMode, MODES, RULE_PACKS } from '../../utils/presets.ts'
+import { addPack, buildMode, MODES, RETIRED_PROXY_NOTES, RULE_PACKS } from '../../utils/presets.ts'
 
 // ---------------------------------------------------------------------------
 // Server addresses
@@ -422,9 +422,9 @@ export function checkErrorSuggestions(err: Pick<ApiError, 'status' | 'message'>)
 // ---------------------------------------------------------------------------
 
 /** Rule notes owned by the presets (switching 上网方式 rewrites them, everything else is kept). */
-const BASE_NOTES = new Set(['局域网直连', '去广告', '国内直连'])
+const BASE_NOTES = new Set(['局域网直连', '去广告', '国内直连', '国内 IP'])
 const PROXY_PACKS = RULE_PACKS.filter(p => p.target === 'proxy')
-const PROXY_NOTES = new Set(PROXY_PACKS.flatMap(p => p.rules.map(r => r.note)))
+const PROXY_NOTES = new Set([...PROXY_PACKS.flatMap(p => p.rules.map(r => r.note)), ...RETIRED_PROXY_NOTES])
 
 export type RouteMode = ModeKey | 'custom'
 
@@ -445,7 +445,7 @@ export function detectMode(rules: readonly Rule[] | null | undefined, defaultOut
   return 'custom'
 }
 
-/** Pack keys of the proxy packs present in the list (only-sites selection). */
+/** Pack keys of the proxy packs present in the list (only-sites selection): by note, as they are added and removed. */
 export function proxyPackKeys(rules: readonly Rule[] | null | undefined): string[] {
   const notes = new Set((rules ?? []).map(r => r.note))
   return PROXY_PACKS.filter(p => p.rules.every(r => notes.has(r.note))).map(p => p.key)

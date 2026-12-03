@@ -101,10 +101,19 @@ proxy-groups:
     type: select
     proxies:
       - HK 01
+rule-providers:
+  geosite-cn:
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./ruleset/geosite-cn.txt
+    proxy: DIRECT
+    type: http
+    url: http://sub.local/sub/TOKEN/rules/geosite-cn.clash
 rules:
   - DOMAIN-SUFFIX,openai.com,东京
   - DOMAIN-SUFFIX,chatgpt.com,东京
-  - GEOSITE,cn,DIRECT
+  - RULE-SET,geosite-cn,DIRECT
   - GEOIP,CN,DIRECT
   - AND,((DOMAIN-SUFFIX,ads.example),(NETWORK,UDP)),REJECT
   - DOMAIN-REGEX,^ad\d+\.,REJECT

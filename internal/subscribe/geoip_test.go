@@ -50,11 +50,11 @@ func TestGeoIPNoResolve(t *testing.T) {
 func TestGeoIPNoResolveLogical(t *testing.T) {
 	w := &warner{}
 	r := Rule{Layer: LayerProfile, Match: model.RuleMatch{GeoIP: []string{"us"}, Port: []int{443}}, Target: OutDirect}
-	lines := surgeLines(r, "DIRECT", geoipNoResolve(clashAtom, true), w, "Clash")
+	lines := surgeLines(r, "DIRECT", noResolve(clashAtom, Profile{GeoIPNoResolve: true}, true), w, "Clash")
 	if len(lines) != 1 || lines[0] != "AND,((GEOIP,US),(DST-PORT,443)),DIRECT" {
 		t.Fatalf("%q", lines)
 	}
-	lines = surgeLines(Rule{Match: model.RuleMatch{GeoIP: []string{"us", "jp"}}}, "PROXY", geoipNoResolve(clashAtom, true), w, "Clash")
+	lines = surgeLines(Rule{Match: model.RuleMatch{GeoIP: []string{"us", "jp"}}}, "PROXY", noResolve(clashAtom, Profile{GeoIPNoResolve: true}, true), w, "Clash")
 	if strings.Join(lines, "|") != "GEOIP,US,PROXY,no-resolve|GEOIP,JP,PROXY,no-resolve" {
 		t.Fatalf("%q", lines)
 	}

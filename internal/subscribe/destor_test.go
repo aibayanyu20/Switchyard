@@ -27,7 +27,7 @@ func TestDomainAndIPAreOR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, skipped, err := RuleSetList(src, "clash")
+	body, skipped, err := RuleSetList(src, "clash", false)
 	if err != nil || skipped != 1 || !strings.Contains(string(body), "DOMAIN,a.com") || !strings.Contains(string(body), "IP-CIDR,1.2.3.0/24") || strings.Contains(string(body), "b.com") {
 		t.Fatalf("rule set list %q skipped %d %v", body, skipped, err)
 	}

@@ -36,7 +36,7 @@ import { toDeviceCheck } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
 import { deviceHighlightIndex, inheritedCounts, rulesSnapshot, toggleExcluded } from '@/utils/layers'
-import { RULE_PACKS } from '@/utils/presets'
+import { PACK_NOTES } from '@/utils/presets'
 
 const props = defineProps<{ id: number }>()
 const { device, loading, notFound, set, update, saveRules, writeRoute, regeneratePassword, remove } = useDevice(toRef(props, 'id'))
@@ -83,7 +83,6 @@ const clientIp = computed(() => {
 })
 
 // ---- advanced: forced on when the device already uses advanced rule features ----
-const PACK_NOTES = new Set(RULE_PACKS.flatMap(p => p.rules.map(r => r.note)))
 const usesAdvanced = () => {
   const d = device.value
   if (!d)

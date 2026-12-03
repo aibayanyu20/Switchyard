@@ -50,7 +50,9 @@ if (ruleSetNames(props.rule.match).length)
 
 const chips = computed(() => ruleChips(props.rule.match).map(c => ({
   ...c,
-  friendly: c.key === 'geosite' ? geositeName(c.value) : c.key === 'geoip' ? geoipName(c.value) : '',
+  // a rule set reads by its display name, the name rules store is in the tooltip
+  value: c.key === 'ruleSet' ? ruleSetsStore.label(c.value) : c.value,
+  friendly: c.key === 'ruleSet' ? c.value : c.key === 'geosite' ? geositeName(c.value) : c.key === 'geoip' ? geoipName(c.value) : '',
 })))
 const MAX_CHIPS = 8
 const showAll = ref(false)

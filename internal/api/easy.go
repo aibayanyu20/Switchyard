@@ -22,7 +22,6 @@ import (
 	"syscall"
 	"time"
 
-	"switchyard/internal/compiler"
 	"switchyard/internal/model"
 )
 
@@ -378,7 +377,7 @@ func (s *Server) runCheck(ctx context.Context, d model.Device, st model.Settings
 		s.log.Error("check: load rules", "err", err)
 		return checkResult{}, &errCheck{http.StatusInternalServerError, "内部错误：" + err.Error()}
 	}
-	ex := compiler.ExplainWithRuleSets(d, nodes, global, st.RuleSets, target)
+	ex := s.explainLocal(ctx, d, nodes, global, st, target)
 	proxy := deviceProxyURL(st, d)
 	p := probeThrough(ctx, proxy, target, checkTimeout)
 	if ctx.Err() != nil {

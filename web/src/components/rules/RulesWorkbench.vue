@@ -27,6 +27,7 @@ import { closeProblemsNotice, feedback } from '@/utils/feedback'
 import { buildRulesSchema } from '@/utils/jsonSchemas'
 import { addPack } from '@/utils/presets'
 import { exampleById, exampleRules } from '@/utils/ruleExamples'
+import { usesLegacySets } from '@/utils/ruleLibrary'
 import {
   collectLists,
   countRuleChanges,
@@ -46,6 +47,7 @@ import {
   withKeptIds,
 } from '@/utils/ruleItems'
 import { matchToTree, newGroup, newRow } from '@/utils/ruleTree'
+import LibrarySwitch from './LibrarySwitch.vue'
 import RuleListVisual from './RuleListVisual.vue'
 import RuleQuickAdd from './RuleQuickAdd.vue'
 
@@ -179,6 +181,7 @@ function find(uid: number): Found | null {
   }
   return null
 }
+const targetListOf = (stage: Stage) => (stage === 'pre' ? lists.value.pre : lists.value.post)
 const targetList = (stage: Stage = staged.value ? addStage.value : '') => (stage === 'pre' && staged.value ? lists.value.pre : lists.value.post)
 /** "第 3 条" / "前置第 1 条" */
 function where(f: Pick<Found, 'stage' | 'index'>): string {
@@ -316,6 +319,20 @@ function addNew(match: RuleMatch | null, outbound: OutboundRef) {
 
 function onCreate() {
   addNew(null, newRuleOutbound(props.scope, props.defaultOutbound))
+}
+
+/** v0.22 切换到新规则库: the stage whose rules still use the old built-in sets (前置 first) */
+const legacyStage = computed<Stage>(() => (staged.value && usesLegacySets(lists.value.pre.map(i => i.rule)) ? 'pre' : ''))
+const legacyRules = computed(() => targetListOf(legacyStage.value).map(i => i.rule))
+function onLibrarySwitch(next: Rule[]) {
+  const stage = legacyStage.value
+  const byRule = new Map(targetListOf(stage).map(it => [it.rule, it]))
+  const items = next.map(rule => byRule.get(rule) ?? newItem(rule, stage))
+  expandedUid.value = null
+  if (stage === 'pre')
+    lists.value.pre = items
+  else lists.value.post = items
+  feedback.message.success('已换成新规则库，检查后点「保存并生效」')
 }
 
 /** 快捷添加: addPack decides placement; keep uids of untouched rules */
@@ -460,7 +477,7 @@ const parseCtx = computed(() => ({
   scope: props.scope,
   nodeIds: nodesStore.loaded ? new Set(nodeIdList.value) : undefined,
   relayIds: relaysStore.loaded ? new Set(relayIdList.value) : undefined,
-  ruleSetNames: ruleSetsStore.loaded ? ruleSetsStore.ruleSets.map(s => s.name) : undefined,
+  ruleSetNames: ruleSetsStore.loaded ? ruleSetsStore.names : undefined,
   gateway: props.gateway,
   proxy: props.proxy,
 }))
@@ -468,7 +485,7 @@ const assist = computed<AssistCtx>(() => ({
   scope: props.scope,
   nodes: nodesStore.nodes.map(n => ({ id: n.id, name: n.name })),
   relays: relaysStore.relays.map(r => ({ id: r.id, name: r.name })),
-  ruleSets: ruleSetsStore.ruleSets.map(s => s.name),
+  ruleSets: ruleSetsStore.names,
 }))
 const schema = computed(() => buildRulesSchema(nodesStore.nodes, relaysStore.relays, { scope: props.scope }))
 
@@ -723,6 +740,12 @@ const emptyPre = '还没有前置规则，设备自己的规则会先检查。'
 
         <!-- 可视化 -->
         <div v-if="activeView === 'visual'" class="sy-stack">
+          <LibrarySwitch
+            :rules="legacyRules"
+            :final="scope === 'device' ? defaultOutbound ?? '' : ''"
+            :label="t => nodesStore.label(t as OutboundRef)"
+            @apply="onLibrarySwitch"
+          />
           <RuleQuickAdd
             ref="quick"
             v-model:target="addStage"

@@ -147,7 +147,7 @@ function condDoc(t: CondType): FieldDoc {
   if (t === 'domainRegex')
     extra.push('正则里有特殊符号，YAML 里请用单引号括起来。')
   if (t === 'ruleSet')
-    extra.push('名字要和「我的规则集」里的一致。同一条规则里不能再写域名、IP、geosite/geoip、端口或来源条件，需要时请放进「组合条件」（logical）的另一组。')
+    extra.push('名字要和「分流规则 → 规则库」里的一致：内置的是 builtin-ai、builtin-cn 这类，自己建的用自己起的名字。同一条规则里不能再写域名、IP、geosite/geoip、端口或来源条件，需要时请放进「组合条件」（logical）的另一组。')
   const exampleValue = COND_EXAMPLE[t]
   return {
     key: t,

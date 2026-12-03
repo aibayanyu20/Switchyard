@@ -159,13 +159,13 @@ func TestRulesetSourcePerNameLock(t *testing.T) {
 	}
 	slowDone := make(chan error, 1)
 	go func() {
-		_, err := e.srv.rulesetSource(ctx, "user-slow")
+		_, err := e.srv.rulesetSource(ctx, st, "user-slow")
 		slowDone <- err
 	}()
 	waitFor(t, "slow download started", func() bool { return slowHits.Load() == 1 })
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.srv.rulesetSource(ctx, "user-fast")
+		_, err := e.srv.rulesetSource(ctx, st, "user-fast")
 		done <- err
 	}()
 	select {
@@ -181,7 +181,7 @@ func TestRulesetSourcePerNameLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	// cached now: no second download
-	if _, err := e.srv.rulesetSource(ctx, "user-slow"); err != nil || slowHits.Load() != 1 {
+	if _, err := e.srv.rulesetSource(ctx, st, "user-slow"); err != nil || slowHits.Load() != 1 {
 		t.Fatalf("%v hits=%d", err, slowHits.Load())
 	}
 }

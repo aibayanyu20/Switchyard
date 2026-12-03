@@ -4,6 +4,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
 import LatencyText from '@/components/common/LatencyText.vue'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import { useRuleSetsStore } from '@/stores/ruleSets'
 import { useUiStore } from '@/stores/ui'
 import { LAYER_META } from '@/utils/layers'
 import { describeCondition } from '@/utils/rules'
@@ -12,6 +13,9 @@ import { chainedRelayOf, formatFlow, formatRate, modeLabel, outboundLabelOf, rel
 /** Side panel for the selected topology box. */
 const props = defineProps<{ data: TopologyResponse, selected: string }>()
 const emit = defineEmits<{ select: [id: string | null], refresh: [] }>()
+
+const ruleSets = useRuleSetsStore()
+void ruleSets.ensure()
 
 const LAYER_DESC: Record<TopoRouteLayer, string> = {
   pre: '所有设备共用、最先检查的全局规则（比如拦截广告），设备自己的规则也盖不过它。设备可以关闭「继承全局规则」，或单独跳过某条。',
@@ -142,7 +146,7 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
           <template v-if="eff">
             <li v-for="(r, i) in effRows" :key="i">
               <span class="sy-chip shrink-0" :class="`sy-chip-${LAYER_META[r.layer].tone}`">{{ LAYER_META[r.layer].tag }}</span>
-              <span class="min-w-0 break-all">{{ describeCondition(r.rule.match) }}</span>
+              <span class="min-w-0 break-all">{{ describeCondition(r.rule.match, ruleSets.label) }}</span>
               <span class="color-ant-text-tertiary">→</span>
               <OutboundTag :value="r.rule.outbound" />
             </li>

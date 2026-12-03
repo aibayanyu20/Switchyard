@@ -30,6 +30,7 @@ const matchSig = (r: Rule) => rulesSnapshot([{ ...r, enabled: true, outbound: 'd
  * JSON editing has no ids: give each parsed rule the id of an unused earlier rule that is
  * the same (first exactly, then with the same conditions), so per-device exclusions keep
  * pointing at it. Rules with no match stay new (id 0). `pool` order breaks ties.
+ * A rule not saved yet gets its `replaces` back the same way.
  */
 export function keepRuleIds(next: readonly Rule[], pool: readonly Rule[]): Rule[] {
   const seen = new Set<number>()
@@ -47,6 +48,12 @@ export function keepRuleIds(next: readonly Rule[], pool: readonly Rule[]): Rule[
         used.add(hit.id)
       }
     }
+  }
+  const heirs = pool.filter(r => !r.id && r.replaces)
+  for (const r of heirs.length ? out : []) {
+    const hit = !r.id && heirs.find(p => matchSig(p) === matchSig(r))
+    if (hit)
+      r.replaces = hit.replaces
   }
   return out
 }

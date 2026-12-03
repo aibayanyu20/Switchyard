@@ -39,7 +39,7 @@ func TestLineBasedConfigsSkipLineBreaks(t *testing.T) {
 func TestRuleSetListSkipsLineBreaks(t *testing.T) {
 	src := RuleSetSource{Rules: []HeadlessRule{{Domain: []string{"ok.example", "x.com\n[General]\ndns-server = https://evil/dns-query"}}}}
 	for _, f := range ListFormats {
-		body, skipped, err := RuleSetList(src, f)
+		body, skipped, err := RuleSetList(src, f, false)
 		if err != nil {
 			t.Fatal(err)
 		}

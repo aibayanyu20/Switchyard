@@ -26,7 +26,7 @@ func TestImportPreviewAndSave(t *testing.T) {
 		Settings map[string]any `json:"settings"`
 	}
 	e.mustStatus(e.do("GET", "/api/settings", nil), 200).json(t, &sr)
-	sets := sr.Settings["ruleSets"].([]any)
+	sets, _ := sr.Settings["ruleSets"].([]any)
 	for _, s := range p.Sets {
 		sets = append(sets, s)
 	}

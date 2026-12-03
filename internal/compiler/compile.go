@@ -188,6 +188,7 @@ type sbRuleSet struct {
 	Type           string   `json:"type"`
 	Tag            string   `json:"tag"`
 	Format         string   `json:"format,omitempty"`
+	Path           string   `json:"path,omitempty"` // local
 	URL            string   `json:"url,omitempty"`
 	HTTPClient     string   `json:"http_client,omitempty"`
 	UpdateInterval string   `json:"update_interval,omitempty"`
@@ -397,14 +398,22 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 	dl := newDownloadClients(s.RuleSetDetour)
 	var ruleSets []sbRuleSet
 	for _, name := range geosites {
+		if in.RuleListDir != "" && model.BundledList("geosite-"+name) {
+			ruleSets = append(ruleSets, localRuleSet(in.RuleListDir, "geosite-"+name))
+			continue
+		}
 		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geosite-" + name, Format: "binary",
 			URL: strings.ReplaceAll(s.GeositeURL, "{name}", name), HTTPClient: dl.use(""), UpdateInterval: "1d"})
 	}
 	for _, name := range geoips {
+		if in.RuleListDir != "" && model.BundledList("geoip-"+name) {
+			ruleSets = append(ruleSets, localRuleSet(in.RuleListDir, "geoip-"+name))
+			continue
+		}
 		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geoip-" + name, Format: "binary",
 			URL: strings.ReplaceAll(s.GeoIPURL, "{name}", name), HTTPClient: dl.use(""), UpdateInterval: "1d"})
 	}
-	ruleSets = append(ruleSets, userRuleSets(userSets, dl)...)
+	ruleSets = append(ruleSets, userRuleSets(userSets, dl, in.RuleListDir)...)
 
 	cfg := sbConfig{
 		Log:       sbLog{Level: logLevel(s.LogLevel), Timestamp: true},

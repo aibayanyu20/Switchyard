@@ -10,7 +10,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"switchyard/internal/compiler"
 	"switchyard/internal/model"
 	"switchyard/internal/store"
 )
@@ -73,8 +72,9 @@ type ruleBody struct {
 	Note    string              `json:"note"`
 	// v0.11, global rules only: id keeps an existing rule's id across saves
 	// (exclusions refer to it); stage "pre" = 前置.
-	ID    int64  `json:"id"`
-	Stage string `json:"stage"`
+	ID       int64  `json:"id"`
+	Stage    string `json:"stage"`
+	Replaces int64  `json:"replaces"` // global rules only
 }
 
 func (b ruleBody) rule() model.Rule {
@@ -123,7 +123,7 @@ func toGlobalRules(in []ruleBody) ([]model.Rule, []string) {
 	var problems []string
 	for i, b := range in {
 		r := b.rule()
-		r.ID = b.ID
+		r.ID, r.Replaces = b.ID, b.Replaces
 		switch b.Stage {
 		case model.StagePre:
 			r.Stage = model.StagePre
@@ -632,5 +632,5 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, compiler.ExplainWithRuleSets(d, nodes, global, st.RuleSets, b.Target))
+	writeJSON(w, http.StatusOK, s.explainLocal(ctx, d, nodes, global, st, b.Target))
 }

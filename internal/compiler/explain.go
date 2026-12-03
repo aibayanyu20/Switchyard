@@ -104,7 +104,7 @@ func explainOpts(d model.Device, nodes []model.Node, global []model.Rule, opts S
 
 func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts SimulateOptions, target string) ExplainResult {
 	t := parseTarget(target)
-	simulate := opts.Via != "" || opts.Sets != nil || opts.Trace
+	simulate := !opts.offline && (opts.Via != "" || opts.Sets != nil || opts.Trace)
 	via := opts.Via
 	if via == "" && simulate {
 		via = "proxy"
@@ -139,6 +139,9 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 		dnsUnknown: via == "gateway" && simulate && !t.isIP && !t.resolved.IsValid()}
 	for _, rs := range opts.RuleSets {
 		ev.sets[rs.Name] = rs
+	}
+	for _, c := range model.Catalog {
+		ev.sets[c.Name] = c.RuleSet()
 	}
 	// A gateway connection of a device identified by exactly one address:
 	// its source IP is known, so source IP conditions are decidable.

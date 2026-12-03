@@ -40,7 +40,7 @@ export const RULE_EXAMPLES: readonly RuleExample[] = [
   { id: 'geoip', group: '访问的目标', title: 'IP 所在国家/地区', explain: '目标 IP 在中国就直连（只对访问 IP 的连接有效）', rules: [r({ geoip: ['cn'] }, 'direct')] },
   { id: 'ip-cidr', group: '访问的目标', title: 'IP 段', explain: '访问这些 IP 或网段；单个 IP 写 /32', rules: [r({ ipCidr: ['1.1.1.1/32', '10.0.0.0/8'] }, 'direct')] },
   { id: 'ip-private', group: '访问的目标', title: '局域网地址', explain: '访问内网（192.168.x.x 等）直连', rules: [r({ ipIsPrivate: true }, 'direct', { note: '局域网直连' })] },
-  { id: 'rule-set', group: '访问的目标', title: '我的规则集', explain: '引用「我的规则集」里的名字：先在「我的规则集」建一个叫 my-sites 的', rules: [r({ ruleSet: ['my-sites'] }, 'node:1')] },
+  { id: 'rule-set', group: '访问的目标', title: '规则集', explain: '引用规则库里的名字：先在「分流规则 → 规则库」建一个叫 my-sites 的', rules: [r({ ruleSet: ['my-sites'] }, 'node:1')] },
   { id: 'port', group: '端口', title: '目标端口', explain: '比如拦掉发邮件的 25 端口', rules: [r({ port: [25] }, 'block')] },
   { id: 'port-range', group: '端口', title: '端口范围', explain: 'a:b，也可以写 :b（b 及以下）或 a:（a 及以上）', rules: [r({ portRange: ['6881:6889'] }, 'direct')] },
   { id: 'site-and-port', group: '端口', title: '网站 + 端口', explain: '不同类条件要同时满足：访问 example.com 的 8443 端口', rules: [r({ domainSuffix: ['example.com'], port: [8443] }, 'node:1')] },

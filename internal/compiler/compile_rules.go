@@ -6,6 +6,7 @@ package compiler
 import (
 	"encoding/json"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -54,6 +55,11 @@ func matchRule(m model.RuleMatch) sbRule {
 	}
 	for _, n := range m.RuleSet {
 		out.RuleSet = append(out.RuleSet, UserRuleSetTag(n))
+		// the IP ranges of a built-in category are a set of their own, which
+		// DNS rules leave out (model.CatalogSet.IPCIDR)
+		if c, ok := model.CatalogByName(n); ok && len(c.IPCIDR) > 0 {
+			out.RuleSet = append(out.RuleSet, UserRuleSetTag(n)+model.CatalogIPSuffix)
+		}
 	}
 	return out
 }
@@ -105,10 +111,17 @@ func referencedUserSets(s model.Settings, names []string) []model.UserRuleSet {
 
 // userRuleSets renders user rule sets; remote ones register their download
 // client in dl.
-func userRuleSets(sets []model.UserRuleSet, dl *downloadClients) []sbRuleSet {
+func userRuleSets(sets []model.UserRuleSet, dl *downloadClients, listDir string) []sbRuleSet {
 	var out []sbRuleSet
 	for _, rs := range sets {
 		tag := UserRuleSetTag(rs.Name)
+		if c, ok := model.CatalogByName(rs.Name); ok {
+			out = append(out, localRuleSet(listDir, tag))
+			if len(c.IPCIDR) > 0 {
+				out = append(out, localRuleSet(listDir, tag+model.CatalogIPSuffix))
+			}
+			continue
+		}
 		if rs.Kind == model.RuleSetInline {
 			o := sbRuleSet{Type: "inline", Tag: tag}
 			for _, m := range rs.Rules {
@@ -125,6 +138,11 @@ func userRuleSets(sets []model.UserRuleSet, dl *downloadClients) []sbRuleSet {
 			URL: rs.URL, HTTPClient: dl.use(rs.Detour), UpdateInterval: iv})
 	}
 	return out
+}
+
+// localRuleSet is a list file kept by internal/rulelists.
+func localRuleSet(dir, tag string) sbRuleSet {
+	return sbRuleSet{Type: "local", Tag: tag, Format: "source", Path: filepath.Join(dir, tag+".json")}
 }
 
 // ruleSetFormat is rs.Format, or derived from the URL path: .json = source,

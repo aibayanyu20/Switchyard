@@ -1,24 +1,80 @@
-import type { LibraryRuleSet } from '../src/api/types.ts'
+import type { LibraryNewRule, LibrarySet, Rule } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { libraryEntryOf, missingLibrarySets, ruleSetItems, ruleSetSample, toUserRuleSet } from '../src/utils/ruleLibrary.ts'
+import { addPack, getPack, hasPack, RULE_PACKS } from '../src/utils/presets.ts'
+import { applyConversion, libraryRules, ruleSetItems, ruleSetSample, usesLegacySets } from '../src/utils/ruleLibrary.ts'
 
-const lib = (name: string, order: number): LibraryRuleSet => ({ name, order, since: 1, suggest: 'proxy', installed: false, kind: 'inline', label: name, rules: [{ domainSuffix: ['a.com'] }] })
+const r = (ruleSet: string[], outbound: Rule['outbound'] = 'node:1', extra: Partial<Rule> = {}): Rule => ({ id: 7, enabled: true, match: { ruleSet }, outbound, note: 'x', ...extra })
+const catalog = [...readFileSync(new URL('../../internal/model/catalog_data.go', import.meta.url), 'utf8').matchAll(/Name: "(builtin-[a-z-]+)"/g)].map(m => m[1]!)
 
-test('ruleLibrary helpers', () => {
-  const cat = new Map([['lib-ai', lib('lib-ai', 1)]])
-  assert.equal(libraryEntryOf({ name: 'lib-ai', kind: 'inline' }, cat)?.order, 1)
-  assert.equal(libraryEntryOf({ name: 'lib-ai', kind: 'remote' }, cat), undefined) // user's own set under a library name
-  assert.equal(libraryEntryOf({ name: 'lib-x', kind: 'inline' }, cat), undefined)
-  assert.equal(libraryEntryOf({ name: 'mine', kind: 'inline' }, cat), undefined)
-  const rules = [{ domainSuffix: ['openai.com', 'chatgpt.com'], domainKeyword: ['sift'] }, { ipCidr: ['160.79.104.0/21'] }, { logical: { mode: 'and' as const, rules: [{ domain: ['x.com'] }] } }]
-  assert.deepEqual(ruleSetItems(rules), ['openai.com', 'chatgpt.com', 'sift', '160.79.104.0/21', 'x.com'])
-  assert.equal(ruleSetSample(rules, 2), '共 5 条：openai.com、chatgpt.com…')
-  assert.equal(ruleSetSample([], 2), '')
-  const missing = missingLibrarySets([lib('lib-b', 2), lib('lib-a', 1), lib('lib-c', 3)], [{ name: 'lib-b' }])
-  assert.deepEqual(missing.map(s => s.name), ['lib-a', 'lib-c'])
-  const plain = toUserRuleSet(lib('lib-a', 1))
-  assert.deepEqual(Object.keys(plain).sort(), ['kind', 'label', 'name', 'rules'])
+test('packs use categories that exist, in the catalogue order', () => {
+  assert.equal(catalog.length, 12)
+  const used = RULE_PACKS.flatMap(p => p.rules.flatMap(x => x.match.ruleSet ?? []))
+  assert.ok(used.length >= 10)
+  for (const n of used)
+    assert.ok(catalog.includes(n), n)
+  const top = RULE_PACKS.filter(p => p.position === 'top').flatMap(p => p.rules.flatMap(x => x.match.ruleSet ?? []))
+  assert.deepEqual(top, [...top].sort((a, b) => catalog.indexOf(a) - catalog.indexOf(b)))
+  // whatever the order they are added in
+  let rules: Rule[] = [r(['mine'])]
+  for (const p of [...RULE_PACKS].reverse())
+    rules = addPack(rules, p, 'node:1')
+  assert.deepEqual(rules.map(x => x.note), [...RULE_PACKS.filter(p => p.position === 'top').map(p => p.rules[0]!.note), 'x', '国内直连', '国内 IP'])
+})
+
+test('packs recognise a switched list by its categories', () => {
+  // what 对比并切换 makes: the category names as notes, the user's own rule first
+  const list = [r(['mine']), r(['builtin-lan'], 'direct', { note: '局域网与固定直连' }), r(['builtin-ai'], 'node:1', { note: 'AI 服务' }), r(['builtin-cn'], 'direct', { note: '国内网站' })]
+  assert.deepEqual(['lan', 'ai', 'cn', 'google', 'ads'].map(k => hasPack(list, getPack(k)!)), [true, true, true, false, false])
+  assert.equal(hasPack([r(['builtin-lan'], 'direct', { match: { ruleSet: ['builtin-lan'], invert: true } })], getPack('lan')!), false)
+  // Google goes behind AI, never in front of it
+  assert.deepEqual(addPack(list, getPack('google')!, 'node:1').map(x => x.note), ['x', '局域网与固定直连', 'AI 服务', 'Google', '国内网站'])
+})
+
+test('usesLegacySets', () => {
+  assert.equal(usesLegacySets([r(['lib-ai'])]), true)
+  assert.equal(usesLegacySets([r(['lib-direct-custom']), r(['builtin-ai']), r(['mine'])]), false)
+  assert.equal(usesLegacySets([{ match: { ruleSet: ['lib-proxy'], network: 'udp' } }]), false) // same: more conditions
+  assert.equal(usesLegacySets([{ match: { ruleSet: ['lib-proxy'], domain: [], network: '' } }]), true)
+  assert.equal(usesLegacySets([{ match: { invert: true, ruleSet: ['lib-ai'] } }]), false) // cannot be converted
+})
+
+test('applyConversion keeps the exit, backups and stage of the old rule', () => {
+  const old = [r(['mine'], 'direct'), r(['lib-ai', 'lib-proxy'], 'node:2', { backups: ['node:3'], stage: 'pre' })]
+  const next: LibraryNewRule[] = [
+    { from: 0, match: { ruleSet: ['mine'] }, note: '', enabled: true, target: 'direct' },
+    { from: 1, category: 'builtin-ai', match: { ruleSet: ['builtin-ai'] }, note: 'AI 服务', enabled: true, target: 'node:2' },
+  ]
+  const out = applyConversion(old, next)
+  assert.equal(out[0], old[0])
+  assert.deepEqual(out[1], { id: 0, enabled: true, match: { ruleSet: ['builtin-ai'] }, outbound: 'node:2', note: 'AI 服务', backups: ['node:3'], stage: 'pre', replaces: 7 })
+})
+
+test('applyConversion keeps who skips a global rule', async () => {
+  const { keepRuleIds } = await import('../src/utils/ruleStages.ts')
+  const old = [r(['lib-ads', 'mine'], 'block', { id: 5 })]
+  const out = applyConversion(old, [
+    { from: 0, match: { ruleSet: ['mine'] }, note: '', enabled: true, target: 'block' },
+    { from: 0, category: 'builtin-ads', match: { ruleSet: ['builtin-ads'] }, note: '广告与跟踪', enabled: true, target: 'block' },
+  ])
+  assert.deepEqual(out.map(x => [x.id, x.replaces]), [[5, undefined], [0, 5]])
+  // through the code editor, which has neither
+  const parsed = out.map(({ replaces: _, ...x }) => ({ ...x, id: 0 }))
+  assert.deepEqual(keepRuleIds(parsed, [...out, ...old]).map(x => [x.id, x.replaces]), [[5, undefined], [0, 5]])
+})
+
+test('proxyPackKeys: only the packs the chips can remove', async () => {
+  const { proxyPackKeys } = await import('../src/components/onboarding/onboarding.ts')
+  assert.deepEqual(proxyPackKeys([r(['builtin-ai'], 'node:1', { note: 'AI 服务' }), r(['builtin-streaming'], 'direct', { note: 'x' })]), ['ai'])
+})
+
+test('libraryRules / samples', () => {
+  const s = (name: string, order: number, suggest: LibrarySet['suggest']): LibrarySet => ({ name, label: name, desc: '', suggest, order, lists: [], count: 1, own: 0 })
+  const out = libraryRules([s('b', 2, 'block'), s('a', 1, 'ai')], x => (x === 'direct' || x === 'block' ? x : 'node:1'))
+  assert.deepEqual(out.map(x => [x.note, x.outbound, x.enabled]), [['a', 'node:1', true], ['b', 'block', false], ['国内 IP', 'direct', true]])
+  assert.deepEqual(ruleSetItems([{ domain: ['a.com'], logical: { mode: 'or', rules: [{ ipCidr: ['1.1.1.1/32'] }] } }]), ['a.com', '1.1.1.1/32'])
+  assert.equal(ruleSetSample([{ domain: ['a', 'b'] }], 1), '共 2 条：a…')
 })
 
 test('skipPlace / ruleSetSections', async () => {
@@ -34,12 +90,12 @@ test('skipPlace / ruleSetSections', async () => {
     { name: 'c1-01', kind: 'inline' as const, group: 'A', order: 1 },
     { name: 'c2-01', kind: 'inline' as const, group: 'B', order: 1 },
   ]
-  const secs = ruleSetSections(sets, s => s.name.startsWith('lib-'))
+  const secs = ruleSetSections(sets)
   assert.deepEqual(secs.map(s => [s.kind, s.title, s.sets.map(x => x.name).join(',')]), [
-    ['library', '内置规则库', 'lib-ai'],
     ['group', 'A', 'c1-01,c1-02'],
     ['group', 'B', 'c2-01'],
     ['other', '其它规则集', 'mine'],
+    ['legacy', '旧的内置规则集（不再更新）', 'lib-ai'],
   ])
-  assert.equal(ruleSetSections([{ name: 'x', kind: 'inline' as const }], () => false)[0]!.title, '')
+  assert.equal(ruleSetSections([{ name: 'x', kind: 'inline' as const }])[0]!.title, '')
 })

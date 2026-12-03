@@ -36,6 +36,10 @@ type Input struct {
 	// outbounds (purego build without libcronet.so); naive nodes are then
 	// rejected instead of breaking the whole config at start.
 	NaiveUnavailable bool
+	// RuleListDir is the directory of the bundled lists and built-in
+	// categories (internal/rulelists). "" = the bundled geosite / geoip
+	// lists are downloaded by sing-box like any other.
+	RuleListDir string
 }
 
 // GatewayInput is the resolved runtime part of gateway mode.
@@ -98,6 +102,13 @@ func ExplainWithRuleSets(d model.Device, nodes []model.Node, global []model.Rule
 	return explain(d, nodes, global, ruleSets, target)
 }
 
+// ExplainWithSets is ExplainWithRuleSets with the content of some geosite /
+// geoip / non-inline sets known: those sets stop being uncertain, the ones
+// resolve has no content for (an error) stay so.
+func ExplainWithSets(d model.Device, nodes []model.Node, global []model.Rule, ruleSets []model.UserRuleSet, resolve SetResolver, target string) ExplainResult {
+	return explainOpts(d, nodes, global, SimulateOptions{RuleSets: ruleSets, Sets: resolve, offline: true}, target)
+}
+
 // SimulateOptions (v0.11, 模拟请求) extend ExplainWithRuleSets.
 type SimulateOptions struct {
 	RuleSets []model.UserRuleSet
@@ -114,6 +125,8 @@ type SimulateOptions struct {
 	ResolvedIP netip.Addr
 	// Trace records every enabled rule evaluated before the verdict.
 	Trace bool
+	// offline: Sets only knows local content; the result is an Explain.
+	offline bool
 }
 
 // SetKind is the kind of rule set a SetResolver expands.

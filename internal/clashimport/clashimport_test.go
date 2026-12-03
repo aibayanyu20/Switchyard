@@ -44,7 +44,7 @@ func clashFirstMatch(rules []string, host string) string {
 // Importing the full source list and referencing the sets in Order with one
 // outbound per Clash policy routes every host exactly like Clash.
 func TestImportMatchesClashOrder(t *testing.T) {
-	raw, err := os.ReadFile("../compiler/testdata/rulelib-source-clash.txt")
+	raw, err := os.ReadFile("testdata/source-clash.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

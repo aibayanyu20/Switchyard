@@ -443,16 +443,28 @@ func (s *Server) defaultProfile(ctx context.Context) (*int64, error) {
 	// v0.19: a new profile has 防 DNS 泄露 on (its GEOIP rule comes before
 	// the proxy final).
 	p, err := s.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "默认（国内直连）", FinalTarget: subscribe.OutProxy, GeoIPNoResolve: true,
-		Rules: []model.ProfileRule{
-			{Enabled: true, Match: model.RuleMatch{IPIsPrivate: true}, Target: subscribe.OutDirect, Note: "局域网"},
-			{Enabled: true, Match: model.RuleMatch{Geosite: []string{"category-ads-all"}}, Target: subscribe.OutBlock, Note: "广告"},
-			{Enabled: true, Match: model.RuleMatch{Geosite: []string{"cn"}}, Target: subscribe.OutDirect, Note: "国内网站"},
-			{Enabled: true, Match: model.RuleMatch{GeoIP: []string{"cn"}}, Target: subscribe.OutDirect, Note: "国内 IP"},
-		}})
+		Rules: defaultProfileRules()})
 	if err != nil {
 		return nil, err
 	}
 	return &p.ID, nil
+}
+
+// defaultProfileRules is every built-in category in order, so each one has
+// its own exit to change, then 国内 IP. 广告 is off: it can break sites.
+func defaultProfileRules() []model.ProfileRule {
+	var out []model.ProfileRule
+	for _, c := range model.Catalog {
+		t := subscribe.OutProxy
+		switch c.Suggest {
+		case "direct":
+			t = subscribe.OutDirect
+		case "block":
+			t = subscribe.OutBlock
+		}
+		out = append(out, model.ProfileRule{Enabled: c.Suggest != "block", Match: model.RuleMatch{RuleSet: []string{c.Name}}, Target: t, Note: c.Label})
+	}
+	return append(out, model.ProfileRule{Enabled: true, Match: model.RuleMatch{GeoIP: []string{"cn"}}, Target: subscribe.OutDirect, Note: "国内 IP"})
 }
 
 func (s *Server) handleCreateSubscriber(w http.ResponseWriter, r *http.Request) {

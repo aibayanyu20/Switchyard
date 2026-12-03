@@ -149,6 +149,9 @@ type RuleSetRef struct {
 	// SingBox is the rule_set entry for the sing-box output (tag set by the
 	// renderer); nil = not available there.
 	SingBox map[string]any
+	// NoResolve: Clash / Shadowrocket test the set's IP entries only against
+	// connections that already have an IP (no local DNS lookup for them).
+	NoResolve bool
 }
 
 // Profile is everything a renderer needs.
@@ -166,6 +169,9 @@ type Profile struct {
 	GeositeURL   string
 	GeoIPURL     string
 	UserRuleSets map[string]RuleSetRef
+	// Served reports whether RuleSetURL has the geosite / geoip list tag as a
+	// sing-box source file ("json"), so sing-box needs no GitHub for it.
+	Served func(tag string) bool
 	// TestURL of the url-test groups ("" = https://www.gstatic.com/generate_204).
 	TestURL string
 	// UpdateHours is the profile update interval written into the configs.

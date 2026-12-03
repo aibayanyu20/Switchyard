@@ -25,10 +25,9 @@ test('describeRule plain sentences', () => {
 
 test('pack rules read naturally', () => {
   const rules = RULE_PACKS.reduce<Rule[]>((acc, p) => addPack(acc, p, p.target === 'proxy' ? 'node:1' : p.target), [])
-  const byNote = Object.fromEntries(rules.map(r => [r.note, describeCondition(r.match)]))
-  assert.equal(byNote['局域网直连'], '访问内网地址等 4 个目标时')
-  assert.equal(byNote['流媒体'], '访问 Netflix 等 5 个网站时')
-  assert.equal(byNote.Telegram, '访问 Telegram、9 个 IP 段时')
+  const byNote = Object.fromEntries(rules.map(r => [r.note, describeCondition(r.match, n => `「${n}」`)]))
+  assert.equal(byNote['局域网直连'], '访问规则集 「builtin-lan」 里的目标时')
+  assert.equal(byNote['流媒体'], '访问规则集 「builtin-streaming」 里的目标时')
   assert.ok(getPack('ai'))
 })
 

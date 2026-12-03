@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -51,6 +50,7 @@ type simResult struct {
 
 // simSet is a converted rule set, keyed by its cache file's mtime.
 type simSet struct {
+	path  string
 	mod   time.Time
 	rules []compiler.SetRule
 }
@@ -126,7 +126,7 @@ func (s *Server) handleSimulate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	resolver := func(kind compiler.SetKind, name string) ([]compiler.SetRule, error) {
-		return s.simSetRules(ctx, kind, name)
+		return s.simSetRules(ctx, st, kind, name)
 	}
 
 	results := make([]simResult, len(targets))
@@ -193,14 +193,18 @@ type simFetch struct {
 // subscription rule-set cache (download + `sing-box rule-set decompile`).
 // The download runs detached from the request (up to simFetchTimeout) so a
 // slow first download still fills the cache when this request gives up.
-func (s *Server) simSetRules(ctx context.Context, kind compiler.SetKind, name string) ([]compiler.SetRule, error) {
+func (s *Server) simSetRules(ctx context.Context, st model.Settings, kind compiler.SetKind, name string) ([]compiler.SetRule, error) {
 	if !reSimSetName.MatchString(name) {
 		return nil, errors.New("规则集名称无效")
 	}
 	file := string(kind) + "-" + name
-	cache := filepath.Join(s.rulesetDir(), file+".json")
-	if fi, err := os.Stat(cache); err == nil && time.Since(fi.ModTime()) < rulesetTTL {
-		if v, ok := s.simSets.Load(file); ok && v.(*simSet).mod.Equal(fi.ModTime()) {
+	local := s.lists != nil && s.lists.Has(file)
+	cache := s.rulesetCache(st, file)
+	if local {
+		cache = s.lists.Path(file)
+	}
+	if fi, err := os.Stat(cache); err == nil && (local || time.Since(fi.ModTime()) < rulesetTTL) {
+		if v, ok := s.simSets.Load(file); ok && v.(*simSet).path == cache && v.(*simSet).mod.Equal(fi.ModTime()) {
 			return v.(*simSet).rules, nil
 		}
 	}
@@ -215,9 +219,9 @@ func (s *Server) simSetRules(ctx context.Context, kind compiler.SetKind, name st
 		go func() {
 			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), simFetchTimeout)
 			defer cancel()
-			src, err := s.rulesetSource(dctx, file)
+			src, err := s.rulesetSource(dctx, st, file)
 			if err == nil {
-				set := &simSet{rules: convertSetRules(src.Rules)}
+				set := &simSet{path: cache, rules: convertSetRules(src.Rules)}
 				if fi, serr := os.Stat(cache); serr == nil {
 					set.mod = fi.ModTime()
 				}
@@ -238,6 +242,18 @@ func (s *Server) simSetRules(ctx context.Context, kind compiler.SetKind, name st
 	case <-ctx.Done():
 		return nil, errors.New("规则集还在下载，稍后再模拟一次")
 	}
+}
+
+// explainLocal is the rule tester: like 模拟请求 it opens the sets this
+// machine already has (built-in categories, bundled lists), but it never
+// downloads anything.
+func (s *Server) explainLocal(ctx context.Context, d model.Device, nodes []model.Node, global []model.Rule, st model.Settings, target string) compiler.ExplainResult {
+	return compiler.ExplainWithSets(d, nodes, global, st.RuleSets, func(kind compiler.SetKind, name string) ([]compiler.SetRule, error) {
+		if s.lists == nil || !s.lists.Has(string(kind)+"-"+name) {
+			return nil, errors.New("规则集内容在网上")
+		}
+		return s.simSetRules(ctx, st, kind, name)
+	}, target)
 }
 
 // convertSetRules turns headless rules into evaluator rules. A rule with

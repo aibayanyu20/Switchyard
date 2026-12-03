@@ -37,10 +37,13 @@ const geoOptions = computed(() => {
   return Object.entries(labels).map(([value, label]) => ({ value, label: `${label}（${value}）` }))
 })
 
-const ruleSetOptions = computed(() => ruleSetsStore.ruleSets.map(s => ({
-  value: s.name,
-  label: s.label ? `${s.label}（${s.name}）` : s.name,
-})))
+const ruleSetOptions = computed(() => {
+  const opt = (s: { name: string, label?: string }) => ({ value: s.name, label: s.label ? `${s.label}（${s.name}）` : s.name })
+  return [
+    { label: '内置规则库', options: ruleSetsStore.library.map(s => ({ value: s.name, label: s.label })) },
+    { label: '我的规则集', options: ruleSetsStore.ruleSets.map(opt) },
+  ].filter(g => g.options.length)
+})
 
 const segOptions = computed(() => (meta.value.options ?? []).filter(o => !(props.headless && o.value === 'icmp')))
 const single = computed({

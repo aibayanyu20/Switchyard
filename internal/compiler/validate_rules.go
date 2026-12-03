@@ -259,8 +259,15 @@ func (v *validator) validateRuleSets(sets []model.UserRuleSet, nodes map[int64]m
 	if len(sets) > maxUserRuleSets {
 		v.add("设置: 规则集最多 %d 个", maxUserRuleSets)
 	}
+	for _, c := range model.Catalog {
+		v.ruleSets[c.Name] = c.RuleSet()
+	}
 	for i, rs := range sets {
 		where := fmt.Sprintf("规则集 %q", rs.Name)
+		if strings.HasPrefix(rs.Name, model.CatalogPrefix) {
+			v.add("%s: 名称不能以 %s 开头，它留给内置规则库", where, model.CatalogPrefix)
+			continue
+		}
 		if !ruleSetNameRe.MatchString(rs.Name) {
 			v.add("规则集 #%d: 名称 %q 无效（小写字母、数字、- 和 _，最多 32 个字符）", i+1, rs.Name)
 		} else if _, dup := v.ruleSets[rs.Name]; dup {
@@ -378,6 +385,9 @@ func ValidateRuleSets(sets []model.UserRuleSet) []string {
 // before they can reach a local config.
 func ValidateMatch(m model.RuleMatch, sets []model.UserRuleSet) []string {
 	v := &validator{ruleSets: map[string]model.UserRuleSet{}}
+	for _, c := range model.Catalog {
+		v.ruleSets[c.Name] = c.RuleSet()
+	}
 	for _, rs := range sets {
 		v.ruleSets[rs.Name] = rs
 	}

@@ -511,7 +511,13 @@ func RuleSummary(m model.RuleMatch) string {
 		parts = append(parts, "访问 geosite:"+strings.Join(m.Geosite, "、")+" 里的网站")
 	}
 	if len(m.RuleSet) > 0 {
-		parts = append(parts, "命中规则集 "+strings.Join(m.RuleSet, "、"))
+		names := slices.Clone(m.RuleSet)
+		for i, n := range names {
+			if c, ok := model.CatalogByName(n); ok {
+				names[i] = c.Label
+			}
+		}
+		parts = append(parts, "命中规则集 "+strings.Join(names, "、"))
 	}
 	var ips []string
 	for _, g := range m.GeoIP {

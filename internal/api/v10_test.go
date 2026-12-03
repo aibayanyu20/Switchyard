@@ -168,8 +168,32 @@ func TestV10SubscribersUsageExternal(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(body, "GEOSITE,cn,DIRECT") {
+	// the default profile uses the built-in categories, served by the panel
+	if !strings.Contains(body, "RULE-SET,user-builtin-cn,DIRECT,no-resolve") || !strings.Contains(body, "RULE-SET,user-builtin-ai,节点选择,no-resolve") ||
+		strings.Contains(body, "RULE-SET,user-builtin-ads") || strings.Contains(body, "GEOSITE,") {
 		t.Fatalf("default profile rules missing:\n%s", body)
+	}
+	for file, want := range map[string]string{
+		"user-builtin-ai.clash":            "IP-CIDR,160.79.104.0/21\n",
+		"user-builtin-ai.shadowrocket":     "IP-CIDR,160.79.104.0/21,no-resolve\n",
+		"user-builtin-ai.quanx":            "HOST-SUFFIX,claude.ai,proxy\n",
+		"user-builtin-ai.json":             `"claude.ai"`,
+		"user-builtin-ai-ip.json":          `"160.79.104.0/21"`,
+		"geoip-cn.json":                    `"ip_cidr"`,
+		"user-builtin-social.shadowrocket": "DOMAIN-SUFFIX,x.com\n",
+	} {
+		if r, b := get("/sub/"+sub.Token+"/rules/"+file, ""); r.StatusCode != 200 || !strings.Contains(b, want) {
+			t.Errorf("%s: %d, missing %q", file, r.StatusCode, want)
+		}
+	}
+	for _, file := range []string{"user-builtin-ads.clash", "geosite-cn.json", "user-nope.clash"} {
+		if r, _ := get("/sub/"+sub.Token+"/rules/"+file, ""); r.StatusCode != 404 {
+			t.Errorf("%s: %d", file, r.StatusCode)
+		}
+	}
+	// sing-box gets every list from the panel, none from GitHub
+	if _, b := get("/sub/"+sub.Token+"/singbox", ""); strings.Contains(b, "github") || !strings.Contains(b, "/rules/geoip-cn.json") {
+		t.Errorf("sing-box lists:\n%s", b)
 	}
 	r, body = get("/sub/"+sub.Token, "Shadowrocket/2070")
 	if dec, err := base64.StdEncoding.DecodeString(body); err != nil || !strings.Contains(string(dec), "vless://") {
@@ -292,7 +316,7 @@ rules:
 	// subscriber with external nodes: ours before theirs, their MATCH last
 	e.mustStatus(e.do("PUT", fmt.Sprintf("/api/subscribers/%d", sub.ID), map[string]any{"includeExternal": true}), 200)
 	_, body = get("/sub/"+sub.Token+"/clash", "")
-	iOurs := strings.Index(body, "GEOSITE,cn,DIRECT")
+	iOurs := strings.Index(body, "RULE-SET,user-builtin-cn,DIRECT")
 	iTheirs := strings.Index(body, "DOMAIN-SUFFIX,openai.com,机场A")
 	if iOurs < 0 || iTheirs < 0 || iOurs > iTheirs || !strings.Contains(body, "MATCH,节点选择") {
 		t.Fatalf("order:\n%s", body)

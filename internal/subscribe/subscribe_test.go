@@ -111,7 +111,7 @@ func TestClash(t *testing.T) {
 	if ours > theirs {
 		t.Fatal("external rule before ours")
 	}
-	idx("GEOSITE,cn,DIRECT")
+	idx("RULE-SET,geosite-cn,DIRECT")
 	idx("AND,((DOMAIN-SUFFIX,ads.example),(NETWORK,UDP)),REJECT")
 	idx("NOT,((OR,((DOMAIN,a.com),(DOMAIN,b.com)))),自动选择")
 	idx("DST-PORT,6000-7000,DIRECT")
@@ -217,11 +217,11 @@ func TestRuleSetList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, n, _ := RuleSetList(src, "clash")
+	b, n, _ := RuleSetList(src, "clash", false)
 	if n != 1 || !strings.Contains(string(b), "DOMAIN-SUFFIX,b.com\n") || !strings.Contains(string(b), "IP-CIDR,1.1.1.1/32\n") || !strings.Contains(string(b), "IP-CIDR6,2001:db8::/32\n") {
 		t.Fatalf("%d %s", n, b)
 	}
-	b, n, _ = RuleSetList(src, "quanx")
+	b, n, _ = RuleSetList(src, "quanx", false)
 	if n != 2 || !strings.Contains(string(b), "HOST,a.com,proxy\n") || !strings.Contains(string(b), "IP6-CIDR,2001:db8::/32,proxy\n") {
 		t.Fatalf("%d %s", n, b)
 	}

@@ -77,6 +77,8 @@ const problems = computed(() => {
   const n = name.value.trim()
   if (!RULE_SET_NAME_RE.test(n))
     p.push('名称只能用小写字母、数字、- 和 _，以字母或数字开头，最多 32 个字符')
+  else if (n.startsWith('builtin-'))
+    p.push('builtin- 开头的名称留给内置规则库，请换一个')
   else if (props.taken.includes(n))
     p.push(`已经有名为「${n}」的规则集了`)
   if ([...label.value].length > 64)

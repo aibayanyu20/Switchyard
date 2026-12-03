@@ -20,16 +20,13 @@ export interface RulePack {
   rules: Array<{ match: RuleMatch, note: string }>
 }
 
-const PRIVATE_CIDRS = [
-  '10.0.0.0/8',
-  '172.16.0.0/12',
-  '192.168.0.0/16',
-  '100.64.0.0/10',
-  '169.254.0.0/16',
-  'fc00::/7',
-  'fe80::/10',
-]
+const builtin = (...names: string[]): RuleMatch => ({ ruleSet: names.map(n => `builtin-${n}`) })
 
+/**
+ * 常用规则: the built-in categories (内置规则库, internal/model/catalog_data.go)
+ * as one-click rules, in the order they must be matched. The notes of the
+ * packs older versions had are kept: a device's rules are recognised by them.
+ */
 export const RULE_PACKS: readonly RulePack[] = [
   {
     key: 'lan',
@@ -37,7 +34,15 @@ export const RULE_PACKS: readonly RulePack[] = [
     desc: '访问内网地址（192.168.x.x 等）和 .local / .lan 域名时不走代理。',
     target: 'direct',
     position: 'top',
-    rules: [{ match: { ipCidr: PRIVATE_CIDRS, domainSuffix: ['local', 'lan', 'internal'] }, note: '局域网直连' }],
+    rules: [{ match: builtin('lan'), note: '局域网直连' }],
+  },
+  {
+    key: 'ai',
+    label: 'AI 服务',
+    desc: 'ChatGPT、Claude、Gemini、Grok、Copilot、Cursor、Midjourney 等，包括登录和付款。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('ai', 'ai-support'), note: 'AI 服务' }],
   },
   {
     key: 'ads',
@@ -45,83 +50,63 @@ export const RULE_PACKS: readonly RulePack[] = [
     desc: '拦截常见广告和跟踪域名。',
     target: 'block',
     position: 'top',
-    rules: [{ match: { geosite: ['category-ads-all'] }, note: '去广告' }],
-  },
-  {
-    key: 'cn',
-    label: '国内直连',
-    desc: '国内网站和国内 IP 直接访问，速度快也不浪费流量。',
-    target: 'direct',
-    position: 'bottom',
-    rules: [{ match: { geosite: ['cn'], geoip: ['cn'] }, note: '国内直连' }],
-  },
-  {
-    key: 'ai',
-    label: 'AI 服务',
-    desc: 'ChatGPT、Claude、Gemini、Perplexity、Grok、Cursor 等。',
-    target: 'proxy',
-    position: 'top',
-    rules: [{
-      match: {
-        domainSuffix: [
-          'openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com',
-          'anthropic.com', 'claude.ai', 'claude.com',
-          'gemini.google.com', 'generativelanguage.googleapis.com', 'aistudio.google.com',
-          'perplexity.ai', 'x.ai', 'grok.com', 'cursor.com', 'cursor.sh',
-        ],
-      },
-      note: 'AI 服务',
-    }],
+    rules: [{ match: builtin('ads'), note: '去广告' }],
   },
   {
     key: 'streaming',
     label: '流媒体',
-    desc: 'Netflix、Disney+、YouTube、Spotify、HBO。',
+    desc: 'YouTube、Netflix、Disney+、Spotify、HBO、Twitch 等。',
     target: 'proxy',
     position: 'top',
-    rules: [{ match: { geosite: ['netflix', 'disney', 'youtube', 'spotify', 'hbo'] }, note: '流媒体' }],
-  },
-  {
-    key: 'dev',
-    label: '开发工具',
-    desc: 'GitHub、Docker、npm、Go、PyPI、Hugging Face 等下载源。',
-    target: 'proxy',
-    position: 'top',
-    rules: [{
-      match: {
-        geosite: ['github'],
-        domainSuffix: [
-          'githubusercontent.com', 'ghcr.io', 'docker.io', 'docker.com', 'gcr.io', 'k8s.io',
-          'npmjs.org', 'npmjs.com', 'golang.org', 'go.dev', 'pypi.org', 'pythonhosted.org', 'huggingface.co',
-        ],
-      },
-      note: '开发工具',
-    }],
+    rules: [{ match: builtin('streaming'), note: '流媒体' }],
   },
   {
     key: 'google',
     label: 'Google',
-    desc: 'Google 搜索、Gmail、Google Drive 等全部 Google 服务。',
+    desc: 'Google 搜索、登录、Gmail、云盘、应用商店。',
     target: 'proxy',
     position: 'top',
-    rules: [{ match: { geosite: ['google'] }, note: 'Google' }],
+    rules: [{ match: builtin('google'), note: 'Google' }],
   },
   {
-    key: 'telegram',
-    label: 'Telegram',
-    desc: 'Telegram 的域名和服务器 IP 段。',
+    key: 'social',
+    label: '社交通讯',
+    desc: 'Telegram、X、Instagram、WhatsApp、Discord、TikTok 等。',
     target: 'proxy',
     position: 'top',
-    rules: [{
-      match: {
-        geosite: ['telegram'],
-        ipCidr: [
-          '91.108.4.0/22', '91.108.8.0/22', '91.108.12.0/22', '91.108.16.0/22', '91.108.56.0/22',
-          '149.154.160.0/20', '2001:b28:f23d::/48', '2001:b28:f23f::/48', '2001:67c:4e8::/48',
-        ],
-      },
-      note: 'Telegram',
-    }],
+    rules: [{ match: builtin('social'), note: '社交通讯' }],
+  },
+  {
+    key: 'dev',
+    label: '开发工具',
+    desc: 'GitHub、Docker、npm、Go、PyPI 等下载源。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('dev'), note: '开发工具' }],
+  },
+  {
+    key: 'microsoft',
+    label: '微软',
+    desc: '微软登录、Office、OneDrive、必应。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('microsoft'), note: '微软' }],
+  },
+  {
+    key: 'games',
+    label: '游戏',
+    desc: 'Steam 商店、Epic、PlayStation、Xbox、任天堂等。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('games'), note: '游戏' }],
+  },
+  {
+    key: 'cn',
+    label: '国内直连',
+    desc: '国内网站、国内 IP 和游戏下载直接访问，速度快也不浪费流量。',
+    target: 'direct',
+    position: 'bottom',
+    rules: [{ match: builtin('cn'), note: '国内直连' }, { match: { geoip: ['cn'] }, note: '国内 IP' }],
   },
   {
     key: 'smtp',
@@ -132,6 +117,12 @@ export const RULE_PACKS: readonly RulePack[] = [
     rules: [{ match: { port: [25, 465, 587] }, note: '禁止 SMTP' }],
   },
 ]
+
+/** notes of packs that no longer exist but may still be in a device's rules */
+export const RETIRED_PROXY_NOTES: readonly string[] = ['Telegram']
+
+/** every note the presets have ever given a rule */
+export const PACK_NOTES: ReadonlySet<string> = new Set([...RULE_PACKS.flatMap(p => p.rules.map(r => r.note)), ...RETIRED_PROXY_NOTES])
 
 export function getPack(key: string): RulePack | undefined {
   return RULE_PACKS.find(p => p.key === key)
@@ -157,10 +148,10 @@ function packRules(pack: RulePack, outbound: OutboundRef): Rule[] {
 }
 
 /**
- * Add a pack to an existing rule list without mutating it.
- * "top" packs go after any existing top-position rules from other packs
- * (i.e. before the user's first non-pack rule); "bottom" packs are appended.
- * Adding a pack whose note already exists in the list replaces those rules
+ * Add a pack to an existing rule list without mutating it. Packs at the top
+ * of the list stay in RULE_PACKS order (the first match wins: AI before
+ * Google, for example): the new one goes right after the last pack that comes
+ * before it, else first; "bottom" packs are appended. Adding a pack whose notes already exist replaces those rules
  * instead of duplicating them.
  */
 export function addPack(rules: readonly Rule[], pack: RulePack, outbound: OutboundRef): Rule[] {
@@ -169,16 +160,26 @@ export function addPack(rules: readonly Rule[], pack: RulePack, outbound: Outbou
   const added = packRules(pack, outbound)
   if (pack.position === 'bottom')
     return [...kept, ...added]
-  const topNotes = new Set(RULE_PACKS.filter(p => p.position === 'top').flatMap(p => p.rules.map(r => r.note)))
-  let i = 0
-  while (i < kept.length && topNotes.has(kept[i].note))
-    i++
+  const mine = RULE_PACKS.indexOf(pack)
+  const i = kept.findLastIndex(r => topPackIndex(r) < mine) + 1
   return [...kept.slice(0, i), ...added, ...kept.slice(i)]
 }
 
-/** Whether the list already contains every rule of the pack (matched by note). */
+/** The rule is this pack's main rule: by its note (a version the user changed counts) or by its category. */
+function isPackRule(r: Pick<Rule, 'match' | 'note'>, pack: RulePack): boolean {
+  const main = pack.rules[0]!
+  const set = main.match.ruleSet?.[0]
+  return r.note === main.note || (!!set && !r.match.invert && !!r.match.ruleSet?.includes(set))
+}
+
+function topPackIndex(r: Rule): number {
+  const i = RULE_PACKS.findIndex(p => p.position === 'top' && isPackRule(r, p))
+  return i < 0 ? Infinity : i
+}
+
+/** Whether the list already has the pack. */
 export function hasPack(rules: readonly Rule[], pack: RulePack): boolean {
-  return pack.rules.every(pr => rules.some(r => r.note === pr.note))
+  return rules.some(r => isPackRule(r, pack))
 }
 
 // ---------------------------------------------------------------------------

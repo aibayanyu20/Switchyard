@@ -129,14 +129,49 @@ export interface ClashImportPreview {
   warnings: string[] | null
 }
 
-/** v0.11 规则库: a built-in rule set (GET /api/rule-library) */
-export interface LibraryRuleSet extends UserRuleSet {
-  since: number
-  /** recommended position among the library sets (1 = first) */
+/** v0.22 内置规则库: a built-in site category (GET /api/rule-library), used in rules like a rule set */
+export interface LibrarySet {
+  /** "builtin-ai": what RuleMatch.ruleSet holds */
+  name: string
+  label: string
+  desc: string
+  suggest: 'direct' | 'proxy' | 'block' | 'ai'
+  /** recommended position among the categories (1 = first) */
   order: number
-  suggest: 'direct' | 'proxy' | 'block'
-  /** Settings.ruleSets has a set of this name */
-  installed: boolean
+  /** community lists it is made of */
+  lists: string[]
+  /** all entries; own = how many of them we added to the lists */
+  count: number
+  own: number
+}
+
+/** v0.22 POST /api/rule-library/convert: switching a rule list from the old built-in sets */
+export interface LibraryConvertResult {
+  rules: LibraryNewRule[]
+  /** indices of old rules that cannot be converted and stay as they are */
+  skipped: number[]
+  /** sites whose exit changes (the server sends at most 2000; `changed` counts all) */
+  changes: LibraryChange[]
+  changed: number
+  checked: number
+}
+export interface LibraryNewRule {
+  /** index of the old rule whose exit it keeps */
+  from: number
+  /** '' for the user's own rules, 'geoip-cn' for 国内 IP */
+  category?: string
+  match: RuleMatch
+  note: string
+  enabled: boolean
+  target: string
+}
+export interface LibraryChange {
+  host: string
+  from: string
+  to: string
+  category?: string
+  /** named in one of the old built-in sets */
+  listed: boolean
 }
 
 export interface Rule {
@@ -149,6 +184,8 @@ export interface Rule {
   note: string
   /** v0.11, global rules only: 'pre' = 前置 (before device / profile rules); absent = 后置 */
   stage?: 'pre' | ''
+  /** v0.22, PUT /api/rules/global only (never stored): the global rule this one takes over from; whoever skips that one skips this one too */
+  replaces?: number
   /** v0.20, effective 规则方案 rules only (never stored): use the fastest of [outbound, ...backups] */
   fastest?: boolean
 }

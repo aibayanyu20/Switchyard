@@ -404,7 +404,7 @@ function valueList(key: string, a: AssistCtx, siblings: Record<string, string>):
   if (key === 'geoip')
     return Object.entries(GEOIP_LABELS).map(([value, label]) => ({ value, label }))
   if (key === 'ruleSet')
-    return a.ruleSets.map(value => ({ value, label: '我的规则集' }))
+    return a.ruleSets.map(value => ({ value, label: '规则集' }))
   const meta = COND_META[key as CondType]
   if (meta?.options)
     return meta.options.map(o => ({ value: o.value, label: o.label }))

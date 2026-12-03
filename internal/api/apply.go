@@ -29,7 +29,7 @@ type ApplyResult struct {
 
 // snapshot loads everything the compiler needs from the DB.
 func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
-	in := compiler.Input{ClashAPIListen: s.clash, ClashAPISecret: s.secret}
+	in := compiler.Input{ClashAPIListen: s.clash, ClashAPISecret: s.secret, RuleListDir: s.ruleListDir()}
 	var err error
 	if in.Settings, err = s.st.GetSettings(ctx); err != nil {
 		return in, err
