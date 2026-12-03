@@ -25,7 +25,7 @@ const (
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
 	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns`
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -67,12 +67,12 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 		inbounds           string
 		secrets            []byte
 		via                sql.NullInt64
-		info               string
+		info, nat          string
 	)
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
 		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
-		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS); err != nil {
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat); err != nil {
 		return r, err
 	}
 	if info != "" {
@@ -83,6 +83,12 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 	if inbounds != "" {
 		if err := json.Unmarshal([]byte(inbounds), &r.Inbounds); err != nil {
 			return r, fmt.Errorf("relay %d: inbounds: %w", r.ID, err)
+		}
+	}
+	r.NATPorts = []model.NATPort{}
+	if nat != "" {
+		if err := json.Unmarshal([]byte(nat), &r.NATPorts); err != nil {
+			return r, fmt.Errorf("relay %d: nat_ports: %w", r.ID, err)
 		}
 	}
 	if len(secrets) > 0 {
@@ -187,13 +193,13 @@ func (s *Store) createRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		res, err := tx.ExecContext(ctx, `INSERT INTO relays (name, host, ssh_port, ssh_user, auth_type, credentials,
 			host_key_fp, server_address, protocol, method, listen_port, psk, status, status_message, arch, os,
 			singbox_version, deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.Name, r.Host, r.SSHPort, r.SSHUser, string(r.AuthType), creds, r.HostKeyFingerprint, r.ServerAddress,
 			r.Protocol, r.Method, r.ListenPort, r.Key, string(r.Status), r.StatusMessage, r.Arch, r.OS,
 			r.SingBoxVersion, optTime(r.DeployedAt), optTime(r.LastCheckAt), delay, b2i(r.Enabled), t, t,
 			b2i(r.RoleRelay), inb, blobArg(r.InboundSecrets), relayArg(r.ViaRelayID), b2i(r.FirewallAuto),
-			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info), r.ExitDNS)
+			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info), r.ExitDNS, natJSON(r.NATPorts))
 		if err != nil {
 			return mapRelayFK(mapRelayUnique(err, r.Name), r.ViaRelayID)
 		}
@@ -243,6 +249,14 @@ func (s *Store) updateRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		return err
 	})
 	return result, err
+}
+
+func natJSON(l []model.NATPort) string {
+	if len(l) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(l)
+	return string(b)
 }
 
 func infoJSON(i model.ServerInfo) string {

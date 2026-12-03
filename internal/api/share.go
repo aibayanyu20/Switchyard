@@ -40,6 +40,7 @@ func ShareLinks(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets, na
 		return []shareLink{}, "服务器密钥不可用，请先重新部署"
 	}
 	host := r.DialAddress()
+	sp.Port = r.PublicPort(sp.Port)
 	hp := hostPortStr(host, sp.Port)
 	frag := "#" + url.PathEscape(name)
 	selfTLS := sp.Security == "tls" && sp.TLSMode != "acme"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { SshForm } from '@/utils/relay'
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue'
+import NatPortsField from '@/components/servers/NatPortsField.vue'
 import AdvancedSection from '@/components/ui/AdvancedSection.vue'
 import { feedback } from '@/utils/feedback'
 import { validateListenPort, validateServerAddress, validateSshHost, validateSshPort, validateSshUser } from '@/utils/relay'
@@ -33,7 +34,7 @@ const secretErr = computed(() => {
 const userErr = computed(() => validateSshUser(model.value.sshUser))
 const portErr = computed(() => validateSshPort(model.value.sshPort))
 const addrErr = computed(() => validateServerAddress(model.value.serverAddress))
-const listenErr = computed(() => validateListenPort(model.value.listenPort))
+const listenErr = computed(() => (model.value.nat ? '' : validateListenPort(model.value.listenPort)))
 
 const advanced = useTemplateRef<{ open: () => void }>('advanced')
 const nonRoot = computed(() => !!model.value.sshUser.trim() && model.value.sshUser.trim() !== 'root')
@@ -91,11 +92,11 @@ async function reveal(): Promise<boolean> {
   touched.value = { host: true, secret: true }
   await nextTick()
   const root = formEl.value?.$el
-  const item = root instanceof Element ? root.querySelector('.ant-form-item-has-error') : null
+  const item = root instanceof Element ? root.querySelector('.ant-form-item-has-error, .nat-problem') : null
   if (!item)
     return false
   item.scrollIntoView({ block: 'center', behavior: 'smooth' })
-  item.querySelector<HTMLElement>('input, textarea')?.focus({ preventScroll: true })
+  ;(item.matches('.nat-problem') ? item.parentElement! : item).querySelector<HTMLElement>('input, textarea')?.focus({ preventScroll: true })
   return true
 }
 defineExpose({ reveal })
@@ -119,13 +120,14 @@ const sudoInvalid = computed(() => props.errorCode === 'sudo_password' || props.
         <a-input v-model:value="model.name" placeholder="比如：香港 VPS" :maxlength="64" />
       </a-form-item>
       <div class="grid grid-cols-1 sm:grid-cols-[1fr_120px] gap-x-4">
-        <a-form-item label="服务器地址" required :validate-status="hostErr ? 'error' : undefined" :help="hostErr || undefined" :extra="hostErr ? undefined : 'VPS 的公网 IP 或域名，不要带端口'">
+        <a-form-item label="服务器地址" required :validate-status="hostErr ? 'error' : undefined" :help="hostErr || undefined" :extra="hostErr ? undefined : model.nat ? '服务商给你的域名或 IP，不要带端口' : 'VPS 的公网 IP 或域名，不要带端口'">
           <a-input v-model:value="model.host" class="mono" placeholder="例如：203.0.113.7" autofocus @blur="touched.host = true" @press-enter="submit" />
         </a-form-item>
-        <a-form-item label="SSH 端口" :validate-status="portErr ? 'error' : undefined" :help="portErr || undefined">
+        <a-form-item label="SSH 端口" :validate-status="portErr ? 'error' : undefined" :help="portErr || undefined" :extra="model.nat && !portErr ? '外网的 SSH 端口' : undefined">
           <a-input-number v-model:value="model.sshPort" :min="1" :max="65535" :precision="0" class="w-full!" />
         </a-form-item>
       </div>
+      <NatPortsField v-model:nat="model.nat" v-model:text="model.natText" :ssh-port="model.sshPort" :touched="touched.host" class="mb-5" />
       <a-form-item label="用户名" :validate-status="userErr ? 'error' : undefined" :help="userErr || undefined">
         <a-input v-model:value="model.sshUser" class="mono" placeholder="root" />
       </a-form-item>
@@ -163,7 +165,7 @@ const sudoInvalid = computed(() => props.errorCode === 'sudo_password' || props.
         <a-form-item label="入口地址" class="mb-0!" :validate-status="addrErr ? 'error' : undefined" :help="addrErr || '留空 = 服务器地址'">
           <a-input v-model:value="model.serverAddress" class="mono" placeholder="留空 = 服务器地址" />
         </a-form-item>
-        <a-form-item label="中转端口" class="mb-0!" :validate-status="listenErr ? 'error' : undefined" :help="listenErr || '留空 = 随机（20000–60000）'">
+        <a-form-item v-if="!model.nat" label="中转端口" class="mb-0!" :validate-status="listenErr ? 'error' : undefined" :help="listenErr || '留空 = 随机（20000–60000）'">
           <a-input-number v-model:value="model.listenPort" :min="1024" :max="65535" :precision="0" placeholder="随机" class="w-full!" />
         </a-form-item>
       </div>

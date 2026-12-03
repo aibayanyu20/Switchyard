@@ -47,6 +47,7 @@ type relayView struct {
 	ActiveJobID      *string `json:"activeJobId"`
 	// v0.9 我的服务器 (superset; /api/relays and /api/servers share it).
 	Inbounds           []inboundView `json:"inbounds"`
+	PublicListenPort   int           `json:"publicListenPort"` // v0.21: the port clients dial for listenPort
 	ViaRelayName       string        `json:"viaRelayName"`
 	SecurityGroupPorts string        `json:"securityGroupPorts"`
 	GeneratedNodeCount int           `json:"generatedNodeCount"`
@@ -527,9 +528,6 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 	if p != nil {
 		writeProblems(w, "中转机参数无效", p)
 		return
-	}
-	if rl.ListenPort == 0 && rl.RoleRelay {
-		rl.ListenPort = relay.RandomPort()
 	}
 	key, err := newRelayKey()
 	if err != nil {

@@ -77,6 +77,7 @@ type ServerConfig struct {
 	FirewallAuto     bool
 	ExitAllowPrivate bool
 	ExitDNS          string
+	NATPorts         []model.NATPort
 	// Secrets: nil = keep; otherwise the new sealed blob (empty slice = clear).
 	Secrets []byte
 	// ListenPort: nil = keep.
@@ -90,8 +91,8 @@ func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (
 		if err != nil {
 			return err
 		}
-		sets := []string{"role_relay=?", "inbounds=?", "via_relay_id=?", "firewall_auto=?", "exit_allow_private=?", "exit_dns=?", "updated_at=?"}
-		args := []any{b2i(c.RoleRelay), inb, relayArg(c.ViaRelayID), b2i(c.FirewallAuto), b2i(c.ExitAllowPrivate), c.ExitDNS, fmtTime(now())}
+		sets := []string{"role_relay=?", "inbounds=?", "via_relay_id=?", "firewall_auto=?", "exit_allow_private=?", "exit_dns=?", "nat_ports=?", "updated_at=?"}
+		args := []any{b2i(c.RoleRelay), inb, relayArg(c.ViaRelayID), b2i(c.FirewallAuto), b2i(c.ExitAllowPrivate), c.ExitDNS, natJSON(c.NATPorts), fmtTime(now())}
 		if c.Secrets != nil {
 			sets, args = append(sets, "inbound_secrets=?"), append(args, blobArg(c.Secrets))
 		}

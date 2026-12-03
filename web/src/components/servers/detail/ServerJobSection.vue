@@ -3,9 +3,11 @@ import type { Relay } from '@/api/types'
 import { computed, ref, toRef } from 'vue'
 import DeployProgress from '@/components/relays/DeployProgress.vue'
 import RelayJobPanel from '@/components/relays/RelayJobPanel.vue'
+import NatPortSelect from '@/components/servers/NatPortSelect.vue'
 import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
 import { formatTime } from '@/utils/format'
+import { isNat, MIN_RELAY_PORT } from '@/utils/natPorts'
 import { serverDeployLabel, serverJobTitle } from '@/utils/serverDetail'
 import { inboundLabel, isExitServer } from '@/utils/servers'
 
@@ -84,9 +86,12 @@ defineExpose({ start, mode })
             同时更换中转端口（当前 <span class="mono">{{ server.listenPort }}</span>）
           </a-checkbox>
           <div v-if="changePort" class="flex flex-wrap items-center gap-2">
-            <a-input-number v-model:value="port" :min="1024" :max="65535" :precision="0" placeholder="留空 = 随机" class="w-[180px]" />
+            <div v-if="isNat(server)" class="w-full max-w-[240px]">
+                <NatPortSelect :model-value="port ?? 0" :ports="server.natPorts ?? []" :ssh-port="server.sshPort" :min="MIN_RELAY_PORT" auto-text="自动换一个" aria-label="中转端口" @update:model-value="(v: number) => (port = v || null)" />
+              </div>
+              <a-input-number v-else v-model:value="port" :min="1024" :max="65535" :precision="0" placeholder="留空 = 随机" class="w-[180px]" />
             <span v-if="portProblem" class="text-sy-bad">{{ portProblem }}</span>
-            <span v-else class="text-sy-faint">换端口后要在云安全组放行新端口</span>
+            <span v-else class="text-sy-faint">{{ isNat(server) ? '换端口后要在服务商后台给新端口加 TCP 和 UDP 映射' : '换端口后要在云安全组放行新端口' }}</span>
           </div>
         </template>
       </div>

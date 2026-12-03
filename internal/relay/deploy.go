@@ -327,7 +327,7 @@ type DeployResult struct {
 type InboundResult struct {
 	Key     string `json:"key"`
 	Label   string `json:"label"`
-	Port    int    `json:"port"`
+	Port    int    `json:"port"` // the port clients dial (NAT machines: the public one)
 	NodeID  int64  `json:"nodeId"`
 	TCPOk   *bool  `json:"tcpOk"` // nil = UDP-only (not TCP-checkable)
 	DelayMs int    `json:"delayMs"`
@@ -446,11 +446,19 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	repicked := false
 	if pr.PortBusy {
 		if req.PortExplicit {
-			return res, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("端口 %d 已被其他程序占用", port), Hint: "点「换一个随机端口」重新部署"}
+			return res, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("端口 %d 已被其他程序占用", port), Hint: otherPortHint(r)}
 		}
 		found := false
+		cur := r
+		cur.ListenPort = port
 		for range 5 {
 			cand := RandomPort()
+			if r.IsNAT() {
+				if cand = nextNATPort(cur); cand == 0 {
+					break
+				}
+				cur.ListenPort = cand
+			}
 			if cand == 22 {
 				continue
 			}
@@ -464,7 +472,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 			}
 		}
 		if !found {
-			return res, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("端口 %d 已被其他程序占用", req.ListenPort), Hint: "点「换一个随机端口」重新部署"}
+			return res, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("端口 %d 已被其他程序占用", req.ListenPort), Hint: otherPortHint(r)}
 		}
 		repicked = true
 	}
@@ -580,7 +588,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 
 	// --- verify (a): TCP from the control plane
 	run.Begin(StepVerify, "正在从本机连接中转端口")
-	addr := net.JoinHostPort(r.DialAddress(), strconv.Itoa(port))
+	addr := net.JoinHostPort(r.DialAddress(), strconv.Itoa(r.PublicPort(port)))
 	dialTCP := req.DialTCP
 	if dialTCP == nil {
 		dialTCP = func(a string, t time.Duration) error {
@@ -593,6 +601,10 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	if err := dialTCP(addr, tcpVerifyWait); err != nil {
 		run.SetResult(res)
+		if r.IsNAT() {
+			return res, &Error{Code: CodeUnreachablePort, Msg: "服务已在中转机上运行，但本机连不上 " + addr + "。" + OpenPortsHint(res.Spec),
+				Hint: OpenPortsHint(res.Spec)}
+		}
 		return res, &Error{Code: CodeUnreachablePort,
 			Msg:  fmt.Sprintf("服务已在中转机上运行，但本机连不上 %s。多半是云服务商「安全组/防火墙」没有放行：请在云控制台放行 TCP 和 UDP 端口 %d", addr, port),
 			Hint: fmt.Sprintf("请在云服务商控制台的「安全组/防火墙」放行 TCP 和 UDP 端口 %d", port)}

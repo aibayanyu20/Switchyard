@@ -172,6 +172,9 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 	}
 	var msgs []string
 	taken := map[int]bool{spec.SSHPort: true}
+	for _, m := range spec.NATPorts {
+		taken[m.Local] = true // on a NAT machine pick() is for inner ports only
+	}
 	if spec.RoleRelay {
 		taken[spec.ListenPort] = true
 	}
@@ -205,11 +208,49 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 		}
 		return 0, &Error{Code: CodePortBusy, Msg: "找不到空闲端口", Hint: "请手动指定端口后重新部署"}
 	}
+	// pickPublic picks a port clients reach: any free one, or on a NAT
+	// machine a free forwarded one >= lo.
+	tried := map[int]bool{}
+	pickPublic := func(lo int) (int, error) {
+		if !spec.IsNAT() {
+			return pick()
+		}
+		if spec.RoleRelay {
+			tried[spec.ListenPort] = true
+		}
+		for _, sp := range spec.Inbounds {
+			tried[sp.Port], tried[sp.InnerPort] = true, true
+		}
+		for {
+			var cands []int
+			for _, m := range spec.NATPorts {
+				if len(cands) < 16 && m.Local >= lo && !tried[m.Local] && natUsable(*spec, m) {
+					cands = append(cands, m.Local)
+				}
+			}
+			if len(cands) == 0 {
+				return 0, &Error{Code: CodePortBusy, Msg: "可用端口都被占用了",
+					Hint: "请停掉服务器上占用端口的程序，或者在「NAT 端口」里多填几个端口后重新部署"}
+			}
+			out, _, _, err := runRoot(ctx, ex, portsBusyScript(cands), nil, stepTimeout)
+			if err != nil {
+				return 0, err
+			}
+			kv := parseKV(out)
+			for _, c := range cands {
+				n := strconv.Itoa(c)
+				if kv["busy_tcp_"+n] != "1" && kv["busy_udp_"+n] != "1" {
+					return c, nil
+				}
+				tried[c] = true
+			}
+		}
+	}
 	if spec.RoleRelay && pr.PortBusy {
 		if portExplicit {
-			return nil, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("中转端口 %d 已被其他程序占用", spec.ListenPort), Hint: "点「换一个随机端口」重新部署"}
+			return nil, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("中转端口 %d 已被其他程序占用", spec.ListenPort), Hint: otherPortHint(*spec)}
 		}
-		c, err := pick()
+		c, err := pickPublic(minRelayPort)
 		if err != nil {
 			return nil, err
 		}
@@ -239,7 +280,7 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 			return nil, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("%s 的端口 %d 已被服务器上其他程序占用", InboundLabel(*sp), sp.Port),
 				Hint: "请在「出口协议」里换一个端口，或者停掉占用这个端口的程序"}
 		}
-		c, err := pick()
+		c, err := pickPublic(1)
 		if err != nil {
 			return nil, err
 		}
@@ -335,7 +376,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	warns = append(warns, changes...)
 	if pr.Firewall == "iptables-drop" {
-		warns = append(warns, "检测到 iptables 默认拒绝入站，部署后请手动放行："+SecurityGroupText(spec))
+		warns = append(warns, "检测到 iptables 默认拒绝入站，部署后请手动放行："+fmtPorts(ServerPorts(spec)))
 	}
 	if targets := realityTargets(spec); len(targets) > 0 {
 		rr, err := RealityProbe(ctx, ex, targets)
@@ -468,7 +509,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 
 	// --- firewall (never fatal)
 	set := ServerPorts(spec)
-	sg := SecurityGroupText(spec)
+	sg := fmtPorts(set) // the host firewall filters local ports
 	run.Begin(StepFirewall, "")
 	switch {
 	case !spec.FirewallAuto:
@@ -543,7 +584,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		if v, ok := tcpRes[port]; ok {
 			return v
 		}
-		ok := dialTCP(net.JoinHostPort(host, strconv.Itoa(port)), tcpVerifyWait) == nil
+		ok := dialTCP(net.JoinHostPort(host, strconv.Itoa(spec.PublicPort(port))), tcpVerifyWait) == nil
 		tcpRes[port] = ok
 		anyTCP = anyTCP || ok
 		return ok
@@ -552,7 +593,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		res.TCPOk = tcpCheck(spec.ListenPort)
 	}
 	for _, sp := range SortedInbounds(spec) {
-		ir := InboundResult{Key: sp.Key, Label: InboundLabel(sp), Port: sp.Port, NodeID: nodeIDs[sp.Key], DelayMs: -1}
+		ir := InboundResult{Key: sp.Key, Label: InboundLabel(sp), Port: spec.PublicPort(sp.Port), NodeID: nodeIDs[sp.Key], DelayMs: -1}
 		if L4Of(sp).TCP {
 			v := tcpCheck(sp.Port)
 			ir.TCPOk = &v
@@ -590,7 +631,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	switch {
 	case skipped:
 		if !anyTCP && hasTCPInbound(spec) {
-			return res, unreachableErr(spec, sg)
+			return res, unreachableErr(spec)
 		}
 		run.End(StepVerify, StepWarn, "端口可连接；sing-box 未运行，跳过测速")
 	case okCount == total:
@@ -599,19 +640,19 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		run.End(StepVerify, StepWarn, fmt.Sprintf("%d/%d 个协议可用（不可用的请看下方说明）", okCount, total))
 	case spec.ViaRelayID != nil && anyTCP:
 		return res, &Error{Code: CodeChainUnreachable, Msg: "本机可以直连这台出口服务器，但经过中转机就连不上",
-			Hint: fmt.Sprintf("中转机连不上这台出口服务器，请检查出口服务器的安全组是否允许中转机 IP（%s）访问：%s", req.ViaRelayHost, sg)}
+			Hint: fmt.Sprintf("中转机连不上这台出口服务器，请检查出口服务器的安全组是否允许中转机 IP（%s）访问：%s", req.ViaRelayHost, SecurityGroupText(spec))}
 	case !anyTCP:
-		return res, unreachableErr(spec, sg)
+		return res, unreachableErr(spec)
 	default:
 		run.End(StepVerify, StepWarn, fmt.Sprintf("端口可以连接，但 %d 个协议测速都失败了：服务器可能无法访问外网，或时间不准", total))
 	}
 	return res, nil
 }
 
-func unreachableErr(spec model.Relay, sg string) *Error {
+func unreachableErr(spec model.Relay) *Error {
 	return &Error{Code: CodeUnreachablePort,
 		Msg:  "服务已在服务器上运行，但从这里连不上",
-		Hint: "服务已在服务器上运行，但从这里连不上。请到云厂商控制台的「安全组/防火墙」放行：" + sg}
+		Hint: "服务已在服务器上运行，但从这里连不上。" + OpenPortsHint(spec)}
 }
 
 func hasTCPInbound(r model.Relay) bool {

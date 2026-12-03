@@ -305,6 +305,8 @@ func SpecHash(r model.Relay) string {
 		// them. Relay-only outbounds are compiled from the record.
 		Dial string `json:"d,omitempty"`
 		Host string `json:"h,omitempty"`
+		// The public ports baked into the nodes (NAT machines, where they differ).
+		Public map[int]int `json:"q,omitempty"`
 	}
 	in := SortedInbounds(r)
 	for i := range in {
@@ -314,6 +316,14 @@ func SpecHash(r model.Relay) string {
 	if len(in) > 0 {
 		x.Dial, x.Host = r.DialAddress(), r.Host
 		x.ExitDNS = r.ExitDNS
+		for _, sp := range in {
+			if p := r.PublicPort(sp.Port); p != sp.Port {
+				if x.Public == nil {
+					x.Public = map[int]int{}
+				}
+				x.Public[sp.Port] = p
+			}
+		}
 	}
 	if r.RoleRelay {
 		x.ListenPort = r.ListenPort
@@ -370,6 +380,7 @@ func ClientOutbound(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets
 		return nil, nil, errMissing(sp)
 	}
 	addr := r.DialAddress()
+	sp.Port = r.PublicPort(sp.Port)
 	o := obj{"type": sp.Protocol, "server": addr, "server_port": sp.Port}
 	var wrapper obj
 	var err error

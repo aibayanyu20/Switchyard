@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { Relay } from '@/api/types'
 import { computed, ref, watch } from 'vue'
+import NatPortSelect from '@/components/servers/NatPortSelect.vue'
 import ResponsiveDialog from '@/components/ui/ResponsiveDialog.vue'
+import { isNat, MIN_RELAY_PORT } from '@/utils/natPorts'
 import RelayJobPanel from './RelayJobPanel.vue'
 
 /** 重新部署 / 升级 / 卸载 from a relay card. Uninstall asks for confirmation first. */
@@ -59,9 +61,12 @@ const listenPort = computed(() => (changePort.value ? (port.value ?? 0) : undefi
               同时更换中转端口（当前 <span class="mono">{{ relay.listenPort }}</span>）
             </a-checkbox>
             <div v-if="changePort" class="flex flex-wrap items-center gap-2">
-              <a-input-number v-model:value="port" :min="1024" :max="65535" :precision="0" placeholder="留空 = 随机" class="w-[180px]" />
+              <div v-if="isNat(relay)" class="w-full max-w-[240px]">
+                <NatPortSelect :model-value="port ?? 0" :ports="relay.natPorts ?? []" :ssh-port="relay.sshPort" :min="MIN_RELAY_PORT" auto-text="自动换一个" aria-label="中转端口" @update:model-value="(v: number) => (port = v || null)" />
+              </div>
+              <a-input-number v-else v-model:value="port" :min="1024" :max="65535" :precision="0" placeholder="留空 = 随机" class="w-[180px]" />
               <span v-if="portProblem" class="color-ant-error text-body-sm">{{ portProblem }}</span>
-              <span v-else class="color-ant-text-tertiary text-body-sm">换端口后要在云安全组放行新端口</span>
+              <span v-else class="color-ant-text-tertiary text-body-sm">{{ isNat(relay) ? '换端口后要在服务商后台给新端口加 TCP 和 UDP 映射' : '换端口后要在云安全组放行新端口' }}</span>
             </div>
           </div>
         </template>

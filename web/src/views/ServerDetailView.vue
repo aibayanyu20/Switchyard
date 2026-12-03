@@ -11,6 +11,8 @@ import WizardNodesStep from '@/components/relays/WizardNodesStep.vue'
 import AdoptLegacyModal from '@/components/servers/AdoptLegacyModal.vue'
 import ExitDnsField from '@/components/servers/ExitDnsField.vue'
 import GeneratedNodesList from '@/components/servers/GeneratedNodesList.vue'
+import NatMappings from '@/components/servers/NatMappings.vue'
+import NatPortsField from '@/components/servers/NatPortsField.vue'
 import ProtocolsEditor from '@/components/servers/detail/ProtocolsEditor.vue'
 import ServerJobSection from '@/components/servers/detail/ServerJobSection.vue'
 import ServerDeleteModal from '@/components/servers/ServerDeleteModal.vue'
@@ -30,6 +32,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { exitDnsLabel } from '@/utils/exitDns'
 import { feedback } from '@/utils/feedback'
+import { formatNatPorts, isNat, natPortsTextProblem, parseNatPorts, serverNatMappings } from '@/utils/natPorts'
 import { formatTime } from '@/utils/format'
 import { formatFingerprint, nodesViaRelay, relayCardState, relayDisplayAddress } from '@/utils/relay'
 import { sectionFromQuery, serverDeployLabel, serverTestMessage } from '@/utils/serverDetail'
@@ -136,6 +139,26 @@ async function saveDns() {
     dnsDraft.value = v
 }
 
+// ---- NAT 端口 (v0.21) ----
+const natOn = ref(false)
+const natText = ref('')
+const natValue = computed(() => (natOn.value ? parseNatPorts(natText.value).ports : []))
+const natProblem = computed(() => (natOn.value && s.value ? natPortsTextProblem(natText.value, s.value.sshPort) : ''))
+const natDirty = computed(() => !!s.value && (natOn.value !== isNat(s.value) || (natOn.value && (!!natProblem.value || formatNatPorts(natValue.value) !== formatNatPorts(s.value.natPorts)))))
+function resetNat() {
+  natOn.value = isNat(s.value)
+  natText.value = formatNatPorts(s.value?.natPorts)
+}
+async function saveNat() {
+  if (natProblem.value)
+    return
+  await patch('nat', { natPorts: natValue.value })
+  if (!error.value) {
+    resetNat()
+    void nodesStore.load()
+  }
+}
+
 // ---- 套餐与流量: 购买与到期 (v0.11) ----
 const infoDraft = ref<ServerInfo>(emptyServerInfo())
 const infoSaved = ref(false)
@@ -219,6 +242,7 @@ watch([() => props.id, () => !!s.value], ([id, has], old) => {
   if (!has || (old && old[0] === id && old[1]))
     return
   dnsDraft.value = s.value?.exitDns ?? ''
+  resetNat()
   resetInfo()
   infoSaved.value = false
   void loadQuota(id)
@@ -351,7 +375,7 @@ watch(s, (v) => {
 }, { immediate: true })
 
 // ---- leave guard ----
-const dirty = computed(() => (editingProtocols.value && !!protocolsEditor.value?.dirty) || infoDirty.value || dnsDirty.value || quotaDirty.value)
+const dirty = computed(() => (editingProtocols.value && !!protocolsEditor.value?.dirty) || infoDirty.value || dnsDirty.value || natDirty.value || quotaDirty.value)
 const { confirmDiscard } = useLeaveGuard(dirty)
 async function cancelProtocols() {
   if (protocolsEditor.value?.dirty && !(await confirmDiscard()))
@@ -536,7 +560,13 @@ async function cancelProtocols() {
                 {{ s.deployedAt ? formatTime(s.deployedAt) : '未部署' }}
               </a-descriptions-item>
             </a-descriptions>
-            <a-alert v-if="s.securityGroupPorts" type="info" show-icon class="mt-3" :title="securityGroupAlert(s.securityGroupPorts)" />
+            <div v-if="isNat(s)" class="grid gap-2 mt-3">
+              <div class="text-body font-500">
+                服务商后台要有这些端口映射
+              </div>
+              <NatMappings :rows="serverNatMappings(s)" />
+            </div>
+            <a-alert v-else-if="s.securityGroupPorts" type="info" show-icon class="mt-3" :title="securityGroupAlert(s.securityGroupPorts)" />
           </SectionCard>
 
           <!-- 设置 -->
@@ -563,6 +593,25 @@ async function cancelProtocols() {
                   </div>
                 </div>
                 <a-switch :checked="!!s.exitAllowPrivate" :loading="busy === 'priv'" aria-label="允许访问服务器所在的内网" @change="(v: any) => patch('priv', { exitAllowPrivate: !!v })" />
+              </div>
+              <div class="grid gap-2">
+                <NatPortsField v-model:nat="natOn" v-model:text="natText" :ssh-port="s.sshPort" :disabled="busy === 'nat' || editingProtocols || busyJob" touched />
+                <div v-if="editingProtocols" class="text-caption text-sy-muted">
+                  正在修改协议，先保存或取消后再改端口
+                </div>
+                <template v-else-if="natDirty">
+                  <div class="text-caption text-sy-muted">
+                    保存后，不在可用端口里的协议会自动换到可用端口，然后需要重新部署。
+                  </div>
+                  <div class="sy-row gap-2">
+                    <a-button type="primary" size="small" :loading="busy === 'nat'" :disabled="!!natProblem || busyJob" @click="saveNat">
+                      保存
+                    </a-button>
+                    <a-button size="small" :disabled="busy === 'nat'" @click="resetNat">
+                      撤销修改
+                    </a-button>
+                  </div>
+                </template>
               </div>
               <div v-if="exit" class="grid gap-2">
                 <div class="min-w-0">

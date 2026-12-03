@@ -203,6 +203,9 @@ var migrations = []string{
 	// v0.20: the 规则方案 of a device (NULL = none). Deleting a profile a
 	// device uses is refused (DeleteRuleProfile).
 	`ALTER TABLE devices ADD COLUMN rule_profile_id INTEGER;`,
+	// v0.21: forwarded ports of a NAT machine, a JSON array of model.NATPort
+	// ("[]" = a normal server).
+	`ALTER TABLE relays ADD COLUMN nat_ports TEXT NOT NULL DEFAULT '[]';`,
 }
 
 const (

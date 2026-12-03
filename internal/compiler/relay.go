@@ -52,7 +52,7 @@ func relayOutbound(r model.Relay) (json.RawMessage, error) {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(sbRelayOutbound{Type: "shadowsocks", Tag: relayTag(r.ID), Server: addr,
-		ServerPort: r.ListenPort, Method: r.Method, Password: r.Key}); err != nil {
+		ServerPort: r.PublicPort(r.ListenPort), Method: r.Method, Password: r.Key}); err != nil {
 		return nil, err
 	}
 	return json.RawMessage(bytes.TrimSpace(b.Bytes())), nil

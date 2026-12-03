@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import type { InboundInput, ServerPortState } from '@/api/types'
+import type { InboundInput, NatPort, ServerPortState } from '@/api/types'
 import { computed, ref, watch } from 'vue'
+import { MIN_RELAY_PORT, natMappings, natPortProblems, natRelayProblem } from '@/utils/natPorts'
 import { firewallLabel } from '@/utils/relay'
 import { formatPorts, inboundLabel, l4Text, portBusyText, portCheckSummary, portProblems, securityGroupAlert, serverPortSet } from '@/utils/servers'
+import NatMappings from './NatMappings.vue'
+import NatPortSelect from './NatPortSelect.vue'
 
 /**
  * 端口与防火墙: one row per protocol (端口 editable, TCP/UDP shown), live per-L4 conflicts and
@@ -24,13 +27,23 @@ const props = withDefaults(defineProps<{
   oursFree?: boolean
   /** show 「检查端口是否被占用」 (the parent handles @recheck by probing the server) */
   canRecheck?: boolean
-}>(), { labels: () => [], sshPort: 22, relayPort: null, roleRelay: false, firewall: '', portStates: () => [], rechecking: false, oursFree: true, canRecheck: true })
+  /** NAT machine: the forwarded ports; the parent fills the specs (assignNatPorts) */
+  natPorts?: NatPort[]
+  /** NAT machine: the relay port can be chosen here (@update:relay-port) */
+  relayPortEditable?: boolean
+}>(), { labels: () => [], sshPort: 22, relayPort: null, roleRelay: false, firewall: '', portStates: () => [], rechecking: false, oursFree: true, canRecheck: true, natPorts: () => [], relayPortEditable: false })
 const firewallAuto = defineModel<boolean>('firewallAuto', { default: true })
 const exitAllowPrivate = defineModel<boolean>('exitAllowPrivate', { default: false })
-const emit = defineEmits<{ recheck: [] }>()
+const emit = defineEmits<{ 'recheck': [], 'update:relayPort': [port: number] }>()
 
 const nameOf = (s: InboundInput, i: number) => props.labels[i] || inboundLabel({ protocol: s.protocol ?? 'vless', security: s.security, method: s.method, transport: s.transport })
-const problems = computed(() => portProblems(props.specs.map((s, i) => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: nameOf(s, i) })), {
+const nat = computed(() => props.natPorts.length > 0)
+const natCtx = computed(() => ({ ports: props.natPorts, sshPort: props.sshPort, roleRelay: props.roleRelay, relayPort: props.relayPort }))
+const relayProblem = computed(() => (nat.value ? natRelayProblem(natCtx.value) : ''))
+const mappings = computed(() => (nat.value
+  ? natMappings(props.natPorts, { roleRelay: props.roleRelay, listenPort: props.relayPort, inbounds: props.specs.map((s, i) => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: nameOf(s, i) })) })
+  : []))
+const problems = computed(() => nat.value ? natPortProblems(props.specs, props.specs.map(nameOf), natCtx.value) : portProblems(props.specs.map((s, i) => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: nameOf(s, i) })), {
   sshPort: props.sshPort,
   relayPort: props.roleRelay ? props.relayPort : null,
 }))
@@ -39,8 +52,8 @@ const sgText = computed(() => formatPorts(serverPortSet({
   listenPort: props.relayPort,
   inbounds: props.specs.map(s => ({ port: s.port ?? 0, protocol: s.protocol ?? 'vless' })),
 })))
-const hasAuto = computed(() => props.specs.some(s => !s.port) || (props.roleRelay && !props.relayPort))
-const lowPort = computed(() => props.specs.some(s => s.port && s.port < 1024))
+const hasAuto = computed(() => !nat.value && (props.specs.some(s => !s.port) || (props.roleRelay && !props.relayPort)))
+const lowPort = computed(() => !nat.value && props.specs.some(s => s.port && s.port < 1024))
 // 'unknown' = an existing server (not probed here): offer the toggle anyway
 const hasFirewall = computed(() => props.firewall === 'ufw' || props.firewall === 'firewalld' || props.firewall === 'unknown')
 const fwName = computed(() => (props.firewall === 'unknown' ? 'ufw/firewalld' : props.firewall))
@@ -69,7 +82,7 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
 
 <template>
   <div class="grid gap-4">
-    <div class="sy-pf" role="table" aria-label="协议端口">
+    <div class="sy-pf" :class="{ 'sy-pf--nat': nat }" role="table" aria-label="协议端口">
       <div class="sy-pf-row sy-pf-headrow" role="row">
         <span role="columnheader">协议</span>
         <span role="columnheader">端口</span>
@@ -78,7 +91,17 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
       <div v-for="(s, i) in specs" :key="i" class="sy-pf-row" role="row">
         <span role="cell" class="font-500 min-w-0 truncate">{{ nameOf(s, i) }}</span>
         <span role="cell" class="min-w-0">
+          <NatPortSelect
+            v-if="nat"
+            :model-value="s.port ?? 0"
+            :ports="natPorts"
+            :ssh-port="sshPort"
+            :status="problems[i] ? 'error' : undefined"
+            :aria-label="`${labels[i] || s.protocol} 端口`"
+            @update:model-value="(v: number) => setPort(s, v)"
+          />
           <a-input-number
+            v-else
             :value="s.port || null"
             :min="1"
             :max="65535"
@@ -99,8 +122,22 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
       </div>
       <div v-if="roleRelay" class="sy-pf-row" role="row">
         <span role="cell" class="font-500">中转（SS2022）</span>
-        <span role="cell" class="mono text-body-sm">{{ relayPort || '自动' }}</span>
+        <span v-if="nat && relayPortEditable" role="cell" class="min-w-0">
+          <NatPortSelect
+            :model-value="relayPort ?? 0"
+            :ports="natPorts"
+            :ssh-port="sshPort"
+            :min="MIN_RELAY_PORT"
+            :status="relayProblem ? 'error' : undefined"
+            aria-label="中转端口"
+            @update:model-value="(v: number) => emit('update:relayPort', v)"
+          />
+        </span>
+        <span v-else role="cell" class="mono text-body-sm">{{ relayPort || '自动' }}</span>
         <span role="cell" class="mono text-body-sm text-sy-muted">TCP+UDP</span>
+        <div v-if="relayProblem" class="sy-pf-msg text-sy-bad" role="cell">
+          {{ relayProblem }}
+        </div>
       </div>
     </div>
     <div class="flex flex-wrap items-center gap-2 text-caption text-sy-faint">
@@ -112,6 +149,13 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
       <span v-if="summary" role="status" :class="summary.ok ? 'text-sy-ok' : 'text-sy-warn'">{{ summary.text }}</span>
       <span v-else-if="showSummary && !rechecking && !portStates.length" role="status">只能检查已经填好的端口；「自动」端口部署时会自动选空闲的。</span>
     </div>
+
+    <section v-if="nat && mappings.length" class="grid gap-2 min-w-0" aria-label="要添加的端口映射">
+      <div class="text-body font-500">
+        在服务商后台添加这些端口映射
+      </div>
+      <NatMappings :rows="mappings" />
+    </section>
 
     <div v-if="hasFirewall" class="sy-pf-fw">
       <a-switch v-model:checked="firewallAuto" aria-label="自动放行端口" />
@@ -125,7 +169,7 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
       </div>
     </div>
 
-    <a-alert type="warning" show-icon>
+    <a-alert v-if="!nat" type="warning" show-icon>
       <template #title>
         <span class="text-body-sm">{{ securityGroupAlert(sgText) }}</span>
       </template>
@@ -156,6 +200,7 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
   border-top: 1px solid var(--sy-line);
 }
 .sy-pf-row:first-child { border-top: 0; }
+.sy-pf--nat .sy-pf-row { grid-template-columns: minmax(0, 1fr) minmax(132px, 210px) 72px; }
 .sy-pf-headrow {
   background: var(--sy-sunken);
   font-size: 12px;
@@ -174,6 +219,6 @@ defineExpose({ hasProblems: computed(() => problems.value.some(Boolean)) })
   background: var(--sy-sunken);
 }
 @media (max-width: 400px) {
-  .sy-pf-row { grid-template-columns: minmax(0, 1fr) 124px 56px; gap: 4px 8px; padding: 8px; }
+  .sy-pf-row, .sy-pf--nat .sy-pf-row { grid-template-columns: minmax(0, 1fr) 124px 56px; gap: 4px 8px; padding: 8px; }
 }
 </style>

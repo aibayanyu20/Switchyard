@@ -7,6 +7,7 @@ import { ApiError, serversApi } from '@/api'
 import { useServerCatalog } from '@/composables/useServerCatalog'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
+import { assignNatPorts, isNat, natPortProblems } from '@/utils/natPorts'
 import { followOutside, protocolsSnapshot, protocolsUpdateBody } from '@/utils/serverDetail'
 import { catalogIdOf, cloneSpec, hasRelayRole, portProblems, serverErrorHelp, specProblems, toInboundInput } from '@/utils/servers'
 import PortFirewallStep from '../PortFirewallStep.vue'
@@ -68,12 +69,25 @@ watch(() => [props.server.firewallAuto ?? true, props.server.exitAllowPrivate ??
 
 const relayRole = computed(() => hasRelayRole(props.server) && props.server.roleRelay !== false)
 const labels = computed(() => [...rows.value.filter(r => !r.removed).map(r => r.label), ...Object.keys(added.value).map(id => cat.byId(id)?.short ?? id)])
+const natCtx = computed(() => ({ ports: props.server.natPorts ?? [], sshPort: props.server.sshPort, roleRelay: relayRole.value, relayPort: props.server.listenPort }))
+// NAT machine: an added protocol takes a forwarded port right away (shown in the port table below)
+watch(() => (isNat(props.server) ? JSON.stringify([natCtx.value, finalSpecs.value.map(s => [s.protocol, s.port, s.security, s.tlsMode])]) : ''), (k) => {
+  if (!k)
+    return
+  const a = assignNatPorts(finalSpecs.value, natCtx.value)
+  finalSpecs.value.forEach((s, i) => {
+    if ((s.port ?? 0) !== a.ports[i]) {
+      s.port = a.ports[i]!
+      s.portAuto = !s.port
+    }
+  })
+}, { immediate: true })
 const problems = computed(() => {
   const out = finalSpecs.value.flatMap(s => specProblems(s))
-  out.push(...portProblems(finalSpecs.value.map((s, i) => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: labels.value[i] })), {
+  out.push(...(isNat(props.server) ? natPortProblems(finalSpecs.value, labels.value, natCtx.value) : portProblems(finalSpecs.value.map((s, i) => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: labels.value[i] })), {
     sshPort: props.server.sshPort,
     relayPort: relayRole.value ? props.server.listenPort : null,
-  }).filter(Boolean))
+  })).filter(Boolean))
   if (!finalSpecs.value.length && !relayRole.value)
     out.push('至少保留一个协议（或在「中转」里开启中转功能）')
   return out
@@ -197,6 +211,7 @@ defineExpose({ dirty })
         :role-relay="relayRole"
         firewall="unknown"
         :can-recheck="false"
+        :nat-ports="server.natPorts ?? []"
       />
     </section>
 

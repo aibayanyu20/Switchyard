@@ -23,7 +23,7 @@ const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
   return {
     key: ib.key,
     label: ib.label,
-    port: ib.port,
+    port: ib.publicPort || ib.port,
     l4: ib.l4.map(x => x.toUpperCase()).join('+'),
     nodeId: ib.nodeId,
     nodeName: node?.name ?? ib.nodeName,

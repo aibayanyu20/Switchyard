@@ -444,13 +444,14 @@ export function shareWarnings(links: readonly ShareLink[], top?: string): string
 }
 
 /** Display address of an exit server ("203.0.113.7"; the relay port is added when it relays). */
-export function serverDisplayAddress(r: Pick<Relay, 'host' | 'serverAddress' | 'listenPort' | 'roleRelay' | 'inbounds'>): string {
+export function serverDisplayAddress(r: Pick<Relay, 'host' | 'serverAddress' | 'listenPort' | 'publicListenPort' | 'roleRelay' | 'inbounds'>): string {
   const h = r.serverAddress || r.host
   if (isExitServer(r) && !hasRelayRole(r))
     return h
   if (!r.listenPort)
     return h
-  return h.includes(':') ? `[${h}]:${r.listenPort}` : `${h}:${r.listenPort}`
+  const p = r.publicListenPort || r.listenPort
+  return h.includes(':') ? `[${h}]:${p}` : `${h}:${p}`
 }
 
 // ---- v0.10 接管旧安装 ----

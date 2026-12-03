@@ -83,7 +83,7 @@ test('rule-set builder allows more than MAX_CHILDREN top-level groups', () => {
 test('AddServerWizard: stale newRelay is not reused or deployed', () => {
   const src = readFileSync(new URL('../src/components/servers/AddServerWizard.vue', import.meta.url), 'utf8')
   // reuse only for the same host / port
-  assert.match(src, /prev\.host === rf\.host\.trim\(\) && prev\.sshPort === rf\.sshPort/)
+  assert.match(src, /r\.host === relayForm\.value\.host\.trim\(\) && r\.sshPort === relayForm\.value\.sshPort/)
   assert.doesNotMatch(src, /if \(!newRelay\.value\) \{/)
   // relayReady / liveRelay keyed on the relay used by this attempt
   assert.match(src, /via === newRelay\.value\.id/)

@@ -831,6 +831,17 @@ export interface Relay {
   generatedNodeCount?: number
   /** v0.11 我的服务器 bookkeeping (never affects deploys) */
   info?: ServerInfo
+  // ---- v0.21 NAT machines ----
+  /** forwarded ports; empty = a normal server */
+  natPorts?: NatPort[]
+  /** the port clients dial for listenPort (the same one unless NAT) */
+  publicListenPort?: number
+}
+
+/** One forwarded port of a NAT machine: clients dial `public`, the server listens on `local`. */
+export interface NatPort {
+  public: number
+  local: number
 }
 
 /** write-only; never returned by the server */
@@ -916,6 +927,8 @@ export interface RelayCreateInput {
   enabled: boolean
   saveCredentials: boolean
   credentials?: RelayCredentials
+  /** v0.21 NAT machine: forwarded ports ([] = normal) */
+  natPorts?: NatPort[]
 }
 
 /** PUT /api/relays/{id}: every field optional (absent = keep); listenPort is not accepted */
@@ -930,6 +943,8 @@ export interface RelayUpdateInput {
   hostKeyFingerprint?: string
   saveCredentials?: boolean
   credentials?: RelayCredentials
+  /** v0.21 NAT machine: forwarded ports ([] = normal) */
+  natPorts?: NatPort[]
 }
 
 export type RelayBinarySource = 'auto' | 'local' | 'remote'
@@ -1093,6 +1108,8 @@ export interface InboundInput extends Partial<InboundSpec> {
 
 export interface ServerInboundView extends InboundSpec {
   key: string
+  /** v0.21: the port clients dial (the same as port unless NAT) */
+  publicPort?: number
   label: string
   nodeId: number | null
   nodeName: string

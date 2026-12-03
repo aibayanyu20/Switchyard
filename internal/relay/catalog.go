@@ -242,7 +242,12 @@ func ServerPorts(r model.Relay) []PortL4 {
 }
 
 // SecurityGroupText is the "TCP 443、UDP 443" list for the security-group hint.
-func SecurityGroupText(r model.Relay) string { return fmtPorts(ServerPorts(r)) }
+func SecurityGroupText(r model.Relay) string {
+	if r.IsNAT() {
+		return natPortsText(r)
+	}
+	return fmtPorts(ServerPorts(r))
+}
 
 var (
 	reInboundKey = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -668,17 +673,27 @@ func ValidateServer(r model.Relay, naive bool) []string {
 		claim(r.ListenPort, false, "中转")
 		claim(r.ListenPort, true, "中转")
 	}
+	if r.IsNAT() {
+		p = append(p, validateNAT(r)...)
+	}
 	for _, sp := range r.Inbounds {
-		p = append(p, ValidateInbound(sp, naive)...)
+		c := sp
+		if r.IsNAT() && (c.Port == 0 || c.TLSMode == "acme") {
+			c.Port = 443 // validateNAT reports missing and certificate ports in its own words
+		}
+		p = append(p, ValidateInbound(c, naive)...)
 		if keys[sp.Key] {
 			p = append(p, fmt.Sprintf("协议标识 %q 重复", sp.Key))
 		}
 		keys[sp.Key] = true
-		if sp.Port == r.SSHPort {
+		if !r.IsNAT() && sp.Port == r.SSHPort {
 			p = append(p, fmt.Sprintf("%s：端口 %d 是 SSH 端口，请换一个", InboundLabel(sp), sp.Port))
 		}
 		l4 := L4Of(sp)
 		who := InboundLabel(sp)
+		if sp.Port == 0 {
+			continue
+		}
 		if l4.TCP {
 			claim(sp.Port, false, who)
 		}
@@ -741,8 +756,17 @@ func defaultKeyBase(sp model.InboundSpec) string {
 // AssignPorts gives every spec with Port 0 a random free port (PortAuto)
 // not colliding with taken ports, the SSH port or the relay port, and
 // picks a shadowtls InnerPort when missing.
+//
+// On a NAT machine the ports (the relay port included) come from NATPorts
+// and stay 0 when none is left.
 func AssignPorts(r *model.Relay) {
 	taken := map[int]bool{r.SSHPort: true}
+	if r.IsNAT() {
+		assignNATPorts(r)
+		for _, m := range r.NATPorts {
+			taken[m.Local] = true // inner ports must not use up a forwarded one
+		}
+	}
 	if r.RoleRelay && r.ListenPort > 0 {
 		taken[r.ListenPort] = true
 	}
@@ -766,12 +790,12 @@ func AssignPorts(r *model.Relay) {
 	}
 	for i := range r.Inbounds {
 		sp := &r.Inbounds[i]
-		if sp.Port == 0 && sp.TLSMode == "acme" && !taken[443] {
+		if sp.Port == 0 && sp.TLSMode == "acme" && !taken[443] && !r.IsNAT() {
 			// ACME needs TCP 443 (see ValidateInbound).
 			taken[443] = true
 			sp.Port, sp.PortAuto = 443, false
 		}
-		if sp.Port == 0 {
+		if sp.Port == 0 && !r.IsNAT() {
 			sp.Port, sp.PortAuto = pick(), true
 		}
 		if sp.Protocol == "shadowtls" && sp.InnerPort == 0 {

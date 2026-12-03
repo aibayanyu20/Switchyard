@@ -5,8 +5,10 @@ import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ApiError, relaysApi } from '@/api'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
+import NatMappings from '@/components/servers/NatMappings.vue'
 import WizardShell from '@/components/ui/WizardShell.vue'
-import { credentialsOf, emptySshForm, sshFormProblem } from '@/utils/relay'
+import { assignNatPorts, natPublic, natRelayProblem } from '@/utils/natPorts'
+import { credentialsOf, emptySshForm, natPortsOf, sshFormProblem } from '@/utils/relay'
 import RelayErrorAlert from './RelayErrorAlert.vue'
 import RelayJobPanel from './RelayJobPanel.vue'
 import WizardCheckStep from './WizardCheckStep.vue'
@@ -74,8 +76,21 @@ async function revealProbeError() {
     el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
+const liveRelay = computed(() => (relay.value ? relaysStore.byId(relay.value.id) ?? relay.value : null))
+
+// v0.21 NAT machine: the relay port comes from the typed list (a deploy may have moved the saved one)
+const natPorts = computed(() => natPortsOf(form.value))
+const natPort = computed(() => (natPorts.value.length
+  ? assignNatPorts([], { ports: natPorts.value, sshPort: form.value.sshPort, roleRelay: true, relayPort: liveRelay.value?.listenPort }).relayPort
+  : 0))
+const mappings = computed(() => (natPort.value
+  ? [{ public: natPublic(natPorts.value, natPort.value), local: natPort.value, tcp: true, udp: true, names: ['中转'] }]
+  : []))
+
 async function runProbe(retrust = false) {
   formProblem.value = sshFormProblem(form.value)
+  if (!formProblem.value && form.value.nat && !natPort.value)
+    formProblem.value = natRelayProblem({ ports: natPorts.value, sshPort: form.value.sshPort, roleRelay: true })
   if (formProblem.value)
     return
   probing.value = true
@@ -89,7 +104,7 @@ async function runProbe(retrust = false) {
       authType: f.authType,
       credentials: credentialsOf(f),
       hostKeyFingerprint: '',
-      listenPort: f.listenPort ?? relay.value?.listenPort ?? 0,
+      listenPort: natPort.value || (f.listenPort ?? relay.value?.listenPort ?? 0),
       ...(retrust ? { retrust: true } : {}),
     })
     if (res.ok) {
@@ -129,19 +144,20 @@ async function trustAndDeploy() {
       authType: f.authType,
       hostKeyFingerprint: p.fingerprint,
       serverAddress: f.serverAddress.trim(),
+      natPorts: natPorts.value,
       enabled: true,
       saveCredentials: f.saveCredentials,
       ...(f.saveCredentials ? { credentials: c } : {}),
     }
     let r: Relay
     if (!relay.value) {
-      r = (await relaysApi.create({ ...base, listenPort: f.listenPort ?? 0 })).relay
+      r = (await relaysApi.create({ ...base, listenPort: natPort.value || (f.listenPort ?? 0) })).relay
       deployListenPort.value = undefined
       emit('created', r)
     }
     else {
       r = (await relaysApi.update(relay.value.id, base)).relay
-      deployListenPort.value = f.listenPort && f.listenPort !== r.listenPort ? f.listenPort : undefined
+      deployListenPort.value = !f.nat && f.listenPort && f.listenPort !== r.listenPort ? f.listenPort : undefined
     }
     relay.value = r
     relaysStore.upsert(r)
@@ -159,7 +175,6 @@ async function trustAndDeploy() {
   }
 }
 
-const liveRelay = computed(() => (relay.value ? relaysStore.byId(relay.value.id) ?? relay.value : null))
 const title = computed(() => relay.value ? `添加中转机 · ${relay.value.name}` : '添加中转机')
 </script>
 
@@ -188,6 +203,12 @@ const title = computed(() => relay.value ? `添加中转机 · ${relay.value.nam
 
     <template v-else-if="step === STEP_CHECK && probe">
       <WizardCheckStep :probe="probe" />
+      <div v-if="mappings.length" class="grid gap-2 mt-4">
+        <div class="text-body font-500">
+          先在服务商后台添加这个端口映射
+        </div>
+        <NatMappings :rows="mappings" />
+      </div>
       <a-alert v-if="saveError" type="error" show-icon :title="saveError.error" class="mt-3">
         <template v-if="saveError.problems.length" #description>
           <ul class="m-0 pl-4">

@@ -1237,8 +1237,13 @@ type Relay struct {
 	// ExitDNS (v0.13): resolver the exit uses for destinations, e.g.
 	// "1.1.1.1", "tls://8.8.8.8", "https://1.1.1.1/dns-query". "" = the
 	// server's own system resolver (/etc/resolv.conf).
-	ExitDNS       string `json:"exitDns"`
-	PendingDeploy bool   `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
+	ExitDNS string `json:"exitDns"`
+	// NATPorts (v0.21): the forwarded ports of a NAT machine (the provider
+	// gives a shared address and a few ports). Empty = a normal server.
+	// ListenPort and InboundSpec.Port are local ports; clients dial
+	// PublicPort of them. Always an array in JSON.
+	NATPorts      []NATPort `json:"natPorts"`
+	PendingDeploy bool      `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
 	// Info (v0.11) is the user's own bookkeeping (purchase, expiry,
 	// renewal). It never affects deploys or routing.
 	Info ServerInfo `json:"info"`
@@ -1247,6 +1252,28 @@ type Relay struct {
 	Credentials    []byte `json:"-"` // sealed SSH credentials (nil = none); HasCredentials = len>0
 	DeployedHash   string `json:"-"` // SpecHash of the last deployed spec ("" = unknown / never)
 	InboundSecrets []byte `json:"-"` // sealed ServerSecrets (nil = none)
+}
+
+// NATPort is one port forward of a NAT machine: Public on the shared
+// address → Local on the machine (the same number for 1:1 forwards). The
+// user sets it up for TCP, UDP or both in the provider's panel.
+type NATPort struct {
+	Public int `json:"public"`
+	Local  int `json:"local"`
+}
+
+// IsNAT reports whether only the forwarded ports in NATPorts are reachable.
+func (r Relay) IsNAT() bool { return len(r.NATPorts) > 0 }
+
+// PublicPort is the port clients dial to reach local (local itself on a
+// normal server).
+func (r Relay) PublicPort(local int) int {
+	for _, m := range r.NATPorts {
+		if m.Local == local {
+			return m.Public
+		}
+	}
+	return local
 }
 
 // ServerInfo is free bookkeeping about a server (v0.11 我的服务器).

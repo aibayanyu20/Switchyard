@@ -7,8 +7,9 @@ import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
+import { isNat, natOpenPortsAlert } from '@/utils/natPorts'
 import { formatFingerprint, securityGroupNotice } from '@/utils/relay'
-import { inboundsOkText, securityGroupAlert, serverDeployUsable } from '@/utils/servers'
+import { hasRelayRole, inboundsOkText, securityGroupAlert, serverDeployUsable } from '@/utils/servers'
 import { askAgain } from '@/utils/sshCredentials'
 import CredentialsInline from './CredentialsInline.vue'
 import DeployProgress from './DeployProgress.vue'
@@ -201,8 +202,13 @@ const unreachableOnly = computed(() => code.value === 'unreachable_port' || code
 const showSecurityGroup = computed(() => props.kind === 'deploy' && finished.value && (succeeded.value || code.value === 'unreachable_port' || code.value === 'chain_unreachable'))
 const retestOk = computed(() => !!retest.value?.tcp.ok || (props.exit && !!(retest.value as { inbounds?: { delayMs: number }[] } | null)?.inbounds?.some(i => i.delayMs >= 0)))
 const reachable = computed(() => (succeeded.value && (props.exit ? serverDeployUsable(deployResult.value) : deployResult.value?.tcpOk !== false)) || retestOk.value)
+const nat = computed(() => isNat(relaysStore.byId(props.relay.id) ?? props.relay))
+/** a new port is only picked for the relay; NAT protocol ports are changed with 返回修改 / 修改协议 */
+const canRepick = computed(() => !nat.value || hasRelayRole(relaysStore.byId(props.relay.id) ?? props.relay))
 const sgTitle = computed(() => {
   const live = relaysStore.byId(props.relay.id)?.securityGroupPorts
+  if (nat.value)
+    return natOpenPortsAlert(live || props.securityGroupText)
   return props.exit || props.securityGroupText ? securityGroupAlert(live || props.securityGroupText) : securityGroupNotice(port.value)
 })
 const okText = computed(() => inboundsOkText(deployResult.value?.inbounds))
@@ -291,8 +297,8 @@ defineExpose({ start, running })
         <a-button v-if="showBack" @click="emit('back')">
           返回修改
         </a-button>
-        <a-button v-if="code === 'port_busy'" type="primary" :loading="starting" @click="start({ listenPort: 0 })">
-          换一个随机端口
+        <a-button v-if="code === 'port_busy' && canRepick" type="primary" :loading="starting" @click="start({ listenPort: 0 })">
+          {{ nat ? '换一个端口' : '换一个随机端口' }}
         </a-button>
         <template v-if="code === 'download_failed'">
           <a-button type="primary" :loading="starting" @click="start({ binarySource: 'remote' })">
@@ -318,12 +324,13 @@ defineExpose({ start, running })
         </template>
         <template #description>
           <div class="text-body-sm grid gap-2">
-            <span v-if="unreachableOnly && !retestOk">{{ code === 'chain_unreachable' ? `${sgTitle} 同时确认安全组允许中转机的 IP 访问。` : sgTitle }}</span>
+            <span v-if="unreachableOnly && !retestOk">{{ code === 'chain_unreachable' ? `${sgTitle}${nat ? '' : ' 同时确认安全组允许中转机的 IP 访问。'}` : sgTitle }}</span>
+            <span v-else-if="nat">带 UDP 的端口，TCP 和 UDP 的映射要分别检查。</span>
             <span v-else-if="exit">大多数云服务商默认只开放 SSH，这些端口需要你在控制台手动放行，否则连不上这台服务器。</span>
             <span v-else>大多数云服务商（阿里云、腾讯云、AWS、GCP、Oracle…）默认只开放 SSH，中转端口需要你在控制台手动放行，否则面板连不上中转机。</span>
             <div v-if="unreachableOnly && !retestOk" class="flex flex-wrap items-center gap-2">
               <a-button type="primary" size="small" :loading="retesting" @click="retestPort">
-                我已放行，重新测试
+                {{ nat ? '我已加好映射，重新测试' : '我已放行，重新测试' }}
               </a-button>
               <span v-if="retest && !retestOk" class="color-ant-error text-body-sm">仍然连不上：{{ retest.tcp.error || '连接失败' }}</span>
             </div>

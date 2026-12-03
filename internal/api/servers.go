@@ -44,15 +44,18 @@ type serverFields struct {
 	FirewallAuto     *bool           `json:"firewallAuto"`
 	ExitAllowPrivate *bool           `json:"exitAllowPrivate"`
 	ExitDNS          *string         `json:"exitDns"`
+	// NATPorts (v0.21): the forwarded ports of a NAT machine ([] = normal).
+	NATPorts *[]model.NATPort `json:"natPorts"`
 }
 
 func (f serverFields) present() bool {
-	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil
+	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil || f.NATPorts != nil
 }
 
 // inboundView is an InboundSpec plus its generated node and public facts.
 type inboundView struct {
 	model.InboundSpec
+	PublicPort       int        `json:"publicPort"` // the port clients dial (differs from port on NAT machines)
 	Label            string     `json:"label"`
 	NodeID           *int64     `json:"nodeId"`
 	NodeName         string     `json:"nodeName"`
@@ -88,6 +91,7 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 	r := v.Relay
 	v.PendingDeploy = s.pendingDeployOf(context.Background(), r)
 	v.SecurityGroupPorts = relay.SecurityGroupText(r)
+	v.PublicListenPort = r.PublicPort(r.ListenPort)
 	v.Inbounds = []inboundView{}
 	if r.ViaRelayID != nil {
 		v.ViaRelayName = "#" + strconv.FormatInt(*r.ViaRelayID, 10)
@@ -100,7 +104,7 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 		sec, _ = s.sealer.OpenSecrets(r.ID, r.InboundSecrets)
 	}
 	for _, sp := range r.Inbounds {
-		iv := inboundView{InboundSpec: sp, Label: relay.InboundLabel(sp), L4: l4Names(relay.L4Of(sp))}
+		iv := inboundView{InboundSpec: sp, PublicPort: r.PublicPort(sp.Port), Label: relay.InboundLabel(sp), L4: l4Names(relay.L4Of(sp))}
 		for _, n := range nodes {
 			if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key {
 				id := n.ID
@@ -145,7 +149,18 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 	if f.RoleRelay != nil {
 		rl.RoleRelay = *f.RoleRelay
 	}
-	if rl.RoleRelay && rl.ListenPort == 0 {
+	if f.NATPorts != nil {
+		if q := relay.ValidateNATPorts(*f.NATPorts); q != nil {
+			return q
+		}
+		rl.NATPorts = append([]model.NATPort{}, *f.NATPorts...)
+		if prev != nil {
+			// What the new list does not forward gets another port. (Ports
+			// named in f.Inbounds replace these and are checked instead.)
+			relay.DropUnmappedPorts(rl)
+		}
+	}
+	if rl.RoleRelay && rl.ListenPort == 0 && !rl.IsNAT() {
 		rl.ListenPort = relay.RandomPort()
 	}
 	if f.FirewallAuto != nil {
@@ -205,6 +220,9 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 					p = append(p, fmt.Sprintf("未知的协议模板 %q", x.CatalogID))
 					continue
 				}
+				if rl.IsNAT() && x.Port == 0 {
+					merged.Port = 0 // the preset's 443 is not a forwarded port
+				}
 				sp = merged
 			}
 			if sp.Key != "" {
@@ -216,6 +234,9 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 				switch {
 				case sp.Port == 0:
 					sp.Port, sp.PortAuto = o.Port, o.PortAuto
+					if rl.IsNAT() && !relay.NATHas(*rl, sp.Port) {
+						sp.Port = 0 // assigned below
+					}
 				case sp.Port == o.Port:
 					sp.PortAuto = o.PortAuto
 				default:
@@ -242,6 +263,9 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 	}
 	if rl.Inbounds == nil {
 		rl.Inbounds = []model.InboundSpec{}
+	}
+	if rl.IsNAT() && rl.RoleRelay && prev != nil && !prev.RoleRelay && !relay.RelayPortFree(*rl) {
+		rl.ListenPort = 0 // kept from when the role was last on
 	}
 	relay.AssignPorts(rl)
 	return append(p, relay.ValidateServer(*rl, naive)...)
@@ -321,7 +345,7 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 // inbounds generated, kept for existing ones).
 func (s *Server) saveServerFields(ctx context.Context, prev, next model.Relay) (model.Relay, error) {
 	cfg := store.ServerConfig{RoleRelay: next.RoleRelay, Inbounds: next.Inbounds, ViaRelayID: next.ViaRelayID,
-		FirewallAuto: next.FirewallAuto, ExitAllowPrivate: next.ExitAllowPrivate, ExitDNS: next.ExitDNS}
+		FirewallAuto: next.FirewallAuto, ExitAllowPrivate: next.ExitAllowPrivate, ExitDNS: next.ExitDNS, NATPorts: next.NATPorts}
 	if next.RoleRelay && next.ListenPort != prev.ListenPort {
 		lp := next.ListenPort
 		cfg.ListenPort = &lp
@@ -553,7 +577,7 @@ func (s *Server) serverHooks(run *relay.Run, rl model.Relay) relay.ServerHooks {
 				}
 			}
 			cfg := store.ServerConfig{RoleRelay: cur.RoleRelay, Inbounds: cur.Inbounds, ViaRelayID: cur.ViaRelayID,
-				FirewallAuto: cur.FirewallAuto, ExitAllowPrivate: cur.ExitAllowPrivate, ExitDNS: cur.ExitDNS}
+				FirewallAuto: cur.FirewallAuto, ExitAllowPrivate: cur.ExitAllowPrivate, ExitDNS: cur.ExitDNS, NATPorts: cur.NATPorts}
 			if cur.RoleRelay {
 				lp := res.Spec.ListenPort
 				cfg.ListenPort = &lp
@@ -718,7 +742,7 @@ func (s *Server) checkServer(ctx context.Context, rl model.Relay) (tcp checkOutc
 			status, msg = model.RelayReady, ""
 		case ok == 0 && !delay.OK:
 			status = model.RelayUnreachable
-			msg = "所有协议都连不上。请确认服务器在运行，并在云厂商「安全组/防火墙」放行：" + relay.SecurityGroupText(rl)
+			msg = "所有协议都连不上。请确认服务器在运行。" + relay.OpenPortsHint(rl)
 		default:
 			status, msg = model.RelayReady, fmt.Sprintf("%d/%d 个协议可用", ok, len(ms))
 		}

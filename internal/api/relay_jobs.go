@@ -149,8 +149,16 @@ func (s *Server) handleDeployRelay(w http.ResponseWriter, r *http.Request) {
 			writeProblems(w, "中转端口必须在 1024-65535 之间", nil)
 			return
 		}
-		if n == 0 {
-			port, explicit = relay.RandomPort(), false
+		if n == 0 && rl.IsNAT() && !rl.RoleRelay {
+			// no relay inbound: nothing to pick
+		} else if n == 0 {
+			if port, explicit = relay.PickListenPort(rl), false; port == 0 {
+				writeProblems(w, "没有别的可用端口了：请在「NAT 端口」里多填几个 1024 以上的内网端口", nil)
+				return
+			}
+		} else if rl.IsNAT() && !relay.NATHas(rl, n) {
+			writeProblems(w, fmt.Sprintf("内网端口 %d 不在这台 NAT 机器的可用端口里", n), nil)
+			return
 		} else {
 			port, explicit = n, true
 		}
@@ -511,7 +519,7 @@ func (s *Server) checkRelay(ctx context.Context, rl model.Relay) (tcp checkOutco
 
 // checkRelayOnly checks the relay inbound (TCP + delay) and records it.
 func (s *Server) checkRelayOnly(ctx context.Context, rl model.Relay) (tcp checkOutcome, delay checkOutcome) {
-	addr := net.JoinHostPort(rl.DialAddress(), strconv.Itoa(rl.ListenPort))
+	addr := net.JoinHostPort(rl.DialAddress(), strconv.Itoa(rl.PublicPort(rl.ListenPort)))
 	ms := -1
 	delay = checkOutcome{LatencyMs: -1}
 	if err := tcpCheck(addr); err != nil {
@@ -536,6 +544,9 @@ func (s *Server) checkRelayOnly(ctx context.Context, rl model.Relay) (tcp checkO
 		} else {
 			status = model.RelayUnreachable
 			msg = fmt.Sprintf("本机连不上 %s。请确认中转机在运行，并在云服务商「安全组/防火墙」放行 TCP 和 UDP 端口 %d", addr, rl.ListenPort)
+			if rl.IsNAT() {
+				msg = fmt.Sprintf("本机连不上 %s。请确认中转机在运行。%s", addr, relay.OpenPortsHint(rl))
+			}
 		}
 	}
 	if s.jobs.Active(rl.ID) != "" {

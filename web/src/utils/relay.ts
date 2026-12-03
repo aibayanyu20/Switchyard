@@ -1,6 +1,7 @@
 // Pure helpers for 中转机 (relays, v0.7). No Vue, no API calls (unit-tested in tests/relay.test.ts).
 
 import type {
+  NatPort,
   Node,
   OutboundRef,
   Relay,
@@ -13,6 +14,7 @@ import type {
   SuggestProbe,
   SuggestRecommend,
 } from '../api/types.ts'
+import { natPortsTextProblem, parseNatPorts } from './natPorts.ts'
 
 /** sing-box version deployed on relays (mirrors internal/relay/pins.go) */
 export const RELAY_SINGBOX_VERSION = '1.14.6'
@@ -344,9 +346,10 @@ export function relayErrorHelp(code: string | null | undefined): string {
   }
 }
 
-export function relayDisplayAddress(r: Pick<Relay, 'host' | 'serverAddress' | 'listenPort'>): string {
+export function relayDisplayAddress(r: Pick<Relay, 'host' | 'serverAddress' | 'listenPort' | 'publicListenPort'>): string {
   const h = r.serverAddress || r.host
-  return h.includes(':') ? `[${h}]:${r.listenPort}` : `${h}:${r.listenPort}`
+  const p = r.publicListenPort || r.listenPort
+  return h.includes(':') ? `[${h}]:${p}` : `${h}:${p}`
 }
 
 // ---- wizard form ----
@@ -366,6 +369,9 @@ export interface SshForm {
   serverAddress: string
   /** null = random */
   listenPort: number | null
+  /** v0.21 NAT machine: only the ports in natText (30001-30010, 30001:443) work */
+  nat: boolean
+  natText: string
 }
 
 export function emptySshForm(): SshForm {
@@ -382,7 +388,14 @@ export function emptySshForm(): SshForm {
     saveCredentials: false,
     serverAddress: '',
     listenPort: null,
+    nat: false,
+    natText: '',
   }
+}
+
+/** The forwarded ports of the form ([] = a normal server). */
+export function natPortsOf(f: Pick<SshForm, 'nat' | 'natText'>): NatPort[] {
+  return f.nat ? parseNatPorts(f.natText).ports : []
 }
 
 /** Credentials for the chosen auth type (only non-empty fields). */
@@ -410,7 +423,7 @@ export function sshFormProblem(f: SshForm): string {
     || validateSshUser(f.sshUser)
     || (f.name.trim().length > 64 ? '名称最多 64 个字符' : '')
     || validateServerAddress(f.serverAddress)
-    || validateListenPort(f.listenPort)
+    || (f.nat ? natPortsTextProblem(f.natText, f.sshPort) : validateListenPort(f.listenPort))
     || (f.authType === 'password' ? (f.password ? '' : '请填写 SSH 密码') : (f.privateKey.trim() ? '' : '请粘贴或选择私钥文件'))
     || (f.authType === 'key' && f.privateKey.length > 16 * 1024 ? '私钥文件过大（最多 16 KB）' : '')
 }

@@ -19,7 +19,8 @@ import { useServerCatalog } from '@/composables/useServerCatalog'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
-import { credentialsOf, emptySshForm, relayStatusMeta, sshFormProblem } from '@/utils/relay'
+import { assignNatPorts, natOpenPortsAlert, natPortProblems, natPublic, natRelayProblem, serverNatMappings } from '@/utils/natPorts'
+import { credentialsOf, emptySshForm, natPortsOf, relayStatusMeta, sshFormProblem } from '@/utils/relay'
 import { emptyServerInfo, hasServerInfo } from '@/utils/serverInfo'
 import {
   defaultSelection,
@@ -35,6 +36,7 @@ import {
   specProblems,
 } from '@/utils/servers'
 import GeneratedNodesList from './GeneratedNodesList.vue'
+import NatMappings from './NatMappings.vue'
 import PortFirewallStep from './PortFirewallStep.vue'
 import ProtocolPicker from './ProtocolPicker.vue'
 import ServerInfoForm from './ServerInfoForm.vue'
@@ -178,6 +180,61 @@ function initSpecs() {
 const specList = computed(() => Object.values(specs.value))
 const roleRelay = computed(() => mode.value === 'exit' && alsoRelay.value)
 
+/** the saved exit record (a deploy may have moved its ports) */
+const liveExit = computed(() => (exitServer.value ? relaysStore.byId(exitServer.value.id) ?? exitServer.value : null))
+
+// ---- v0.21 NAT machine: every port comes from the list typed at 登录服务器 ----
+const natPorts = computed(() => natPortsOf(form.value))
+const natCtx = computed(() => ({ ports: natPorts.value, sshPort: form.value.sshPort, roleRelay: roleRelay.value, relayPort: form.value.listenPort }))
+const specNames = computed(() => specList.value.map(s => cat.byId(s.catalogId)?.short))
+function fillNatPorts() {
+  if (!natPorts.value.length)
+    return
+  // a saved relay port only changes with 重新部署; one kept from before the role was on gives way to a protocol
+  const saved = liveExit.value
+  const gives = saved?.roleRelay === false && specList.value.some(s => s.port === saved.listenPort)
+  const a = assignNatPorts(specList.value, { ...natCtx.value, relayPort: saved ? (gives ? 0 : saved.listenPort) : form.value.listenPort })
+  specList.value.forEach((s, i) => {
+    s.port = a.ports[i]!
+    s.portAuto = !s.port
+  })
+  if (roleRelay.value)
+    form.value.listenPort = a.relayPort || null
+}
+// a saved record's relay port is picked by the server from what the protocols leave free: follow their ports
+watch(() => specList.value.map(s => s.port).join(), () => {
+  if (liveExit.value && stepKey.value === 'ports')
+    fillNatPorts()
+})
+// switched back to a normal server: the usual ports again
+watch(() => form.value.nat, (on, was) => {
+  if (on || !was)
+    return
+  for (const s of specList.value) {
+    s.port = cat.byId(s.catalogId)?.defaultPort || 0
+    s.portAuto = !s.port
+  }
+  form.value.listenPort = null
+})
+/** the entry relay an earlier attempt created, when the form still names the same machine */
+const savedEntry = computed(() => {
+  const r = newRelay.value
+  return r && r.host === relayForm.value.host.trim() && r.sshPort === relayForm.value.sshPort ? relaysStore.byId(r.id) ?? r : null
+})
+/** the port of the new entry relay (0 = random) */
+const entryPort = computed(() => {
+  const f = relayForm.value
+  return f.nat
+    ? assignNatPorts([], { ports: natPortsOf(f), sshPort: f.sshPort, roleRelay: true, relayPort: savedEntry.value?.listenPort }).relayPort
+    : f.listenPort ?? 0
+})
+/** the forwards of the new entry relay (mode chain) */
+const relayMappings = computed(() => {
+  const f = relayForm.value
+  const p = entryPort.value
+  return f.nat && p ? [{ public: natPublic(natPortsOf(f), p), local: p, tcp: true, udp: true, names: ['中转'] }] : []
+})
+
 // relays usable as the entry of 中转+出口 (relay role, not this host)
 const relayChoices = computed(() => relaysStore.relays.filter(r => hasRelayRole(r) && r.host !== form.value.host.trim()))
 watch(relayChoices, (list) => {
@@ -269,6 +326,8 @@ async function runProbe(retrust = false, quiet = false): Promise<boolean> {
       return false
     }
   }
+  // NAT machine: check the ports that will really be used, not the usual 443
+  fillNatPorts()
   probing.value = true
   if (!quiet)
     probeError.value = null
@@ -326,11 +385,15 @@ async function runRelayProbe(retrust = false) {
     relayFormProblem.value = '中转机要用另一台服务器（和出口服务器不能是同一台）'
     return
   }
+  if (relayForm.value.nat && !entryPort.value) {
+    relayFormProblem.value = natRelayProblem({ ports: natPortsOf(relayForm.value), sshPort: relayForm.value.sshPort, roleRelay: true })
+    return
+  }
   relayProbing.value = true
   relayProbeError.value = null
   relayProbe.value = null
   try {
-    const res = await relaysApi.probe({ ...sshBody(relayForm.value), listenPort: relayForm.value.listenPort ?? 0, ...(retrust ? { retrust: true } : {}) })
+    const res = await relaysApi.probe({ ...sshBody(relayForm.value), listenPort: entryPort.value, ...(retrust ? { retrust: true } : {}) })
     if (res.ok)
       relayProbe.value = res
     else relayProbeError.value = res
@@ -352,13 +415,17 @@ const protoProblems = computed(() => {
     return ['请至少选择一个协议']
   return specList.value.flatMap(s => specProblems(s))
 })
-const portErrors = computed(() => portProblems(specList.value.map(s => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: cat.byId(s.catalogId)?.short })), {
+const portErrors = computed(() => natPorts.value.length
+  ? [...natPortProblems(specList.value, specNames.value, natCtx.value), natRelayProblem(natCtx.value)].filter(Boolean)
+  : portProblems(specList.value.map(s => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: cat.byId(s.catalogId)?.short })), {
   sshPort: form.value.sshPort,
   relayPort: roleRelay.value ? form.value.listenPort : null,
 }).filter(Boolean))
 const entryReady = computed(() => entryKind.value === 'existing' ? !!viaRelayId.value : !!relayProbe.value && !relayProbe.value.blockers.length)
 
 watch(stepKey, (k) => {
+  if (k === 'ports')
+    fillNatPorts()
   // entering 端口与防火墙: re-check the chosen ports when they changed since the last probe
   if (k === 'ports' && probe.value && portsKey() !== lastProbedPorts.value)
     void runProbe(false, true)
@@ -395,25 +462,25 @@ async function createAndDeploy() {
         const rf = relayForm.value
         const rc = credentialsOf(rf)
         // reuse the relay created by an earlier failed attempt only for the same host (换一台 → a new record)
-        const prev = newRelay.value
-        const same = !!prev && prev.host === rf.host.trim() && prev.sshPort === rf.sshPort
-        if (!same) {
-          const r = (await relaysApi.create({
-            name: rf.name.trim() || rf.host.trim(),
-            host: rf.host.trim(),
-            sshPort: rf.sshPort,
-            sshUser: rf.sshUser.trim(),
-            authType: rf.authType,
-            hostKeyFingerprint: rp.fingerprint,
-            serverAddress: rf.serverAddress.trim(),
-            listenPort: rf.listenPort ?? 0,
-            enabled: true,
-            saveCredentials: rf.saveCredentials,
-            ...(rf.saveCredentials ? { credentials: rc } : {}),
-          })).relay
-          newRelay.value = r
-          relaysStore.upsert(r)
+        const prev = savedEntry.value
+        const body = {
+          name: rf.name.trim() || rf.host.trim(),
+          host: rf.host.trim(),
+          sshPort: rf.sshPort,
+          sshUser: rf.sshUser.trim(),
+          authType: rf.authType,
+          hostKeyFingerprint: rp.fingerprint,
+          serverAddress: rf.serverAddress.trim(),
+          natPorts: natPortsOf(rf),
+          enabled: true,
+          saveCredentials: rf.saveCredentials,
+          ...(rf.saveCredentials ? { credentials: rc } : {}),
         }
+        const r = prev
+          ? (await relaysApi.update(prev.id, body)).relay
+          : (await relaysApi.create({ ...body, listenPort: entryPort.value })).relay
+        newRelay.value = r
+        relaysStore.upsert(r)
         relayCreds.value = rc
         via = newRelay.value!.id
       }
@@ -430,6 +497,7 @@ async function createAndDeploy() {
       authType: f.authType,
       hostKeyFingerprint: p.fingerprint,
       serverAddress: f.serverAddress.trim(),
+      natPorts: natPorts.value,
       enabled: true,
       saveCredentials: f.saveCredentials,
       ...(f.saveCredentials ? { credentials: c } : {}),
@@ -469,8 +537,8 @@ async function createAndDeploy() {
     // only the relay this exit actually chains through gates / is deployed here
     const used = mode.value === 'chain' && newRelay.value && via === newRelay.value.id ? relaysStore.byId(newRelay.value.id) ?? newRelay.value : null
     chainRelay.value = used
-    relayReady.value = !used || used.status === 'ready'
-    relaySkip.value = !!used && used.status === 'ready'
+    relaySkip.value = !!used && used.status === 'ready' && !used.pendingDeploy
+    relayReady.value = !used || relaySkip.value
     exitJob.value = null
     exitReady.value = false
     deployKey.value++
@@ -485,7 +553,6 @@ async function createAndDeploy() {
   }
 }
 
-const liveExit = computed(() => (exitServer.value ? relaysStore.byId(exitServer.value.id) ?? exitServer.value : null))
 const liveRelay = computed(() => (chainRelay.value ? relaysStore.byId(chainRelay.value.id) ?? chainRelay.value : null))
 const exitResult = computed(() => (exitJob.value?.result && 'listenPort' in exitJob.value.result ? exitJob.value.result as DeployResult : null))
 
@@ -670,6 +737,9 @@ const WIDTH = 820
         :firewall="probe?.system.firewall"
         :port-states="probe?.ports"
         :rechecking="probing"
+        :nat-ports="natPorts"
+        :relay-port-editable="!exitServer"
+        @update:relay-port="(v: number) => (form.listenPort = v || null)"
         :ours-free="false"
         @recheck="runProbe(false, true)"
       />
@@ -735,6 +805,12 @@ const WIDTH = 820
             </template>
             <template v-else>
               <WizardCheckStep :probe="relayProbe" />
+              <div v-if="relayMappings.length" class="grid gap-2 mt-3">
+                <div class="text-body font-500">
+                  在服务商后台添加这个端口映射
+                </div>
+                <NatMappings :rows="relayMappings" />
+              </div>
               <div class="flex justify-end mt-2">
                 <a-button size="small" @click="relayProbe = null">
                   换一台
@@ -811,7 +887,12 @@ const WIDTH = 820
           </template>
           <template #description>
             <div class="grid gap-2 text-body-sm">
-              <span>{{ securityGroupAlert(liveExit.securityGroupPorts || '') }} 放行后点「重新检测」。</span>
+              <template v-if="liveExit.natPorts?.length">
+                <span>{{ natOpenPortsAlert('') }}</span>
+                <NatMappings :rows="serverNatMappings(liveExit)" />
+                <span>加好后点「重新检测」。</span>
+              </template>
+              <span v-else>{{ securityGroupAlert(liveExit.securityGroupPorts || '') }} 放行后点「重新检测」。</span>
               <div class="flex flex-wrap items-center gap-2">
                 <a-button type="primary" size="small" :loading="retesting" @click="retestExit">
                   重新检测
