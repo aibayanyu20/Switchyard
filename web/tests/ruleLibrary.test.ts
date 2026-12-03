@@ -9,7 +9,7 @@ const r = (ruleSet: string[], outbound: Rule['outbound'] = 'node:1', extra: Part
 const catalog = [...readFileSync(new URL('../../internal/model/catalog_data.go', import.meta.url), 'utf8').matchAll(/Name: "(builtin-[a-z-]+)"/g)].map(m => m[1]!)
 
 test('packs use categories that exist, in the catalogue order', () => {
-  assert.equal(catalog.length, 12)
+  assert.equal(catalog.length, 13)
   const used = RULE_PACKS.flatMap(p => p.rules.flatMap(x => x.match.ruleSet ?? []))
   assert.ok(used.length >= 10)
   for (const n of used)

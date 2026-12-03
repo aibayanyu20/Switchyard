@@ -69,6 +69,14 @@ export const RULE_PACKS: readonly RulePack[] = [
     rules: [{ match: builtin('google'), note: 'Google' }],
   },
   {
+    key: 'finance',
+    label: '金融与加密货币',
+    desc: '币安、OKX、Coinbase、TradingView、PayPal、Wise、盈透、富途等。别选美国节点，币安、OKX 等不向美国 IP 提供服务。',
+    target: 'proxy',
+    position: 'top',
+    rules: [{ match: builtin('finance'), note: '金融与加密货币' }],
+  },
+  {
     key: 'social',
     label: '社交通讯',
     desc: 'Telegram、X、Instagram、WhatsApp、Discord、TikTok 等。',

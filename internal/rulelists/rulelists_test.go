@@ -148,7 +148,7 @@ func TestConvert(t *testing.T) {
 	}
 	want := "mine.test>node:9 my-ai>group:1 lib-direct-custom>direct " +
 		"builtin-lan>direct builtin-ai>group:1 builtin-ai-support>group:1 builtin-ads>block builtin-streaming>proxy builtin-google>group:1 " +
-		"builtin-cn>direct builtin-social>proxy builtin-dev>proxy builtin-microsoft>proxy builtin-apple>direct builtin-games>proxy " +
+		"builtin-cn>direct builtin-finance>proxy builtin-social>proxy builtin-dev>proxy builtin-microsoft>proxy builtin-apple>direct builtin-games>proxy " +
 		"!lib-ai>x last.test>direct geoip:cn>direct"
 	if g := strings.Join(lines, " "); g != want {
 		t.Errorf("got  %s\nwant %s", g, want)

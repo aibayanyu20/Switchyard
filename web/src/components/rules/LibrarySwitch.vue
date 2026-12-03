@@ -90,7 +90,7 @@ function apply() {
       这里还在用旧的内置规则集，它们不再更新
     </template>
     <template #description>
-      新的规则库把网站分成 12 类，AI 全部归到一类，名单会自动更新。切换前可以先看哪些网站的出口会变。
+      新的规则库把网站分好了类，AI 全部归到一类，名单会自动更新。切换前可以先看哪些网站的出口会变。
       <div class="mt-2">
         <a-button size="small" type="primary" :loading="loading" @click="compare">
           对比并切换

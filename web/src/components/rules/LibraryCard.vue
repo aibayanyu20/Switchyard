@@ -54,7 +54,7 @@ function show(s: LibrarySet) {
 </script>
 
 <template>
-  <SectionCard title="内置规则库" :description="`常见网站分成 12 类，名单每天自动更新${updated ? `，最近更新 ${updated}` : ''}`">
+  <SectionCard title="内置规则库" :description="`常见网站分好了类，名单每天自动更新${updated ? `，最近更新 ${updated}` : ''}`">
     <div class="text-body-sm text-sy-muted mb-3">
       这里只是名单，不会自动生效。要用时加一条规则：条件选「规则集」，再选分类和出口。几类一起用时按下面的序号排列，先命中的生效。想补充网站，就在这条规则里再选上一个自己的规则集。
     </div>

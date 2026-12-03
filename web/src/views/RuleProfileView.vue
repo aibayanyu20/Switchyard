@@ -975,7 +975,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                     还没有规则。在上面粘贴网址，或点「新建规则」。没有命中的网站都走「最后兜底」。
                     <div class="mt-2">
                       <a-button size="small" :disabled="!ruleSets.library.length" @click="fillFromLibrary">
-                        填入内置规则库的 12 类
+                        填入内置规则库的全部分类
                       </a-button>
                     </div>
                   </div>

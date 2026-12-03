@@ -8,7 +8,8 @@ package model
 // ORDER MATTERS, the first match wins: ai / ai-support before ads (the ads
 // list blocks Sentry), streaming before google (google contains YouTube),
 // google before cn (cn contains ~90 Google hosts), cn before the rest (it
-// takes their China CDN hosts). An own entry belongs to ONE category, and
+// takes their China CDN hosts), finance after cn (mainland bank sites stay
+// direct) and before microsoft (github.io). An own entry belongs to ONE category, and
 // own entries are plain domains / IP ranges only: the Shadowrocket and
 // Quantumult X lists cannot carry regexes, ports or nested conditions.
 var Catalog = []CatalogSet{
@@ -106,6 +107,24 @@ var Catalog = []CatalogSet{
 			DomainSuffix: []string{
 				"cn", "steamcontent.com", "dashscope.aliyuncs.com", "didiglobal.com", "lakala.com",
 				"windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "do.dsp.mp.microsoft.com", "definitionupdates.microsoft.com",
+			},
+		},
+	},
+	{
+		// not "ai": exchanges block whole countries, often the one an AI exit is in
+		Name: "builtin-finance", Label: "金融与加密货币", Suggest: "proxy",
+		Desc:    "币安、OKX、Bybit、Coinbase、链上钱包、TradingView、PayPal、Wise、盈透、富途等。建议固定一个出口；币安、OKX 等不向美国 IP 提供服务，别选美国节点。",
+		Geosite: []string{"category-cryptocurrency", "category-finance", "paypal"},
+		Own: RuleMatch{
+			DomainSuffix: []string{
+				"upbit.com", "bithumb.com", "solscan.io", "bscscan.com", "tronscan.org",
+				"tronscan.io", "trongrid.io", "phantom.app", "phantom.com", "ledger.com",
+				"jup.ag", "raydium.io", "dexscreener.com", "alchemy.com", "circle.com",
+				"tether.to", "robinhood.com", "webull.com", "fidelity.com", "tigerbrokers.com",
+				"investing.com", "revolut.com", "payoneer.com", "airwallex.com",
+			},
+			Domain: []string{
+				"finance.yahoo.com", "query1.finance.yahoo.com", "query2.finance.yahoo.com",
 			},
 		},
 	},

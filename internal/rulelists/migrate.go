@@ -42,7 +42,7 @@ var legacy = map[string][]string{
 	"lib-cn-direct":    {"cn"},
 	"lib-cn-tld":       {"cn"},
 	"lib-proxy-key":    {"streaming", "google", "social"},
-	"lib-proxy":        {"streaming", "google", "social", "dev", "microsoft", "games"},
+	"lib-proxy":        {"streaming", "google", "finance", "social", "dev", "microsoft", "games"},
 	"lib-telegram":     {"social"},
 	"lib-google-cn":    {"google"},
 }

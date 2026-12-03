@@ -1375,8 +1375,8 @@ renewal"); cleared when the date is removed or moved later.
 
 ### 规则库 / rule library (v0.22)
 
-`model.Catalog` is a fixed, ordered list of 12 read-only categories
-(`builtin-lan`, `builtin-ai`, …). A rule references them by name in
+`model.Catalog` is a fixed, ordered list of 13 read-only categories
+(`builtin-lan`, `builtin-ai`, …; `builtin-finance` since v0.23). A rule references them by name in
 `match.ruleSet` like any user set, but they are never stored in
 `Settings.ruleSets`; the prefix `builtin-` is reserved (400 for a user set).
 Order matters: first match wins, see the comment in
