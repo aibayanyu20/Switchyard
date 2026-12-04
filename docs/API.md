@@ -2134,7 +2134,8 @@ picks the lowest latency, leaving a working member only for one at least
 50 ms and 30% faster in 3 rounds in a row.
 
 Config check kinds: `profile_unresolved` (danger), `profile_proxy_direct`
-(warn: a proxy target that is a direct connection on this device). Deleting
+(warn: a proxy target that is a direct connection on this device; not for a
+`select` / `fallback` group with `direct` as its first member). Deleting
 a user rule set that a profile references is a 409 `rule_set_in_use`.
 
 #### Custom groups (自定义分组, v0.17)

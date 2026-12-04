@@ -195,7 +195,7 @@ func (s *subject) profileFindings() []Finding {
 			if l := s.idx.outLabel(r.Target, prof); !slices.Contains(targets, l) && len(targets) < 3 {
 				targets = append(targets, l)
 			}
-		case r.Out == string(model.OutboundDirect) && r.Target != "" && r.Target != r.Out:
+		case r.Out == string(model.OutboundDirect) && r.Target != "" && !directFirst(s.device.Profile.Groups, r.Target):
 			direct = append(direct, r.ref())
 		}
 	}
@@ -211,15 +211,40 @@ func (s *subject) profileFindings() []Finding {
 		out = append(out, f)
 	}
 	if len(direct) > 0 {
+		why := "「节点选择」「自动选择」用的是设备的默认出口，现在是直连；或者分组里没有节点，只剩直连。"
+		fix := "把这台设备的默认出口改成节点，或者在方案里给这些规则指定服务器 / 分组。"
+		action := &Action{Type: "link", To: s.DefaultLink, Label: "去看设备"}
+		if isExit(s.Default) {
+			why = "它们的分组里一个节点都没有，只剩直连。"
+			fix = "给分组里的服务器、外部订阅补上节点。本来就想直连的话，把「直连」排到分组的第一个。"
+			action = &Action{Type: "link", To: profileLink(s.device.Profile.ID), Label: "去看方案"}
+		}
 		f := Finding{Kind: KindProfileProxyDirect, Severity: Warn, Category: CatExit, Scope: s.Scope, Rules: direct,
 			Title:  fmt.Sprintf("%s里 %d 条走代理的规则在这台设备上是直连", name, len(direct)),
-			Detail: fmt.Sprintf("%s 在设备上实际走直连：「节点选择」「自动选择」用的是设备的默认出口（现在是%s），或者分组里只有直连可用。", refList(direct), s.outLabel(s.Default)),
-			Fix:    "把这台设备的默认出口改成节点，或者在方案里给这些规则指定服务器 / 分组。",
-			Action: &Action{Type: "link", To: s.DefaultLink, Label: "去看设备"}}
+			Detail: fmt.Sprintf("%s 在设备上实际走直连：%s", refList(direct), why),
+			Fix:    fix,
+			Action: action}
 		f.finish("")
 		out = append(out, f)
 	}
 	return out
+}
+
+// directFirst reports whether target t asks for a direct connection: 直连
+// itself, or a group with it in the first place (a device always uses the
+// first usable member of 手动选择 and 故障转移).
+func directFirst(groups []model.ProfileGroup, t string) bool {
+	for range len(groups) + 1 { // groups may contain groups, never a loop
+		if t == string(model.OutboundDirect) {
+			return true
+		}
+		i := slices.IndexFunc(groups, func(g model.ProfileGroup) bool { return t == fmt.Sprintf("group:%d", g.ID) })
+		if i < 0 || len(groups[i].Members) == 0 || groups[i].Kind == model.GroupKindURLTest || groups[i].Kind == model.GroupKindLoadBalance {
+			return false
+		}
+		t = groups[i].Members[0]
+	}
+	return false
 }
 
 // refList names up to three refs: 「设备规则 #1、默认出口 等 4 处」.
