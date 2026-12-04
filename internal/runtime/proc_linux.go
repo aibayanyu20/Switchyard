@@ -6,10 +6,16 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
+
+// dieWithParent has the kernel kill the child when switchyard is gone, however
+// it ended (after setProcessGroup).
+func dieWithParent(cmd *exec.Cmd) { cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL }
 
 // processExe returns the binary pid runs (/proc/<pid>/exe). A binary that
 // was replaced or removed since the process started ("… (deleted)") is an

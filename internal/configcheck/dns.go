@@ -162,6 +162,19 @@ func (s *subject) dnsDirectLabel() string {
 	return d
 }
 
+// ipOnly is rulecheck.IPOnly that also knows the user rule sets without any
+// domain.
+func (s *subject) ipOnly(m model.RuleMatch) bool {
+	if rulecheck.IPOnly(m) {
+		return true
+	}
+	if m.Invert || len(m.RuleSet) == 0 || slices.ContainsFunc(m.RuleSet, func(n string) bool { return !s.in.IPOnlySets[n] }) {
+		return false
+	}
+	m.RuleSet = nil
+	return !rulecheck.DomainShaped(m)
+}
+
 // gwIPOnlyFindings is D-GW1: a node rule with IP conditions only gets no
 // DNS mirror; with a local fallback its domains are answered locally.
 func (s *subject) gwIPOnlyFindings() []Finding {
@@ -172,7 +185,7 @@ func (s *subject) gwIPOnlyFindings() []Finding {
 	}
 	var out []Finding
 	for _, r := range s.Rules {
-		if !isExit(r.Out) || !rulecheck.IPOnly(r.Match) {
+		if !isExit(r.Out) || !s.ipOnly(r.Match) {
 			continue
 		}
 		o := s.outLabel(r.Out)
@@ -223,6 +236,7 @@ func (r dnsRule) match() (model.RuleMatch, bool) {
 		if n, ok := strings.CutPrefix(t, "geosite-"); ok {
 			m.Geosite = append(m.Geosite, n)
 		} else if n, ok := strings.CutPrefix(t, "user-"); ok {
+			n, _, _ = strings.Cut(n, ".") // user-x.dns
 			m.RuleSet = append(m.RuleSet, n)
 		} else {
 			return model.RuleMatch{}, false
@@ -409,6 +423,101 @@ func (s *subject) gwShadowFindings(shadows map[string][]string) []Finding {
 	}
 	if len(rest) > 0 {
 		out = append(out, s.shadowFinding(nil, rest, srule{}, nil))
+	}
+	return out
+}
+
+// gwRemoteSetFindings is D-GW3: the DNS mirror of a direct / block rule uses a
+// rule set that is not on this machine yet, so nobody knows whether it has IP
+// ranges. With one, sing-box asks the local DNS server for
+// every name that gets there, also those a later rule or the default sends
+// to a node.
+func (s *subject) gwRemoteSetFindings() []Finding {
+	if !s.Gateway {
+		return nil
+	}
+	keys := s.scopeKeys()
+	if len(keys) == 0 {
+		return nil
+	}
+	leaks := leakingSets(s.in.GatewayConfig, keys)
+	var out []Finding
+	for _, n := range leaks {
+		rs, ok := s.in.Settings.RuleSetByName(n)
+		i := slices.IndexFunc(s.Rules, func(r srule) bool { return !isExit(r.Out) && slices.Contains(r.Match.RuleSetNames(), n) })
+		if !ok || i < 0 {
+			continue
+		}
+		r, label := s.Rules[i], rs.Label
+		if label == "" {
+			label = rs.Name
+		}
+		f := Finding{Kind: KindGWRemoteSet, Severity: Warn, Category: CatDNS, Scope: s.Scope, Rules: []RuleRef{r.ref()},
+			Title: fmt.Sprintf("规则集「%s」还没有下载到本机，走节点的网站可能被本地 DNS 看到", label),
+			Detail: fmt.Sprintf("%s 用到了它。没下载好之前不知道里面有没有 IP 段：只要有，旁路由就会把没被前面规则认出的域名先问一遍本地 DNS（%s），包括后面要走节点的网站。",
+				r.Label, s.dnsDirectLabel()),
+			Fix:    "等几分钟，后台会自动重试，下载好后自动处理，不用改规则。一直不行，请检查这个规则集的下载地址能不能打开；放在 GitHub 上的，可以在系统设置里开启「下载加速」，或者把「规则集下载出口」换成能连上的节点。",
+			Action: &Action{Type: "link", To: "/rules?tab=sets", Label: "去看规则集"}}
+		f.finish(n)
+		out = append(out, f)
+	}
+	return out
+}
+
+// leakingSets are the user rule sets sing-box downloads itself that a local
+// (dns-direct) DNS rule of one of the scopes uses in front of one that
+// resolves through a node.
+func leakingSets(cfg []byte, keys []string) []string {
+	var c struct {
+		DNS struct {
+			Rules []dnsRule `json:"rules"`
+		} `json:"dns"`
+		Route struct {
+			RuleSet []struct {
+				Type string `json:"type"`
+				Tag  string `json:"tag"`
+			} `json:"rule_set"`
+		} `json:"route"`
+	}
+	if len(cfg) == 0 || json.Unmarshal(cfg, &c) != nil {
+		return nil
+	}
+	remote := map[string]bool{}
+	for _, rs := range c.Route.RuleSet {
+		remote[rs.Tag] = rs.Type == "remote"
+	}
+	var out []string
+	open := map[string][]string{} // scope → sets in front of what follows
+	for _, r := range c.DNS.Rules {
+		key := r.scopeKey()
+		if r.Type == "logical" && len(r.Rules) == 2 {
+			key = r.Rules[0].scopeKey()
+		}
+		if !slices.Contains(keys, key) {
+			continue
+		}
+		if strings.HasPrefix(r.Server, "dns-via-") {
+			for _, n := range open[key] {
+				if !slices.Contains(out, n) {
+					out = append(out, n)
+				}
+			}
+			continue
+		}
+		for _, t := range r.ruleSets() {
+			if n, ok := strings.CutPrefix(t, "user-"); ok && remote[t] {
+				open[key] = append(open[key], n)
+			}
+		}
+	}
+	return out
+}
+
+// ruleSets are the rule sets of r at any depth.
+func (r dnsRule) ruleSets() []string {
+	out := slices.Clone(r.RuleSet)
+	for _, c := range r.Rules {
+		out = append(out, c.ruleSets()...)
 	}
 	return out
 }

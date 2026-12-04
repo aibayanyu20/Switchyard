@@ -126,10 +126,17 @@ type Server struct {
 	simSets     sync.Map          // 模拟请求: rule-set file name → *simSet
 	simFetchMu  sync.Mutex
 	simFetching map[string]*simFetch // 模拟请求: in-flight rule-set downloads
-	rsMu        sync.Mutex
-	usageMu     sync.Mutex // one usage pull round at a time
-	extMu       sync.Mutex // one external refresh at a time
+	sets        *ruleSetFiles        // copies of the remote rule sets
+	usageMu     sync.Mutex           // one usage pull round at a time
+	extMu       sync.Mutex           // one external refresh at a time
 	usageEvery  time.Duration
+
+	// Servers that wait for subscriber changes (serverpush.go; guarded by
+	// mu, nil = not read yet), the RunServerPush interval and the pause
+	// after a first failure (tests shorten it).
+	push      map[int64]*serverPush
+	pushEvery time.Duration
+	pushRetry time.Duration
 
 	// 检查版本 / 一键升级: release API, its client, the files that tell how
 	// this install upgrades (tests point them elsewhere), the cached check
@@ -224,6 +231,8 @@ func New(opts Options) *Server {
 		dataDir:       opts.DataDir,
 		subPort:       opts.SubPort,
 		usageEvery:    usagePullInterval,
+		pushEvery:     pushTickInterval,
+		pushRetry:     pushRetryFirst,
 		upAPI:         upgrade.DefaultAPIURL,
 		upHTTP:        &http.Client{Timeout: versionCheckTimeout},
 		upPaths:       upgrade.DefaultPaths,
@@ -231,12 +240,14 @@ func New(opts Options) *Server {
 		upEvery:       upgradeTickInterval,
 		fo:            newFailoverState(),
 		reqs:          newRequestCollector(),
+		sets:          newRuleSetFiles(),
 	}
 	if ls, err := rulelists.Open(srv.ruleListPath()); err != nil {
 		lg.Error("rule lists", "err", err)
 	} else {
 		srv.lists = ls
 	}
+	srv.jobs.OnDone = srv.jobDone
 	srv.activityFastEvery = activityFastInterval
 	srv.activityFastLease = activityFastLeaseTime
 	srv.actKick = make(chan struct{}, 1)

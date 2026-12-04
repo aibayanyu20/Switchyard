@@ -154,6 +154,7 @@ func quanxRules(p Profile, w *warner, policy func(Rule) string) (host, ip []quan
 		}
 		add(&host, hostLines, hostSets)
 		add(&ip, ipLines, ipSets)
+		warnSets(p, ru, w, "quanx", "Quantumult X")
 	}
 	return host, ip
 }

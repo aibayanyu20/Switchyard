@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"switchyard/internal/model"
@@ -203,6 +204,9 @@ type Guard struct {
 	// install so an apply picks up new interfaces; nil = no exemption for
 	// bridged frames.
 	MACs func() ([]string, error)
+
+	mu        sync.Mutex
+	installed string // script of the last successful Install ("" after Remove)
 }
 
 // New returns a Guard using the real nft (the service has CAP_NET_ADMIN,
@@ -248,24 +252,45 @@ func (g *Guard) nft(ctx context.Context, script string) error {
 	return nil
 }
 
+// ruleset is Ruleset with this host's current MACs.
+func (g *Guard) ruleset(lanCIDRs []string) (script string, lan []string, err error) {
+	var macs []string
+	if g.MACs != nil {
+		if macs, err = g.MACs(); err != nil {
+			return "", nil, fmt.Errorf("读取本机网卡 MAC 失败，断网保护没有生效：%w", err)
+		}
+	}
+	return Ruleset(lanCIDRs, macs)
+}
+
 // Install atomically installs or replaces the table for the client source
 // prefixes lanCIDRs and returns the prefixes covered.
 func (g *Guard) Install(ctx context.Context, lanCIDRs []string) ([]string, error) {
-	var macs []string
-	if g.MACs != nil {
-		var err error
-		if macs, err = g.MACs(); err != nil {
-			return nil, fmt.Errorf("读取本机网卡 MAC 失败，断网保护没有生效：%w", err)
-		}
-	}
-	script, lan, err := Ruleset(lanCIDRs, macs)
+	script, lan, err := g.ruleset(lanCIDRs)
 	if err != nil {
 		return nil, err
 	}
 	if err := g.nft(ctx, script); err != nil {
 		return nil, err
 	}
+	g.setInstalled(script)
 	return lan, nil
+}
+
+// Current reports whether the table this process installed last is what
+// Install would install now: same client prefixes, same host MACs (frames to
+// a network card that appeared later would count as merely bridged).
+func (g *Guard) Current(lanCIDRs []string) bool {
+	script, _, err := g.ruleset(lanCIDRs)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return err == nil && script == g.installed
+}
+
+func (g *Guard) setInstalled(script string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.installed = script
 }
 
 // Remove deletes the table (a missing table is not an error). Without nft
@@ -274,5 +299,9 @@ func (g *Guard) Remove(ctx context.Context) error {
 	if _, err := g.LookPath("nft"); err != nil {
 		return nil
 	}
-	return g.nft(ctx, RemoveScript())
+	if err := g.nft(ctx, RemoveScript()); err != nil {
+		return err
+	}
+	g.setInstalled("")
+	return nil
 }

@@ -34,8 +34,8 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	}
 	var groups []map[string]any
 	for _, g := range r.groups {
-		mem := r.members(g, w, kept, false)
-		x := map[string]any{"name": g.Name, "type": g.Kind, "proxies": mem}
+		g = r.fit(g, w, kept, false)
+		x := map[string]any{"name": g.Name, "type": g.Kind, "proxies": g.Members}
 		switch g.Kind {
 		case "url-test":
 			x["url"], x["interval"], x["tolerance"] = r.testURL(), 600, 50
@@ -49,6 +49,10 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	providers := map[string]any{}
 	var rules []string
 	for _, ru := range r.p.Rules {
+		if n := negatedLoss(r.p, ru.Match, false); n != "" {
+			w.rule(ru, "规则集「%s」里有 Clash 用不了的规则，取反后会多匹配，整条规则已跳过", setLabel(r.p, n))
+			continue
+		}
 		pol, ok := r.policy(ru.Target, "DIRECT", "REJECT", "REJECT-DROP")
 		if !ok {
 			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
@@ -59,6 +63,7 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 		}
 		if len(lines) > 0 {
 			r.clashProviders(ru, providers, w)
+			warnSets(r.p, ru, w, "clash", "Clash")
 		}
 	}
 	fin, ok := r.policy(r.p.Final, "DIRECT", "REJECT", "REJECT-DROP")
@@ -241,7 +246,8 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	}
 	b.WriteString("\n[Proxy Group]\n")
 	for _, g := range r.groups {
-		mem := strings.Join(r.members(g, w, usable, false), ",")
+		g = r.fit(g, w, usable, false)
+		mem := strings.Join(g.Members, ",")
 		switch g.Kind {
 		case "url-test":
 			fmt.Fprintf(&b, "%s = url-test,%s,url=%s,interval=600,tolerance=50,timeout=5\n", g.Name, mem, r.testURL())
@@ -278,6 +284,9 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 		}
 		for _, l := range lines {
 			b.WriteString(l + "\n")
+		}
+		if len(lines) > 0 {
+			warnSets(r.p, ru, w, "shadowrocket", "Shadowrocket")
 		}
 	}
 	fin, ok := r.policy(r.p.Final, "DIRECT", "REJECT", "REJECT-DROP")
@@ -385,7 +394,8 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	b.WriteString("[policy]\n")
 	for _, g := range r.groups {
 		var mem []string
-		for _, m := range r.members(g, w, kept, false) {
+		g = r.fit(g, w, kept, false)
+		for _, m := range g.Members {
 			switch m {
 			case "DIRECT":
 				m = "direct"
@@ -502,12 +512,20 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		kept[p.Name] = true
 	}
 	var groups []any
+	block := "" // tag of the block outbound, only made for a group with 拦截
 	for _, g := range r.groups {
-		// sing-box (1.12+) has no reject outbound to put in a group
+		g = r.fit(g, w, kept, g.Kind != "select") // a urltest could never pick 拦截
 		var mem []string
-		for _, m := range r.members(g, w, kept, true) {
-			if m == "DIRECT" {
+		for _, m := range g.Members {
+			switch m {
+			case "DIRECT":
 				m = "direct"
+			case "REJECT":
+				if block == "" {
+					block = uniqueName("block", used)
+					outs = append(outs, map[string]any{"type": "block", "tag": block})
+				}
+				m = block
 			}
 			mem = append(mem, m)
 		}
@@ -602,6 +620,17 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		sets = append(sets, map[string]any{"type": "remote", "tag": "geoip-" + n, "format": "binary",
 			"url": strings.ReplaceAll(u, "{name}", n), "download_detour": GroupSelect, "update_interval": "1d"})
 	}
+	dnsFinal := "dns-remote"
+	if len(kept) == 0 {
+		// 节点选择 leads nowhere: the direct sites still need DNS, and sing-box
+		// does not start without the rule sets
+		dnsFinal = "dns-local"
+		for _, s := range sets {
+			if m := s.(map[string]any); m["download_detour"] == GroupSelect {
+				m["download_detour"] = "direct"
+			}
+		}
+	}
 	fin, ok := r.policy(r.p.Final, "direct", "", "")
 	if !ok || fin == "" {
 		fin = GroupSelect
@@ -622,7 +651,7 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 				map[string]any{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": GroupSelect},
 				map[string]any{"type": "https", "tag": "dns-local", "server": "223.5.5.5"},
 			},
-			"final": "dns-remote",
+			"final": dnsFinal,
 		},
 		"inbounds": []any{
 			map[string]any{"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}, "auto_route": true, "strict_route": true},

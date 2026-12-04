@@ -230,8 +230,16 @@ func TestKillSwitchErrorsReported(t *testing.T) {
 		t.Fatalf("recovered status = %+v", ks)
 	}
 
-	// No LAN CIDR detected.
+	// No LAN CIDR detected: the last ones of this host stay protected; an
+	// error only when none were ever detected.
 	h.interfaces = func() ([]hostIface, error) { return nil, nil }
+	e.srv.Apply(context.Background(), "no lan")
+	if ks = e.gatewayStatus(t).KillSwitch; !ks.Active || ks.Error != "" || strings.Join(ks.LANCIDRs, ",") != "192.168.1.0/24" {
+		t.Fatalf("last LAN status = %+v", ks)
+	}
+	if err := e.st.SetLastLANCIDRs(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
 	e.srv.Apply(context.Background(), "no lan")
 	if ks = e.gatewayStatus(t).KillSwitch; !strings.Contains(ks.Error, "局域网") {
 		t.Fatalf("no LAN status = %+v", ks)
@@ -304,8 +312,11 @@ func TestKillSwitchCoversDeviceSources(t *testing.T) {
 		t.Fatalf("status = %+v", ks)
 	}
 
-	// No LAN detected: the device prefixes alone are still protected;
+	// No LAN ever detected: the device prefixes alone are still protected;
 	// ErrNoLAN only when there is nothing at all.
+	if err := e.st.SetLastLANCIDRs(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
 	h.interfaces = func() ([]hostIface, error) { return nil, nil }
 	e.srv.Apply(context.Background(), "no lan")
 	if ks = e.gatewayStatus(t).KillSwitch; !ks.Active || ks.Error != "" || strings.Join(ks.LANCIDRs, ",") != "10.20.0.5/32,172.20.0.16/28,192.168.1.30/32" {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Rule } from '@/api/types'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, nodesApi } from '@/api'
 import MergeOrder from '@/components/rules/MergeOrder.vue'
@@ -12,8 +12,10 @@ import { useAction } from '@/composables/useAsync'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useDevicesStore } from '@/stores/devices'
 import { useNodesStore } from '@/stores/nodes'
+import { confirmOverwrite } from '@/utils/feedback'
 import { devicesOnNode } from '@/utils/layers'
 import { nodeRef } from '@/utils/outbound'
+import { sameSavedRules } from '@/utils/ruleItems'
 
 /** v0.16 节点规则 page (was NodeRulesDrawer): applied to devices whose 默认出口 is this node. */
 const props = defineProps<{ id: number }>()
@@ -47,10 +49,18 @@ const dirty = ref(false)
 useLeaveGuard(dirty)
 
 const rulesProblems = ref<string[]>([])
-const saveAction = useAction(async (rules: Rule[]) => {
+const editor = useTemplateRef<InstanceType<typeof RulesWorkbench>>('editor')
+const saveAction = useAction(async (rules: Rule[], base: readonly Rule[]) => {
   try {
+    const now = ((await nodesApi.list()).nodes ?? []).find(n => n.id === props.id)
+    if (now && !sameSavedRules(base, now.rules ?? [], 'node')) {
+      nodesStore.upsert(now)
+      if (!await confirmOverwrite('节点规则'))
+        return
+    }
     const res = await nodesApi.saveRules(props.id, rules)
     nodesStore.upsert(res.node)
+    await editor.value?.adopt()
     rulesProblems.value = []
   }
   catch (e) {
@@ -87,6 +97,8 @@ watch(() => JSON.stringify(node.value?.rules ?? []), () => {
         <span>· {{ latency }}</span>
       </div>
       <RulesWorkbench
+        ref="editor"
+        :key="node.id"
         v-model:view="viewQuery"
         scope="node"
         :label="node.name"

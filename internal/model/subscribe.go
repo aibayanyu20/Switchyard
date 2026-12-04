@@ -255,7 +255,7 @@ const (
 // Alert is one reminder on the usage workbench.
 type Alert struct {
 	ID         int64      `json:"id"`
-	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring (v0.11) host_quota (v0.16)
+	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring (v0.11) host_quota (v0.16) push_failed
 	Ref        string     `json:"ref"`  // "subscriber:3", "server:2", "ext:1", "host"
 	Level      string     `json:"level"`
 	Message    string     `json:"message"`

@@ -31,7 +31,12 @@ names and shapes come from `internal/model` (camelCase JSON tags).
   `status` is one of `applied`, `check_failed`, `start_failed`, `skipped`
   (sing-box binary not available), `invalid` (compile validation failed; error
   lists problems). The DB change is kept even when apply fails; the UI shows a
-  banner with `error`. Mutations are serialised server-side (one at a time).
+  banner with `error`. `held: true` (absent otherwise, only with
+  `start_failed`): nothing is wrong with the change, a rule set it needs is not
+  downloaded yet (see "Local copies"); the previous config runs on and the
+  change is applied by itself. Config versions (`lastVersion` of
+  `GET /api/status`, `/api/config/versions`) carry the same field. Mutations
+  are serialised server-side (one at a time).
 
 ## Auth
 
@@ -130,7 +135,7 @@ v0.16: `Device.backupOutbounds` (备用节点 for `defaultOutbound`) and
 | `GET /api/config/current` | – | `{"config": "<json text>"}` — freshly compiled from DB (not applied); 400 with problems if invalid |
 | `GET /api/config/versions` | – | `{"versions": [ConfigVersion]}` newest first, max 50, no `config` field |
 | `GET /api/config/versions/{id}` | – | `{"version": ConfigVersion}` with `config` |
-| `POST /api/apply` | – | `{"apply"}` — force regenerate + apply |
+| `POST /api/apply` | – | `{"apply"}` — force regenerate + apply; restarts sing-box even when the config did not change |
 
 ## Static files
 
@@ -685,9 +690,9 @@ MAC, one global rule `example.org → node-3`, policy allow → direct):
 `GatewaySettings.killSwitch` (boolean, default `true`; absent in stored data or in a PUT = `true`).
 
 - While gateway mode is `enabled` and `killSwitch` is true, Switchyard keeps an nftables table `inet switchyard_guard` with one forward-hook chain (priority filter - 5): `iifname "sy-tun0" accept; oifname "sy-tun0" accept; ether daddr != { <host MACs> } accept; ip saddr { <sources> } ip daddr != { 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/4, 240/4 } counter drop`.
-  - sources = the resolved LAN CIDRs ∪ every registered device's IPv4 source prefixes (enabled or not); IPv6 is ignored.
+  - sources = the resolved LAN CIDRs ∪ every registered device's IPv4 source prefixes (enabled or not); IPv6 is ignored. While the LAN cannot be detected reliably (no address yet, or no default route and no `lanInterface` / `lanCidrs` set), the networks last detected on this host are covered as well (kv `last_lan`; used for nothing else, not part of backups).
   - host MACs (re-read on every install) exempt frames that were only bridged (br_netfilter hosts), so only traffic routed by this host is dropped.
-- Installed / replaced atomically (`nft -f -`) on every apply, including at boot and while gateway mode is requested but not active; removed only when gateway mode or `killSwitch` is turned off. Stopping, restarting, crashing or upgrading the service never removes it. A rollback to an older version removes it (`install.sh`), and so do `--no-gateway` and uninstall.
+- Installed / replaced atomically (`nft -f -`) on every apply, including at boot and while gateway mode is requested but not active, and between applies by the gateway watch; removed only when gateway mode or `killSwitch` is turned off. Stopping, restarting, crashing or upgrading the service never removes it. A rollback to an older version removes it (`install.sh`), and so do `--no-gateway` and uninstall.
 - Needs the `nft` command and CAP_NET_ADMIN; problems never fail the apply.
 - `GET /api/status` → `gateway.killSwitch`: `{wanted, active, error, lanCidrs}` (`lanCidrs` = the protected sources; `error` is Chinese, e.g. 没有找到 nft 命令…).
 - Preflight check `kill_switch` (after `nftables`): warn when 断网保护 is on and `nft` is missing. The `nftables` check notes that sing-box itself does not need the nft command.
@@ -725,7 +730,10 @@ dropped conditions are unchanged.
 
 `applyLocked` when `gateway.enabled`:
 1. run preflight (`GatewayPreflight`); `Active = preflight.ok`,
-   `LANCIDRs = preflight.lanCidrs`;
+   `LANCIDRs = preflight.lanCidrs`. While the tun is active, a LAN address
+   that is gone for a moment does not turn it off: when no check but `lan`
+   fails and `lanInterface` is unchanged, the networks of the running config
+   are kept;
 2. compile + `rt.Apply`. If `Active` and the result is `invalid`,
    `check_failed` or `start_failed`:
    - if the previous config already had an active tun and sing-box is still
@@ -764,10 +772,29 @@ dropped conditions are unchanged.
 4. The server remembers the resulting `GatewayState` (in memory) for
    `/api/status` and activity.
 
+With or without gateway mode, a config that is byte for byte the one the
+running sing-box was started with is not applied again: no restart, `status`
+is `applied` and a version is still recorded. Only `POST /api/apply` always
+restarts.
+
 Runtime (`internal/runtime`): after an **unexpected** sing-box exit while the
 running config has a tun inbound, best-effort run `nft delete table inet
 sing-box` if `nft` is in PATH (a kill -9 leaves the table and LAN clients are
 blackholed; the automatic restart also cleans it). Never fail because of it.
+
+### Gateway watch
+
+Every 20 s while gateway mode is enabled (Linux only, not after sing-box was
+stopped):
+- not active because the preflight failed: applied once it passes (version
+  reason `主机检查已通过，自动开启旁路由`). A tun that failed to start is not
+  retried;
+- active and the detected LAN networks changed, the same on two checks in a
+  row: applied once per change (`局域网网段变化`). Networks that are only
+  missing change nothing;
+- 断网保护 wanted but missing or out of date (`nft` installed later, new
+  prefixes or network cards): only its table is installed, sing-box is not
+  touched and no version is recorded.
 
 ### Status
 
@@ -1196,7 +1223,7 @@ rules stored before v0.9 decode, validate and compile exactly as before
 |---|---|---|---|
 | `domain` / `domainSuffix` / `domainKeyword` / `domainRegex` | string[] | `domain` / `domain_suffix` / `domain_keyword` / `domain_regex` | unchanged (lowercased on emit) |
 | `geosite` / `geoip` | string[] | `rule_set` `geosite-<x>` / `geoip-<x>` | unchanged |
-| `ruleSet` | string[] | `rule_set` `user-<name>` (after the geo tags) | names of `settings.ruleSets`; must exist |
+| `ruleSet` | string[] | `rule_set` `user-<name>` and / or `user-<name>.ip` (after the geo tags; see User rule sets) | names of `settings.ruleSets`; must exist |
 | `ipCidr` | string[] | `ip_cidr` | unchanged |
 | `ipIsPrivate` | bool | `ip_is_private` | destination is private / LAN (sing-box `!IsPublicAddr`) |
 | `sourceIpCidr` | string[] | `source_ip_cidr` | prefix or bare IP |
@@ -1258,8 +1285,9 @@ client waits for its own timeout. Invalid as `ruleSetDetour` or a rule set
   to 300 ms to new connections of server-speaks-first protocols. The tun
   (旁路由) inbound already sniffs everything.
 - **Rule-set downloads (http_clients).** The deprecated
-  `download_detour` is gone. When at least one remote rule set (geo or
-  user) is emitted, the config gets top-level
+  `download_detour` is gone. When at least one rule set (geo or user) is
+  emitted as `type: remote` (only one without a local copy, see User rule
+  sets), the config gets top-level
   `"http_clients":[{"tag":"dl-direct"},{"tag":"dl-node-3","detour":"node-3"},…]`
   (sorted; the direct client never has a detour — a detour to a plain direct
   outbound is fatal), each remote set gets `"http_client":"dl-<outbound tag>"`
@@ -1274,7 +1302,12 @@ client waits for its own timeout. Invalid as `ruleSetDetour` or a rule set
   through it), under-approximated for direct / block rules that use a v0.9
   condition (so e.g. "google.com + QUIC → block" cannot shadow a later
   "google.com → node" mirror). Rules with nothing domain-shaped left produce
-  no DNS rule.
+  no DNS rule. Of a user rule set only the domain half is referenced; a set
+  with IP ranges only counts as a destination IP condition, like geoip. An
+  inline set with inverted or logical rules on domains **and** destination IPs
+  has a third set `user-<name>.dns` (the domain half plus the over-approximated
+  domain part of those rules), emitted only when a DNS rule that
+  over-approximates uses it.
 
 ### User rule sets: `settings.ruleSets`
 
@@ -1287,6 +1320,11 @@ client waits for its own timeout. Invalid as `ruleSetDetour` or a rule set
 ```
 
 - `name` `^[a-z0-9][a-z0-9_-]{0,31}$`, unique; compiled tag `user-<name>`.
+  IP ranges are split off into a second set `user-<name>.ip`: route rules use
+  both, DNS rules only the first (with an IP range in a DNS rule sing-box asks
+  that rule's DNS server for every domain that gets there). An inline set has
+  only the halves it needs, a downloaded one always both. An inverted or
+  logical rule with destination IPs goes whole into the IP half.
   `label` ≤ 64 runes. At most 128 sets (64 before v0.11).
 - `kind:"remote"`: `url` http(s) ≤ 2048 chars, no `rules`; `format`
   `binary`|`source`|"" (by extension: `.json` = source, else binary);
@@ -1300,6 +1338,42 @@ client waits for its own timeout. Invalid as `ruleSetDetour` or a rule set
   `sourceIpIsPrivate`, `ipVersion`.
 - Only sets referenced by an emitted rule are compiled (sorted by tag, after
   the geo sets).
+- **Local copies.** Remote sets, and geosite / geoip lists that are not
+  bundled, are downloaded by Switchyard to `<data>/rulesets` and compiled as
+  `type: local`, `format: binary` (`.srs`; a user set as its two halves, an
+  AdGuard `.srs` whole as the domain half). Next to them a small `.json` holds
+  the checksums: a missing, empty or damaged file counts as no copy and is
+  downloaded again.
+- **Download exit.** The set's `detour`, else `ruleSetDetour`. For a node or
+  relay a short-lived second sing-box with only that outbound (and a loopback
+  proxy with random credentials) carries the download, one for all sets of the
+  same exit; there is no direct request. For a GitHub address `githubMirror`
+  is tried as well, through the same exit, when the address itself fails or
+  takes more than 4 s.
+- An apply waits up to 10 s for a new download, with sing-box still running; a
+  slower one goes on in the background and later applies do not wait for it
+  again. It ends after 5 min, or after 30 s without data; at once when an apply
+  no longer needs the set or gets it from another address, mirror or exit
+  (previews and checks never end one). Up to 6 downloads run at a time; what
+  they bring is converted one set after the other, because sing-box needs
+  several hundred MB for a large list. Copies are refreshed at `updateInterval` (geosite / geoip:
+  daily) without a restart; a failed refresh keeps the old copy.
+- **A set that is still missing never stops a running sing-box.** The apply
+  ends with `start_failed` and `held: true`, its `error` names the set, its
+  address and the reason; the change is saved, the previous config keeps
+  running. The download is tried again about every 10 min, and at once by
+  `POST /api/apply` (one that is still running goes on) or after a change of
+  the address, `githubMirror` or the exit. When it is through, the saved state
+  is applied by itself (version reason `规则集已下载到本机`). Until then every
+  other change waits for it too, without delay.
+- Sets that `config.json` already has as `type: remote` (from an older version)
+  are in sing-box's cache and hold nothing up. Their copies are used by the
+  next apply, or at once when that changes the DNS rules of the active gateway.
+- At boot the previous `config.json` is started while a missing set is
+  downloaded. Only when nothing runs (no previous config, or it does not start)
+  sing-box is started with the set as `type: remote` (a user set undivided, as
+  `user-<name>`) and downloads it through its exit. A config with rule-set
+  files or remote sets gets 20 s instead of 3 s to become ready.
 - `GET /api/settings` returns `ruleSets` (absent when empty).
   `PUT /api/settings`: absent / `null` `ruleSets` keeps the stored list (old
   clients never wipe it); a present list replaces it. Removing a set that
@@ -1518,7 +1592,11 @@ Kinds (severity):
   logical rule — next to a port / network / source condition, inverted, or
   inside AND / OR / NOT — which cannot carry no-resolve),
   `dns_gw_iponly_node` (warn; reported for devices / 其他设备 with their
-  real fallback, never for the global list alone),
+  real fallback, never for the global list alone; a user rule set without any
+  domain counts as IP-only),
+  `dns_gw_remote_set` (warn: a direct / block rule uses a user rule set that
+  is not on this machine yet, in front of something that goes to
+  a node; if the set has IP ranges, those names are asked locally first),
   `dns_gw_mirror_shadow` (danger; read from the compiled DNS rules, only for
   a direct / block rule whose mirror drops port / network — the v0.19
   compiler no longer produces it), `dns_gw_ipv6_bypass` (gateway
@@ -2003,8 +2081,16 @@ subscription port.
   cannot carry subscribers and are left out of subscriptions).
 - `pendingDeploy` also becomes true when the subscriber set or the statistics
   switch changed. After subscriber changes Switchyard redeploys by itself every
-  server that has saved SSH credentials, a trusted host key and a previous
-  deploy; others stay pending.
+  server that is enabled and has saved SSH credentials, a trusted host key and
+  a previous deploy; others stay pending and are deployed once they meet this
+  (or with 「立即部署」). A change made while a deploy runs is followed by
+  another deploy. A failed one is retried after 2 min, doubling up to 6 h; a
+  new subscriber change or a restart of Switchyard retries at once. Servers
+  that only have edits of the owner are never deployed by themselves, and
+  neither is a waiting server after an uninstall that failed or was canceled:
+  `push_failed` says so until it is uninstalled or deployed by hand. Waiting
+  servers are not part of backups: after a restore they only show
+  `pendingDeploy`.
 - New deploy steps (present only when they apply): `legacy` 接管旧安装 (after
   connect), `camouflage` 伪装站 (before config), `agent` 用量采集 (after
   firewall; never fatal). Use the job's `steps` list as before.
@@ -2046,13 +2132,13 @@ subscription port.
 | `enabled` | bool | |
 | `expiresAt` | RFC3339\|null | |
 | `quotaBytes` | int | 0 = unlimited |
-| `quotaResetDay` | int | 0 = never, 1-28 |
+| `quotaResetDay` | int | 0 = never (usage adds up from `periodStart`), 1-28 |
 | `periodStart` | RFC3339 | start of the current quota period |
 | `pausedReason` | `""`\|`quota`\|`expired` | set automatically; servers drop the user |
 | `active` | bool | enabled, not paused, not expired |
 | `includeExternal` | bool | default false: external nodes/rules are added to this user's subscription |
 | `allServers`, `serverIds` | | which servers the user may use |
-| `periodUp`, `periodDown` | int | bytes in the current period |
+| `periodUp`, `periodDown` | int | bytes in the current period, however long it is (counted from the hour of `periodStart`) |
 | `serverCount` | int | |
 | `externalNodeCount` | int | read-only: external-subscription nodes this user actually receives (enabled subscription, enabled node, not removed upstream); 0 when `includeExternal` is false or there are none |
 | `token` | string | |
@@ -2158,8 +2244,10 @@ targets) and per-external-subscription groups.
   REJECT-TINYGIF / REJECT-NO-DROP. It may not start with `#` `;` `[` or
   `//` (Shadowrocket would read the line as a comment / section). v0.17:
   names stored before these checks are renamed at render (`PASS` →
-  `PASS 分组`, leading `#` `;` `[` `//` dropped; external group names get
-  the same cleanup).
+  `PASS 分组`, leading `#` `;` `[` `//` dropped; server and external group
+  names get the same cleanup). Node names equal to one of these built-ins are
+  renamed too (`direct` → `direct 2`); servers and external subscriptions
+  become `服务器 <id>` / `外部订阅 <id>`.
 - `kind`: `select` (手动选择) · `url-test` (自动测速，选延迟最低) ·
   `fallback` (故障转移，按顺序用第一个能用的) · `load-balance` (负载均衡).
 - `members` (explicit, in order; trimmed, repeats dropped):
@@ -2191,9 +2279,15 @@ and (v0.17) a profile still saves with such a stale `server:` / `ext:` /
 submitted groups). In sing-box output a shadow-tls wrapper outbound is
 tagged `<node> (stls)`, or `<node> (stls) 2`, … when a group or node
 already has that name.
-Repeats are dropped (first wins). A group left without members gets
-`DIRECT` only, with the preview warning
-「分组「X」在这份订阅里没有可用节点，暂时只有 DIRECT」. 节点选择 lists
+Repeats are dropped (first wins). Missing nodes never turn a group into a
+direct connection: a group (custom, server or external) left without members,
+because the subscriber does not get them or the client does not support them,
+becomes a `select` with only 自动选择 (节点选择 when 节点选择 does not list the
+group), with the preview warning
+「分组「X」在这份订阅里没有可用节点，改走「自动选择」」. When only the members in
+front of `direct` are missing, that group is put in front of it, also with a
+warning; `direct` listed first (or only after `block`) stays first. Without any usable node 自动选择
+rejects (「这份订阅里没有可用节点，要走代理的网站会打不开」). 节点选择 lists
 自动选择, then the custom groups that do not contain 节点选择 themselves
 (directly or through other custom groups: the clients refuse loops), then
 the external groups, the own nodes and DIRECT. A node named like a custom
@@ -2212,8 +2306,9 @@ Per client:
 | `load-balance` | `load-balance` (`url`, `interval: 600`, `strategy: consistent-hashing`) | `urltest` + warning | `load-balance,…,url=…,interval=600` | `round-robin` (`check-interval=600`) |
 
 DIRECT / REJECT members: `DIRECT` / `REJECT` (Clash, Shadowrocket),
-`direct` / `reject` (Quantumult X); sing-box has no reject outbound for
-groups, so `block` members are left out there with a warning. The plain
+`direct` / `reject` (Quantumult X), a `block` outbound (sing-box). In the
+groups that become a `urltest` for sing-box `block` members are left out with
+a warning, unless nothing else is left. The plain
 share-link subscription carries nodes only. Global rules and external
 group mappings never use `group:<id>` (`PUT /api/external-subs/{id}/groups`
 refuses it).
@@ -2243,6 +2338,11 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   the config (rules + groups).
 - `GET /sub/{token}/rules/{geosite-<n>|user-<n>}.{clash|shadowrocket|quanx}`:
   converted rule sets (cached 24 h under `<data>/subscribe/rulesets`).
+  Clash lists also carry ports, networks, sources, regexes and AND / OR / NOT;
+  Shadowrocket and Quantumult X lists only domains, suffixes, keywords and IP
+  ranges. A rule a list cannot carry is left out, never widened; for inline
+  sets the preview warns once per set with their number. A Clash rule that
+  inverts an inline set with something left out is skipped with a warning.
   v0.26: `quanx-host` / `quanx-ip` are the domain and the IP entries of
   `quanx`, and `rule-<hash>.quanx` holds lines written in the profile itself
   that have to stand between two lists. Quantumult X configs order them as
@@ -2337,7 +2437,8 @@ be missed). Subscriber key `0` = 本机 (Switchyard's own nodes).
 - `POST /api/usage/refresh` → `{results: [{serverId, name, ok, hours, error?}]}` (pulls now, then re-evaluates quotas / alerts).
 - `GET /api/usage/export.csv?range=&by=` → CSV (UTF-8 BOM).
 - `GET /api/alerts[?all=1]` → `[{id, kind, ref, level: info|warn|crit, message, createdAt, updatedAt, resolvedAt}]`.
-  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low host_quota` (v0.16);
+  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring host_quota` (v0.16) `push_failed`
+  (warn: subscriber changes did not reach the server in 3 tries in a row, or wait because an uninstall did not finish; clears itself after a successful deploy or uninstall);
   `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`, `host` (this machine).
 - `POST /api/alerts/{id}/resolve` → 204.
 
@@ -2393,8 +2494,8 @@ Installer handoff: an upgrade (panel or `--upgrade`) downloads and verifies the 
 
 - The Clash API secret is generated once and kept in the database (kv `clash_secret`), so the same data compiles to identical config bytes on every start.
 - Before stopping the service for an install / upgrade, `install.sh` writes `<data>/sing-box/handover` (unix time, valid 5 minutes) as the service user. On SIGTERM with a fresh marker switchyard leaves sing-box running (writes `<data>/sing-box/detached` and the log offset `sing-box.log.off`) instead of stopping it.
-- At boot switchyard adopts a running sing-box when the pidfile process runs our `config.json` (Linux: `/proc/<pid>/cmdline`, no `ps` needed), from the same binary file (`/proc/<pid>/exe`, not replaced) and answers the Clash API with our secret. If the compiled config equals the running one, the boot apply is a no-op; otherwise sing-box restarts once.
-- The systemd unit uses `KillMode=process` and `TimeoutStopSec=30`. After every stop it runs `switchyard reap-sing-box -data <data>` (service user): a fresh `detached` marker leaves sing-box for the next start; otherwise a leftover sing-box running our config (after a crash, OOM or stop timeout) is stopped. The 旁路由 cleanup hook `gateway-forward.sh cleanup <data>` keeps `table inet sing-box` while our sing-box still runs.
+- At boot switchyard adopts a running sing-box when the pidfile process runs our `config.json` (Linux: `/proc/<pid>/cmdline`, no `ps` needed), from the same binary file (`/proc/<pid>/exe`, not replaced) and answers the Clash API with our secret. If the compiled config equals the running one, the boot apply is a no-op (as for a sing-box this switchyard started itself); otherwise sing-box restarts once.
+- The systemd unit uses `KillMode=process`, `OOMPolicy=continue` (a sing-box killed for lack of memory is restarted by Switchyard, a killed rule-set conversion is only a failed download) and `TimeoutStopSec=30`. After every stop it runs `switchyard reap-sing-box -data <data>` (service user): a fresh `detached` marker leaves sing-box for the next start; otherwise a leftover sing-box running our config (after a crash, OOM or stop timeout) is stopped. The 旁路由 cleanup hook `gateway-forward.sh cleanup <data>` keeps `table inet sing-box` while our sing-box still runs.
 - sing-box output goes to `<data>/sing-box/sing-box.log` (truncated beyond 8 MB) and is forwarded to switchyard's log.
 - `switchyard reap-sing-box -data DIR` prints one line and exits 0. The server now rejects unknown positional arguments.
 

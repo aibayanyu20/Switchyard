@@ -63,7 +63,7 @@ async function toggle(v: boolean) {
       feedback.message.success('旁路由已开启')
       useOnboardingStore().setMode('gateway')
     }
-    else if (!v) {
+    else if (!v && res.apply.ok) {
       feedback.message.success('旁路由已关闭，记得把设备的网关改回主路由')
     }
   }

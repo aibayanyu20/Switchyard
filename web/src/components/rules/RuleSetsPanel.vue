@@ -6,6 +6,7 @@ import { ApiError } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
+import { useApplyStore } from '@/stores/apply'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { feedback } from '@/utils/feedback'
 import { isLegacySet, ruleSetSample, ruleSetSections, SUGGEST_META } from '@/utils/ruleLibrary'
@@ -14,6 +15,7 @@ import ClashImportModal from './ClashImportModal.vue'
 import RuleSetEditModal from './RuleSetEditModal.vue'
 
 /** 我的规则集: user rule sets (Settings.ruleSets) that rules reference with 「规则集」. */
+const applyStore = useApplyStore()
 const store = useRuleSetsStore()
 onMounted(() => void store.load())
 
@@ -55,11 +57,11 @@ function openEdit(s: UserRuleSet) {
   editOpen.value = true
 }
 
-async function persist(next: UserRuleSet[], okText: string): Promise<boolean> {
+async function persist(next: UserRuleSet[], okText?: string): Promise<boolean> {
   saving.value = true
   try {
     await store.save(next, { silent: true })
-    feedback.message.success(okText)
+    feedback.message.success(okText ?? applyStore.savedText('规则集'))
     return true
   }
   catch (e) {
@@ -87,7 +89,7 @@ async function onSave(s: UserRuleSet) {
   if (i >= 0)
     list[i] = s
   else list.push(s)
-  if (await persist(list, i >= 0 ? '规则集已保存并生效' : '规则集已添加，在规则里选「规则集」即可使用'))
+  if (await persist(list, i >= 0 ? undefined : '规则集已添加，在规则里选「规则集」即可使用'))
     modal.value?.close()
 }
 

@@ -175,7 +175,7 @@ func TestCustomGroupsClash(t *testing.T) {
 	if got := g("均衡"); !slices.Equal(got, []string{"美国", "东京 · Trojan", "东京 · Reality", "REJECT"}) {
 		t.Fatalf("均衡 members %q", got)
 	}
-	if got := g("空"); !slices.Equal(got, []string{"DIRECT"}) {
+	if got := g("空"); !slices.Equal(got, []string{GroupAuto}) {
 		t.Fatalf("空 members %q", got)
 	}
 	if got := g("东京"); !slices.Equal(got, []string{"AI", GroupAuto}) {
@@ -204,7 +204,7 @@ func TestCustomGroupsClash(t *testing.T) {
 			t.Fatalf("rule %q missing:\n%s", r, strings.Join(doc.Rules, "\n"))
 		}
 	}
-	if !hasWarn(warns, "分组「空」在这份订阅里没有可用节点，暂时只有 DIRECT") || !hasWarn(warns, "已删除的分组（group:42）") {
+	if !hasWarn(warns, "分组「空」在这份订阅里没有可用节点，改走「自动选择」") || !hasWarn(warns, "已删除的分组（group:42）") {
 		t.Fatalf("warnings %+v", warns)
 	}
 	if hasWarn(warns, "分组「AI」在这份订阅里没有") {
@@ -261,7 +261,7 @@ func TestCustomGroupLoopsCut(t *testing.T) {
 		t.Fatalf("warnings %+v", warns)
 	}
 	for _, g := range doc.Groups {
-		if g.Name == "B" && !slices.Equal(g.Proxies, []string{"DIRECT"}) {
+		if g.Name == "B" && !slices.Equal(g.Proxies, []string{GroupAuto}) {
 			t.Fatalf("B = %q", g.Proxies)
 		}
 	}
@@ -333,7 +333,7 @@ func TestCustomGroupsSingBox(t *testing.T) {
 		if o.Tag == "均衡" && !slices.Equal(o.Outbounds, []string{"美国", "东京 · Trojan", "东京 · Reality"}) {
 			t.Fatalf("均衡 = %q (REJECT must be dropped)", o.Outbounds)
 		}
-		if o.Tag == "空" && !slices.Equal(o.Outbounds, []string{"direct"}) {
+		if o.Tag == "空" && !slices.Equal(o.Outbounds, []string{GroupAuto}) {
 			t.Fatalf("空 = %q", o.Outbounds)
 		}
 	}
@@ -373,7 +373,7 @@ func TestCustomGroupsShadowrocketQuanX(t *testing.T) {
 		"美国 = url-test,US 01,us-02,url=https://www.gstatic.com/generate_204,interval=600,tolerance=50,timeout=5\n",
 		"故障转移 = fallback,大阪 · Hy2,HK 01,US 01,美国 家宽,us-02,AI 2,DIRECT,url=https://www.gstatic.com/generate_204,interval=600,timeout=5\n",
 		"均衡 = load-balance,美国,东京 · Trojan,东京 · Reality,REJECT,url=https://www.gstatic.com/generate_204,interval=600\n",
-		"空 = select,DIRECT\n",
+		"空 = select,自动选择\n",
 		"节点选择 = select,自动选择,美国,故障转移,均衡,空,机场A,",
 		"DOMAIN-SUFFIX,claude.ai,AI\n", "FINAL,故障转移\n",
 	} {
@@ -395,7 +395,7 @@ func TestCustomGroupsShadowrocketQuanX(t *testing.T) {
 		"url-latency-benchmark = 美国, US 01, us-02, check-interval=600, tolerance=50\n",
 		"available = 故障转移, HK 01, US 01, 美国 家宽, us-02, AI 2, direct, check-interval=600\n",
 		"round-robin = 均衡, 美国, 东京 · Trojan, 东京 · Reality, reject, check-interval=600\n",
-		"static = 空, direct\n",
+		"static = 空, 自动选择\n",
 		"static = 东京, AI, 自动选择\n",
 		"tag=单独写的规则 1, force-policy=AI,", "final, 故障转移\n",
 	} {
@@ -457,11 +457,14 @@ func TestCustomGroupsHelpers(t *testing.T) {
 			t.Errorf("%q not reserved", n)
 		}
 	}
-	// a subscriber without any node: every custom group is DIRECT only
+	// a subscriber without any node: nothing goes direct unasked
 	p := Profile{Name: "x", Final: GroupTarget(1), Groups: []CustomGroup{{ID: 1, Name: "AI", Kind: "url-test", Members: []string{"server:1"}, Include: []string{"us"}}}}
 	doc, warns := renderClashDoc(t, p)
 	if doc.Rules[len(doc.Rules)-1] != "MATCH,AI" || !hasWarn(warns, "分组「AI」在这份订阅里没有可用节点") {
 		t.Fatalf("%+v %+v", doc.Rules, warns)
+	}
+	if a := doc.Groups[1]; a.Name != GroupAuto || a.Type != "select" || !slices.Equal(a.Proxies, []string{"REJECT"}) || !hasWarn(warns, "这份订阅里没有可用节点") {
+		t.Fatalf("自动选择 %+v %+v", a, warns)
 	}
 	body, _, _, err := Render(p, TargetSingBox)
 	if err != nil {

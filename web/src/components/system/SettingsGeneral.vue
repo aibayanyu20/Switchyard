@@ -7,6 +7,7 @@ import AdvancedSection from '@/components/ui/AdvancedSection.vue'
 import InfoTip from '@/components/ui/InfoTip.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
+import { useApplyStore } from '@/stores/apply'
 import { usePrefsStore } from '@/stores/prefs'
 import { isLoopbackListen } from '@/utils/device'
 import { feedback } from '@/utils/feedback'
@@ -16,6 +17,7 @@ import { flashField, RECOMMENDED_MIRROR, useSettingsDraft } from './settingsMode
 const props = defineProps<{ focus?: string }>()
 const emit = defineEmits<{ dirtyChange: [dirty: boolean] }>()
 
+const applyStore = useApplyStore()
 const prefs = usePrefsStore()
 const { draft, dirty, count, saving, reset, commit, loaded, failed, load } = useSettingsDraft()
 watch(dirty, v => emit('dirtyChange', v), { immediate: true })
@@ -71,7 +73,7 @@ async function save() {
   }
   try {
     await commit()
-    feedback.message.success('设置已保存并生效')
+    feedback.message.success(applyStore.savedText('设置'))
   }
   catch {}
 }

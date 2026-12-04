@@ -141,6 +141,12 @@ export function savedOrder(rules: readonly Rule[], scope: RuleScope): Rule[] {
   return [...rules.filter(r => r.stage === 'pre'), ...rules.filter(r => r.stage !== 'pre')]
 }
 
+/** two saved lists hold the same rules in the same order (ids ignored): nobody changed the list in between */
+export function sameSavedRules(a: readonly Rule[], b: readonly Rule[], scope: RuleScope): boolean {
+  const key = (l: readonly Rule[]) => savedOrder(l, scope).map(ruleSig).join('\n')
+  return key(a) === key(b)
+}
+
 /** a copy of a rule as a new rule (id 0) */
 export function duplicateRule(r: Rule): Rule {
   return { ...cloneRule(r), id: 0 }

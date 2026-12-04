@@ -38,8 +38,8 @@ async function view(v: ConfigVersion) {
 }
 
 /** plain-language reason for a failed version ("" when it worked) */
-function failReason(v: Pick<ConfigVersion, 'status' | 'error'>): string {
-  if (v.status === 'applied' || v.status === 'skipped' || !v.error)
+function failReason(v: Pick<ConfigVersion, 'status' | 'error' | 'held'>): string {
+  if (v.status === 'applied' || v.status === 'skipped' || v.held || !v.error)
     return ''
   return mapApplyError(v.error).title
 }
@@ -86,7 +86,7 @@ const columns: TableProps<ConfigVersion>['columns'] = [
         </template>
         <template v-else-if="column.key === 'status'">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <ConfigStatusTag :status="record.status" />
+            <ConfigStatusTag :status="record.status" :held="record.held" />
             <span v-if="failReason(record)" class="text-caption color-ant-error">{{ failReason(record) }}</span>
           </div>
         </template>
@@ -99,11 +99,11 @@ const columns: TableProps<ConfigVersion>['columns'] = [
     <a-modal v-model:open="viewOpen" :title="viewing ? `配置版本 #${viewing.id}` : ''" :width="900" :footer="null" destroy-on-hidden>
       <template v-if="viewing">
         <div class="flex flex-wrap items-center gap-2 mb-3">
-          <ConfigStatusTag :status="viewing.status" />
+          <ConfigStatusTag :status="viewing.status" :held="viewing.held" />
           <span class="mono text-body-sm color-ant-text-tertiary">{{ formatTime(viewing.createdAt) }}</span>
           <span class="text-body-sm">{{ viewing.reason }}</span>
         </div>
-        <a-alert v-if="viewing.error" type="error" class="mb-3" :title="failReason(viewing) || undefined">
+        <a-alert v-if="viewing.error" :type="viewing.held ? 'warning' : 'error'" class="mb-3" :title="failReason(viewing) || undefined">
           <template #description>
             <pre class="m-0 mono whitespace-pre-wrap break-all">{{ viewing.error }}</pre>
           </template>

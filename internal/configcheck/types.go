@@ -57,6 +57,7 @@ const (
 	KindSubGeoIPResolve    = "dns_sub_geoip_resolve"
 	KindGWIPOnlyNode       = "dns_gw_iponly_node"
 	KindGWMirrorShadow     = "dns_gw_mirror_shadow"
+	KindGWRemoteSet        = "dns_gw_remote_set"
 	KindGWIPv6Bypass       = "dns_gw_ipv6_bypass"
 	KindGWRemoteHostname   = "dns_gw_remote_hostname"
 	KindKillSwitchOff      = "killswitch_off"

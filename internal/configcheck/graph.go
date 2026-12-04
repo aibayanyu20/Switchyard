@@ -198,7 +198,7 @@ func (s *subject) dnsFor(n int, out string, m *model.RuleMatch, leaked bool) *Gr
 		return nil
 	}
 	if s.Gateway {
-		if m != nil && !rulecheck.DomainShaped(*m) && !isExit(out) {
+		if m != nil && (!rulecheck.DomainShaped(*m) || s.ipOnly(*m)) && !isExit(out) {
 			return nil // an IP rule: its DNS is decided elsewhere
 		}
 		if !isExit(out) {
@@ -208,7 +208,7 @@ func (s *subject) dnsFor(n int, out string, m *model.RuleMatch, leaked bool) *Gr
 			direct.Leak = true
 			return direct
 		}
-		if m != nil && rulecheck.IPOnly(*m) {
+		if m != nil && s.ipOnly(*m) {
 			if isExit(s.Default) {
 				return &GraphDNS{Kind: "node", Label: "经默认出口的节点 " + s.remoteDNSLabel()}
 			}

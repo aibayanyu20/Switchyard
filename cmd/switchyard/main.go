@@ -214,6 +214,9 @@ Flags:
 		srv.FailoverFromRunningConfig()
 	}
 
+	// 旁路由 / 断网保护: a LAN address that arrives or changes after the boot
+	// apply.
+	go srv.RunGatewayWatch(ctx)
 	// Device online state (GET /api/devices/activity); stops with ctx.
 	go srv.RunActivityPoller(ctx)
 	// 待处理请求 (v0.25): reads sing-box's log while the user has it on.
@@ -225,9 +228,13 @@ Flags:
 	go srv.RunFailover(ctx)
 	// v0.10: usage pulls from servers, external subscription refreshes.
 	go srv.RunUsagePuller(ctx)
+	// Subscriber changes a server did not get yet (busy / failed deploys).
+	go srv.RunServerPush(ctx)
 	go srv.RunExternalRefresh(ctx)
 	// v0.22: the community lists of the built-in rule library, once a day.
 	go srv.RunRuleListRefresh(ctx)
+	// The remote rule sets rules use, each at its own update interval.
+	go srv.RunRuleSetFiles(ctx)
 	// 检查版本 every 6 hours; optional auto-upgrade between 03:00 and 05:00.
 	go srv.RunUpgradeCheck(ctx)
 	// v0.16 实时推送 (/api/live sockets; closes them when ctx ends) and this

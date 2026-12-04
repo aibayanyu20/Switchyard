@@ -4,7 +4,7 @@ import { ApartmentOutlined, LaptopOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 import FailoverTags from '@/components/common/FailoverTags.vue'
-import { detectMode, routeBackups, routeExit, routeSentence, withProfileSentence } from '@/components/onboarding/onboarding'
+import { deviceRouteSentence, routeBackups, routeExit } from '@/components/onboarding/onboarding'
 import { useNodesStore } from '@/stores/nodes'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { speedActive, speedPair } from '@/utils/speed'
@@ -20,9 +20,7 @@ if (props.device.ruleProfileId)
 const tone = computed(() => deviceTone(props.device, props.activity))
 const route = computed(() => {
   const d = props.device
-  const exit = routeExit(d.rules, d.defaultOutbound)
-  const own = routeSentence(detectMode(d.rules, d.defaultOutbound), exit ? nodesStore.label(exit) : '')
-  return withProfileSentence(own, d.ruleProfileId ? subs.profileName(d.ruleProfileId) : undefined)
+  return deviceRouteSentence(d, d.ruleProfileId ? subs.profileName(d.ruleProfileId) : undefined, r => nodesStore.label(r))
 })
 const gateway = computed(() => props.device.access === 'gateway')
 /** v0.16: current speed while the device has traffic */

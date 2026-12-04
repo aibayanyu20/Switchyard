@@ -335,6 +335,7 @@ export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   server_quota: '服务器流量',
   host_quota: '本机流量',
   agent_stale: '用量采集中断',
+  push_failed: '用户改动没送到',
   cert_expiring: '证书快过期',
   server_expiring: '服务器快到期',
   ext_failed: '外部订阅更新失败',

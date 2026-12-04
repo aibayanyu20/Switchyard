@@ -5,7 +5,7 @@ import { EditOutlined, EllipsisOutlined, ThunderboltOutlined } from '@antdv-next
 import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import FailoverTags from '@/components/common/FailoverTags.vue'
 import LiveStale from '@/components/common/LiveStale.vue'
-import { detectMode, routeBackups, routeExit, routeSentence, withProfileSentence } from '@/components/onboarding/onboarding'
+import { deviceRouteSentence, routeBackups, routeExit } from '@/components/onboarding/onboarding'
 import SpeedSparkline from '@/components/device/SpeedSparkline.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
@@ -47,9 +47,7 @@ const gateway = computed(() => props.device.access === 'gateway')
 const speed = computed(() => props.live === false ? null : speedPair(props.activity))
 const sentence = computed(() => {
   const d = props.device
-  const exit = routeExit(d.rules, d.defaultOutbound)
-  const own = routeSentence(detectMode(d.rules, d.defaultOutbound), exit ? nodesStore.label(exit) : '')
-  return withProfileSentence(own, d.ruleProfileId ? subs.profileName(d.ruleProfileId) : undefined)
+  return deviceRouteSentence(d, d.ruleProfileId ? subs.profileName(d.ruleProfileId) : undefined, r => nodesStore.label(r))
 })
 
 /** v0.16: the exit's 备用节点 (for the 「当前使用：备用1 · B」 tag) */

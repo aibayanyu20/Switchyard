@@ -256,6 +256,8 @@ export interface ConfigVersion {
   reason: string
   status: ConfigStatus
   error: string
+  /** saved, waits for a rule set (see ApplyResult.held) */
+  held?: boolean
   config?: string
   createdAt: string
 }
@@ -265,6 +267,8 @@ export interface ApplyResult {
   versionId: number
   status: ApplyStatus
   error: string
+  /** start_failed only because a rule set is not downloaded yet: the old config runs on, the change is applied by itself later */
+  held?: boolean
   /** v0.5: present when gateway mode is enabled (or was active). Warn when requested && !active. */
   gateway?: GatewayApplyInfo
 }
@@ -1815,7 +1819,7 @@ export interface UsageRefreshResult {
 }
 
 export type AlertKind = 'quota_near' | 'quota_used' | 'expire_near' | 'expired' | 'sharing' | 'server_quota' | 'host_quota'
-  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring'
+  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring' | 'push_failed'
 
 export interface Alert {
   id: number

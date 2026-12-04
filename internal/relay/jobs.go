@@ -98,6 +98,9 @@ type JobStore struct {
 	order []string // insertion order
 	now   func() time.Time
 	wg    sync.WaitGroup
+	// OnDone (optional, set before the first Start) runs in the goroutine of
+	// a job after it ended, when its relay is free for the next one.
+	OnDone func(Job)
 }
 
 // NewJobStore returns an empty store.
@@ -158,7 +161,10 @@ func (s *JobStore) Start(relayID int64, kind JobKind, steps []Step, secrets []st
 			}()
 			err = fn(ctx, r)
 		}()
-		r.finish(ctx, err)
+		done := r.finish(ctx, err)
+		if s.OnDone != nil {
+			s.OnDone(done)
+		}
 	}()
 	return &snap, nil
 }
@@ -372,8 +378,10 @@ func (r *Run) StepStatusOf(stepID string) StepStatus {
 	return s
 }
 
-func (r *Run) finish(ctx context.Context, err error) {
+// finish ends the job and returns its final state.
+func (r *Run) finish(ctx context.Context, err error) (done Job) {
 	r.update(func(e *jobEntry) {
+		defer func() { done = snapshot(e.job) }()
 		t := r.js.now().UTC()
 		e.job.FinishedAt = &t
 		if err == nil {
@@ -410,4 +418,5 @@ func (r *Run) finish(ctx context.Context, err error) {
 			}
 		}
 	})
+	return done
 }

@@ -35,6 +35,23 @@ test('failed apply maps the error; a newer session apply wins', () => {
   assert.equal(older.level, 'bad')
 })
 
+test('a change that waits for a rule set is a warning and goes away once applied', () => {
+  const wait = { ok: false, status: 'start_failed' as const, held: true, error: '规则集「geosite:x」还没有下载到本机（https://github.com/x.srs，…）', versionId: 4 }
+  const off = { requested: true, active: false, error: '旁路由还没有开启' }
+  for (const h of [
+    computeHealth({ singbox: sb(true), lastVersion: ver('applied') }, wait),
+    computeHealth({ singbox: sb(true), lastVersion: { ...ver('start_failed', wait.error, 4), held: true } }), // after a reload
+  ]) {
+    assert.equal(h.level, 'warn')
+    assert.equal(h.title, '改动已保存，规则集下载好后自动生效')
+    assert.equal(h.issues[0]!.detail, wait.error)
+    assert.deepEqual(h.issues[0]!.actions.map(a => a.key), ['mirror', 'retry'])
+  }
+  // applied by itself: this page's own result is the older one now
+  const gateway = { enabled: true, active: true, error: '', lanInterface: '', lanCidrs: [], serverIp: '' }
+  assert.equal(computeHealth({ singbox: sb(true), lastVersion: ver('applied', '', 5), gateway }, { ...wait, gateway: off }).level, 'ok')
+})
+
 test('proxy not listening and all nodes dead', () => {
   const h = computeHealth({ singbox: sb(true), proxy: { listening: false, port: 1080 } }, null, {
     nodes: [{ enabled: true, latencyMs: -1 }, { enabled: false, latencyMs: 20 }],

@@ -74,14 +74,16 @@ export function relayTone(r: Pick<Relay, 'status' | 'enabled'>): ToneLabel {
   return RELAY_LABELS[r.status] ?? { tone: 'neutral', label: r.status || '未知' }
 }
 
-/** 已生效 / 未运行 / 未生效 for a config version */
-export function applyTone(v: { status: ConfigStatus | string } | null | undefined): ToneLabel {
+/** 已生效 / 未运行 / 等规则集下载 / 未生效 for a config version */
+export function applyTone(v: { status: ConfigStatus | string, held?: boolean } | null | undefined): ToneLabel {
   if (!v)
     return { tone: 'neutral', label: '未应用' }
   if (v.status === 'applied')
     return { tone: 'ok', label: '已生效' }
   if (v.status === 'skipped')
     return { tone: 'neutral', label: '未运行' }
+  if (v.held)
+    return { tone: 'warn', label: '等规则集下载' }
   return { tone: 'bad', label: '未生效' }
 }
 

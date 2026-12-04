@@ -4,6 +4,7 @@
 import type { ApiError } from '../../api/http.ts'
 import type { AccessMethod, Device, DeviceActivity, DeviceCheck, DeviceCheckResult, DeviceInput, Node, OutboundRef, Rule, ServerAddress } from '../../api/types.ts'
 import type { ModeKey } from '../../utils/presets.ts'
+import { defaultExitText, profileRouteSentence } from '../../utils/deviceProfile.ts'
 import { sanitizeBackups, withBackups } from '../../utils/failover.ts'
 import { pickFastestHealthy } from '../../utils/outbound.ts'
 import { addPack, buildMode, MODES, RETIRED_PROXY_NOTES, RULE_PACKS } from '../../utils/presets.ts'
@@ -580,9 +581,23 @@ export function routeSentence(mode: RouteMode, exitLabel: string, packs: readonl
   }
 }
 
-/** v0.20: the header sentence of a device that uses 规则方案 `profile` (its rules come before the default exit) */
-export function withProfileSentence(sentence: string, profile: string | undefined): string {
-  return profile ? `规则方案「${profile}」 · ${sentence.replace(/^全部/, '其他')}` : sentence
+/**
+ * How a saved device goes online, the same everywhere (上网方式 card, device header, 设备 and 首页 lists).
+ * `profile` = name of its 规则方案. Rules of its own: the default exit takes the rest, be it a node, 直连 or 拦截.
+ */
+export function deviceRouteSentence(
+  d: Pick<Device, 'rules' | 'defaultOutbound'>,
+  profile: string | undefined,
+  labelOf: (r: OutboundRef) => string,
+  packs: readonly string[] = [],
+): string {
+  if (profile)
+    return profileRouteSentence(profile, d.defaultOutbound, labelOf)
+  const mode = detectMode(d.rules, d.defaultOutbound)
+  if (mode === 'custom' && d.defaultOutbound)
+    return `按规则分流 · ${defaultExitText(d.defaultOutbound, labelOf)}`
+  const exit = routeExit(d.rules, d.defaultOutbound)
+  return routeSentence(mode, exit ? labelOf(exit) : '', packs)
 }
 
 // ---------------------------------------------------------------------------

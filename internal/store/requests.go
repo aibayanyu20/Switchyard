@@ -304,14 +304,23 @@ func (s *Store) SaveRuleLists(ctx context.Context, l RuleLists) error {
 	})
 }
 
-// dropRequests empties the log in the database file at path (a snapshot).
-func dropRequests(ctx context.Context, path string) error {
+// dropLocal empties what a backup leaves out of the database file at path (a
+// snapshot): the request log, this host's LAN networks and the servers waiting
+// for subscriber changes with their alerts. A restored copy would otherwise
+// deploy its old subscribers to them by itself.
+func dropLocal(ctx context.Context, path string) error {
 	db, err := sql.Open("sqlite", "file:"+sqliteURIPath(path)+"?_pragma=journal_mode(MEMORY)&_pragma=secure_delete(ON)")
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	_, err = db.ExecContext(ctx, `DELETE FROM request_log`)
+	if _, err = db.ExecContext(ctx, `DELETE FROM request_log`); err != nil {
+		return err
+	}
+	if _, err = db.ExecContext(ctx, `DELETE FROM alerts WHERE kind = 'push_failed' AND resolved_at IS NULL`); err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM kv WHERE key IN (?, ?, ?)`, kvLastLAN, kvPushServers, kvPushHeld)
 	return err
 }

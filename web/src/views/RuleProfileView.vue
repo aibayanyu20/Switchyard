@@ -6,7 +6,7 @@ import type { GroupRequester, PendingGroup, RuleWip } from '@/utils/ruleExit'
 import type { RuleItem } from '@/utils/ruleItems'
 import type { CondGroup } from '@/utils/ruleTree'
 import { ArrowRightOutlined, PlusOutlined } from '@antdv-next/icons'
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, ruleProfilesApi } from '@/api'
 import LibrarySwitch from '@/components/rules/LibrarySwitch.vue'
@@ -18,6 +18,7 @@ import ProfileExitBoard from '@/components/subscriptions/profile/ProfileExitBoar
 import ProfileGroupList from '@/components/subscriptions/profile/ProfileGroupList.vue'
 import SubTargetSelect from '@/components/subscriptions/SubTargetSelect.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
+import LoadError from '@/components/ui/LoadError.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
@@ -28,7 +29,7 @@ import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
-import { confirm, feedback } from '@/utils/feedback'
+import { confirm, confirmOverwrite, feedback } from '@/utils/feedback'
 import { buildTemplate, groupUsers, hasCycle, kindInfo, MAX_GROUPS, memberSummary, nextGroupId, removeGroup, validateGroup } from '@/utils/profileGroups'
 import {
   exitBoard,
@@ -40,9 +41,11 @@ import {
   profileBody,
   profileChanges,
   profileDraft,
+  profileMoved,
   profileRuleToRule,
   provideExitAdapter,
   relabelFindings,
+  ruleQueryIndex,
   ruleToProfileRule,
   settlePendingGroup,
   subTargetTone,
@@ -70,20 +73,17 @@ const nodes = useNodesStore()
 const devicesStore = useDevicesStore()
 
 onMounted(() => {
-  void subs.ensureProfiles()
   void subs.ensureExternals()
   if (!subs.loaded.subscribers)
     void subs.loadSubscribers().catch(() => {})
   void relays.ensure()
   void ruleSets.ensure()
-  void globalRules.ensure()
   void nodes.ensure()
   void devicesStore.load()
 })
 
 const isNew = computed(() => props.id === undefined)
 const profile = computed<RuleProfile | null>(() => (props.id === undefined ? null : subs.profiles.find(p => p.id === props.id) ?? null))
-const notFound = computed(() => !isNew.value && subs.loaded.profiles && !profile.value)
 
 // ---------------------------------------------------------------------------
 // draft
@@ -98,8 +98,13 @@ const excluded = ref<number[]>([])
 const groups = ref<ProfileGroup[]>([])
 const items = ref<RuleItem[]>([])
 const saved = ref(profileDraft(null))
+/** the saved profile the draft was built on (null = new); the store may hold a newer one */
+const base = shallowRef<RuleProfile | null>(null)
 const ready = ref(false)
+const notFound = ref(false)
+const openError = ref<string | null>(null)
 let loadedFor: number | 'new' | null = null
+let openSeq = 0
 
 const expandedUid = ref<number | null>(null)
 const submitted = ref(false)
@@ -121,6 +126,7 @@ let quickUpdate: ((v: OutboundRef | undefined) => void) | null = null
 
 function reset(p: RuleProfile | null) {
   const d = profileDraft(p)
+  base.value = p
   saved.value = d
   const copy = profileDraft(p)
   name.value = copy.name
@@ -142,22 +148,45 @@ function reset(p: RuleProfile | null) {
   ready.value = true
 }
 
-watch([() => props.id, () => subs.loaded.profiles, profile], () => {
-  const key = props.id ?? 'new'
-  if (loadedFor === key)
-    return
-  if (props.id === undefined) {
-    loadedFor = 'new'
+/**
+ * A save replaces the whole profile, so the draft is never built on a cached copy: rules may have
+ * been added to it since (待处理请求, another tab).
+ */
+async function open() {
+  const id = props.id
+  const my = ++openSeq
+  findings.value = null
+  notFound.value = false
+  openError.value = null
+  const globals = globalRules.load()
+  if (id === undefined) {
+    void subs.ensureProfiles()
     reset(null)
-    findings.value = null
     return
   }
-  if (!profile.value)
+  ready.value = false
+  try {
+    const [list] = await Promise.all([subs.loadProfiles(), globals])
+    if (my !== openSeq)
+      return
+    const p = list.find(x => x.id === id)
+    if (!p) {
+      notFound.value = true
+      return
+    }
+    reset(p)
+    void runCheck(id)
+  }
+  catch (e) {
+    if (my === openSeq)
+      openError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+watch(() => props.id, (id) => {
+  if (loadedFor === (id ?? 'new'))
     return
-  loadedFor = key
-  reset(profile.value)
-  findings.value = null
-  void runCheck(props.id)
+  loadedFor = id ?? 'new'
+  void open()
 }, { immediate: true })
 
 const current = computed(() => ({
@@ -696,6 +725,21 @@ async function jump(r: RuleCheckRef) {
   void scrollToSel(`[data-uid="${it.uid}"]`, 'center')
 }
 
+/** ?rule=<id> (生效顺序 / 配置拓扑 「去编辑」): flash that saved rule once, then drop it from the URL */
+watch(() => [route.query.rule, ready.value] as const, async ([q, ok]) => {
+  // not while leaving for another page (or another profile) that takes ?rule= too
+  if (!ok || !base.value || route.name !== 'rule-profile' || Number(route.params.id) !== base.value.id)
+    return
+  const index = ruleQueryIndex(base.value, q)
+  if (index === null)
+    return
+  const { rule: _drop, ...rest } = route.query
+  await router.replace({ query: rest })
+  if (index < 0)
+    feedback.message.info('找不到这条规则，可能已被修改')
+  else await jump({ effective: 0, layer: 'profile', index, label: '', out: '' })
+}, { immediate: true })
+
 // ---------------------------------------------------------------------------
 // save / undo
 // ---------------------------------------------------------------------------
@@ -736,6 +780,19 @@ function applyServerProblems(msgs: readonly string[]) {
   }
 }
 
+/** false = don't save: deleted elsewhere, or changed there and the user wants to keep that */
+async function mayOverwrite(): Promise<boolean> {
+  const b = base.value
+  if (!b)
+    return true
+  const now = (await subs.loadProfiles()).find(p => p.id === b.id)
+  if (!now) {
+    feedback.message.error('这个规则方案已经在别的地方删除了，不能保存')
+    return false
+  }
+  return !profileMoved(b, now) || await confirmOverwrite('这个规则方案')
+}
+
 async function save() {
   // a 「＋ 新建分组…」 group still open: settle it now (as 完成 would), so its requester gets `group:<id>`;
   // an invalid one stays pending and the group check below stops the save
@@ -772,13 +829,15 @@ async function save() {
   }
   saving.value = true
   try {
+    if (!await mayOverwrite())
+      return
     const body = profileBody(current.value)
-    const { apply: _apply, ...p } = props.id === undefined ? await ruleProfilesApi.create(body) : await ruleProfilesApi.update(props.id, body)
+    const { apply, ...p } = props.id === undefined ? await ruleProfilesApi.create(body) : await ruleProfilesApi.update(props.id, body)
     const i = subs.profiles.findIndex(x => x.id === p.id)
     if (i >= 0)
       subs.profiles.splice(i, 1, p)
     else subs.profiles.push(p)
-    feedback.message.success(props.id === undefined ? `已添加「${p.name}」` : devices.value.length ? `已保存，${devices.value.length} 台设备立即生效，订阅用户下次更新时生效` : '已保存，订阅用户下次更新时生效')
+    feedback.message.success(props.id === undefined ? `已添加「${p.name}」` : devices.value.length && apply?.ok !== false ? `已保存，${devices.value.length} 台设备立即生效，订阅用户下次更新时生效` : '已保存，订阅用户下次更新时生效')
     const created = props.id === undefined
     loadedFor = p.id
     reset(p)
@@ -796,8 +855,13 @@ async function save() {
   }
 }
 
+/** back to the saved profile, the newest one known (see mayOverwrite) */
 function undo() {
-  reset(profile.value)
+  const p = profile.value ?? base.value
+  const moved = !!p && p.updatedAt !== base.value?.updatedAt
+  reset(p)
+  if (moved)
+    void runCheck(p.id)
 }
 
 // ---------------------------------------------------------------------------
@@ -825,7 +889,8 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
         </RouterLink>
       </template>
     </a-result>
-    <ListSkeleton v-else-if="!ready || (!isNew && !profile)" :rows="4" />
+    <LoadError v-else-if="openError !== null" title="规则方案加载失败" :message="openError" @retry="open" />
+    <ListSkeleton v-else-if="!ready" :rows="4" />
     <template v-else>
       <div id="rp-top" class="sy-rp-meta text-body-sm">
         <a-tooltip v-if="!isNew" :title="devices.length ? devices.map(d => d.name).join('、') : '还没有设备选这个方案'">

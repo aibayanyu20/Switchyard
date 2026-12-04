@@ -251,12 +251,12 @@ func (s *Server) evaluateUsage(ctx context.Context) {
 		}
 	}
 	s.mu.Unlock()
-	s.evaluateServers(ctx, now)
-	s.evaluateServerExpiry(ctx, now)
-	s.evaluateQuotas(ctx) // v0.16: server + host traffic quotas, then push alerts
 	if changed {
 		s.pushServers("用量检查（配额 / 到期）")
 	}
+	s.evaluateServers(ctx, now)
+	s.evaluateServerExpiry(ctx, now)
+	s.evaluateQuotas(ctx) // v0.16: server + host traffic quotas, then push alerts
 }
 
 func (s *Server) evaluateServers(ctx context.Context, now time.Time) {

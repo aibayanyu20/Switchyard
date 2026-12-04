@@ -40,6 +40,10 @@ type Input struct {
 	// categories (internal/rulelists). "" = the bundled geosite / geoip
 	// lists are downloaded by sing-box like any other.
 	RuleListDir string
+	// RuleSetFile finds the copy of a remote rule set on this machine (by
+	// tag, URL and format "binary" | "source"). Not ok (or a nil func) = the
+	// set is emitted as "remote": sing-box downloads it when it starts.
+	RuleSetFile func(tag, url, format string) (RuleSetFile, bool)
 }
 
 // GatewayInput is the resolved runtime part of gateway mode.

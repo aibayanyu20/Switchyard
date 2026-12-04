@@ -32,7 +32,7 @@ type gatewayPlan struct {
 }
 
 // planGateway builds the gateway part; problems are added to v.
-func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nodes map[int64]model.Node, groups failoverGroups) *gatewayPlan {
+func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nodes map[int64]model.Node, sets userSets, groups failoverGroups) *gatewayPlan {
 	g := in.Settings.Gateway
 	model.FillGatewayDefaults(&g)
 	p := &gatewayPlan{}
@@ -148,7 +148,7 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 				er := er
 				scope := sbRule{Inbound: []string{tunTag}}
 				ps.set(&scope, ids)
-				p.rules = append(p.rules, scopedRule(scope, er, groups))
+				p.rules = append(p.rules, scopedRule(scope, er, sets, groups))
 				ref(er.Outbound, er.Backups...)
 				addGeo(er)
 				mirrors = append(mirrors, mirror{src: setD, rule: &er})
@@ -187,7 +187,7 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			gr := gr
 			scope := sbRule{Inbound: []string{tunTag}}
 			setLAN(&scope)
-			p.rules = append(p.rules, scopedRule(scope, gr, groups))
+			p.rules = append(p.rules, scopedRule(scope, gr, sets, groups))
 			ref(gr.Outbound, gr.Backups...)
 			addGeo(gr)
 			mirrors = append(mirrors, mirror{src: setLAND, rule: &gr})
@@ -239,7 +239,7 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		if m.rule == nil || m.rule.Outbound.IsExit() || v9Shaped(m.rule.Match) || !dnsLossy(m.rule.Match) {
 			continue
 		}
-		mine, ok := dnsMirrorRule(m.rule.Match, m.src, false)
+		mine, ok := dnsMirrorRule(m.rule.Match, m.src, sets, false)
 		if !ok {
 			continue
 		}
@@ -257,7 +257,7 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			if !later.rule.Outbound.IsExit() {
 				continue
 			}
-			theirs, ok := dnsMirrorRule(later.rule.Match, later.src, false)
+			theirs, ok := dnsMirrorRule(later.rule.Match, later.src, sets, false)
 			if ok && dnsDomainsOverlap(domainItemsOf(mine), domainItemsOf(theirs)) {
 				skip[i] = true
 				break
@@ -283,7 +283,7 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 			_, viaNode := m.rule.Outbound.NodeID()
 			_, viaRelay := m.rule.Outbound.RelayID()
 			under := !viaNode && !viaRelay && v9Shaped(m.rule.Match)
-			r, ok := dnsMirrorRule(m.rule.Match, m.src, under)
+			r, ok := dnsMirrorRule(m.rule.Match, m.src, sets, under)
 			if !ok {
 				continue // nothing domain-shaped to match before resolution
 			}
@@ -441,8 +441,8 @@ func namesOverlap(a, b dnsItems) bool {
 // (only queries the rule surely matches), used for direct / block rules. ok is false when nothing
 // domain-shaped is left (IP-only rule, or the approximation is "always" /
 // "never"): no DNS rule.
-func dnsMirrorRule(m model.RuleMatch, src func(*sbDNSRule), under bool) (sbDNSRule, bool) {
-	inner, v := dnsMatch(m, under)
+func dnsMirrorRule(m model.RuleMatch, src func(*sbDNSRule), sets userSets, under bool) (sbDNSRule, bool) {
+	inner, v := dnsMatch(m, sets, under)
 	if v != dnsCond || !dnsHasDomain(inner) {
 		return sbDNSRule{}, false
 	}
@@ -469,16 +469,16 @@ const (
 // dnsMatch converts m into a headless DNS match. under=false asks for an
 // over-approximation (every query whose connection m can match is matched),
 // under=true for an under-approximation (used beneath an invert).
-func dnsMatch(m model.RuleMatch, under bool) (sbDNSRule, dnsVal) {
+func dnsMatch(m model.RuleMatch, sets userSets, under bool) (sbDNSRule, dnsVal) {
 	if m.Invert {
 		under = !under
 	}
 	var r sbDNSRule
 	v := dnsCond
 	if m.Logical != nil {
-		r, v = dnsLogical(*m.Logical, under)
+		r, v = dnsLogical(*m.Logical, sets, under)
 	} else {
-		r, v = dnsLeaf(m, under)
+		r, v = dnsLeaf(m, sets, under)
 	}
 	if m.Invert {
 		switch v {
@@ -493,7 +493,7 @@ func dnsMatch(m model.RuleMatch, under bool) (sbDNSRule, dnsVal) {
 	return r, v
 }
 
-func dnsLogical(lg model.LogicalMatch, under bool) (sbDNSRule, dnsVal) {
+func dnsLogical(lg model.LogicalMatch, sets userSets, under bool) (sbDNSRule, dnsVal) {
 	and := lg.Mode != model.LogicalOr
 	// AND: a "never" child decides, "always" children drop out; OR: dual.
 	decide, neutral := dnsNever, dnsAlways
@@ -502,7 +502,7 @@ func dnsLogical(lg model.LogicalMatch, under bool) (sbDNSRule, dnsVal) {
 	}
 	var kids []sbDNSRule
 	for _, c := range lg.Rules {
-		cr, cv := dnsMatch(c, under)
+		cr, cv := dnsMatch(c, sets, under)
 		switch cv {
 		case decide:
 			return sbDNSRule{}, decide
@@ -523,18 +523,23 @@ func dnsLogical(lg model.LogicalMatch, under bool) (sbDNSRule, dnsVal) {
 // dnsLeaf converts a default rule: (destination OR-group) && (source IP
 // OR-group) && unknowable conditions. Destination IP items are an OR
 // alternative of the domain items: dropped when domain items exist (as
-// before v0.9), otherwise the group is unknowable.
-func dnsLeaf(m model.RuleMatch, under bool) (sbDNSRule, dnsVal) {
+// before v0.9), otherwise the group is unknowable. The same goes for the IP
+// half of a user rule set (userSets.dnsTag).
+func dnsLeaf(m model.RuleMatch, sets userSets, under bool) (sbDNSRule, dnsVal) {
 	r := sbDNSRule{Domain: lowerAll(m.Domain), DomainSuffix: lowerAll(m.DomainSuffix),
 		DomainKeyword: lowerAll(m.DomainKeyword), DomainRegex: m.DomainRegex,
 		SourceIPCIDR: m.SourceIPCIDR, SourceIPIsPrivate: m.SourceIPIsPrivate}
 	for _, gs := range m.Geosite {
 		r.RuleSet = append(r.RuleSet, "geosite-"+gs)
 	}
-	for _, n := range m.RuleSet {
-		r.RuleSet = append(r.RuleSet, UserRuleSetTag(n))
-	}
 	ipDest := len(m.GeoIP)+len(m.IPCIDR) > 0 || m.IPIsPrivate
+	for _, n := range m.RuleSet {
+		if tag := sets.dnsTag(n, under); tag != "" {
+			r.RuleSet = append(r.RuleSet, tag)
+		} else {
+			ipDest = true
+		}
+	}
 	unknowable := (ipDest && !dnsHasDomain(r)) ||
 		len(m.Port)+len(m.PortRange)+len(m.SourcePort)+len(m.SourcePortRange)+len(m.Protocol)+len(m.Client) > 0 ||
 		m.Network != "" || m.IPVersion != 0

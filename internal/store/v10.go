@@ -819,6 +819,45 @@ func (s *Store) SetServerExtras(ctx context.Context, id int64, e ServerExtras) e
 	return err
 }
 
+// PushServers returns the servers that still have to get subscriber changes
+// (the value is the caller's flag) and which of them must not be deployed
+// automatically, see SetPushServers.
+func (s *Store) PushServers(ctx context.Context) (waiting map[int64]bool, held []int64, err error) {
+	waiting = map[int64]bool{}
+	for k, v := range map[string]any{kvPushServers: &waiting, kvPushHeld: &held} {
+		raw, err := s.kvGet(ctx, k)
+		if err != nil {
+			return nil, nil, err
+		}
+		if raw == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(raw), v); err != nil {
+			return nil, nil, fmt.Errorf("decode %s: %w", k, err)
+		}
+	}
+	return waiting, held, nil
+}
+
+// SetPushServers replaces them. They are this instance's unfinished work, so
+// Snapshot leaves them out of backups.
+func (s *Store) SetPushServers(ctx context.Context, waiting map[int64]bool, held []int64) error {
+	w, err := json.Marshal(waiting)
+	if err != nil {
+		return err
+	}
+	h, err := json.Marshal(held)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if err := kvSetTx(ctx, tx, kvPushServers, string(w)); err != nil {
+			return err
+		}
+		return kvSetTx(ctx, tx, kvPushHeld, string(h))
+	})
+}
+
 // ---------------------------------------------------------------------------
 // usage
 // ---------------------------------------------------------------------------
@@ -980,10 +1019,15 @@ func (s *Store) UsageTotals(ctx context.Context, since time.Time, by string) (ma
 	return out, rows.Err()
 }
 
-// SubscriberPeriodUsage sums up/down of subscriber id since t.
+// SubscriberPeriodUsage sums up/down of subscriber id since t, the start of
+// its quota period (which may be years ago: PruneUsage keeps what is needed
+// here). Whole UTC days from the daily table, less the hours of the first day
+// before t.
 func (s *Store) SubscriberPeriodUsage(ctx context.Context, id int64, since time.Time) (up, down int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM usage_hourly WHERE subscriber_id=? AND hour >= ?`,
-		id, since.Unix()/3600*3600).Scan(&up, &down)
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(up),0), COALESCE(SUM(down),0) FROM (
+		SELECT up, down FROM usage_daily WHERE subscriber_id=?1 AND day >= ?2
+		UNION ALL SELECT -up, -down FROM usage_hourly WHERE subscriber_id=?1 AND hour >= ?2 AND hour < ?3)`,
+		id, dayOf(since.Unix()), since.Unix()/3600*3600).Scan(&up, &down)
 	return
 }
 
@@ -1006,9 +1050,11 @@ func (s *Store) PeakIPs(ctx context.Context, since time.Time) (map[int64]int, er
 	return out, rows.Err()
 }
 
-// LastActive returns the newest hour with traffic per subscriber.
+// LastActive returns the newest hour with traffic per subscriber within the
+// hourly retention (PruneUsage keeps some older hours, but not all).
 func (s *Store) LastActive(ctx context.Context) (map[int64]time.Time, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT subscriber_id, MAX(hour) FROM usage_hourly WHERE up + down > 0 GROUP BY subscriber_id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT subscriber_id, MAX(hour) FROM usage_hourly WHERE up + down > 0 AND hour >= ? GROUP BY subscriber_id`,
+		now().Add(-hourlyKept).Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -1062,20 +1108,33 @@ func (s *Store) ServerTrafficSince(ctx context.Context, since time.Time) (map[in
 	return out, nil
 }
 
+const hourlyKept = 35 * 24 * time.Hour
+
 // PruneUsage drops hourly rows older than 35 days, daily rows older than
 // 400 days and fetch logs older than 90 days; v0.16 traffic tables keep
-// node hours 35 days and everything else 400 days.
+// node hours 35 days and everything else 400 days. Kept longer:
+//   - the days of a subscriber's current quota period and the hours of its
+//     first day (SubscriberPeriodUsage; 不重置 has no end);
+//   - the last hours pulled from a server: the next pull reads them again and
+//     UpsertUsage recomputes their whole day from the hourly rows.
 func (s *Store) PruneUsage(ctx context.Context) error {
 	n := now()
-	h := n.Add(-35 * 24 * time.Hour).Unix()
+	h := n.Add(-hourlyKept).Unix()
+	const (
+		settled = ` AND hour < COALESCE((SELECT c.cursor/86400*86400 - 86400 FROM usage_cursor c WHERE c.relay_id = u.relay_id AND c.cursor > 0), hour + 1)`
+		// UTC midnight of the day a subscriber's period starts
+		firstDay = `CAST(strftime('%s', substr(x.period_start, 1, 10)) AS INTEGER)`
+	)
 	d := n.Add(-400 * 24 * time.Hour).Unix()
 	for _, q := range append([]struct {
 		sql string
 		arg any
 	}{
-		{`DELETE FROM usage_hourly WHERE hour < ?`, h},
-		{`DELETE FROM server_traffic_hourly WHERE hour < ?`, h},
-		{`DELETE FROM usage_daily WHERE day < ?`, d},
+		{`DELETE FROM usage_hourly AS u WHERE hour < ?` + settled + ` AND NOT EXISTS (SELECT 1 FROM subscribers x
+			WHERE x.id = u.subscriber_id AND u.hour >= ` + firstDay + ` AND u.hour < ` + firstDay + ` + 86400)`, h},
+		{`DELETE FROM server_traffic_hourly AS u WHERE hour < ?` + settled, h},
+		{`DELETE FROM usage_daily AS u WHERE day < ? AND NOT EXISTS (SELECT 1 FROM subscribers x
+			WHERE x.id = u.subscriber_id AND u.day >= ` + firstDay + `)`, d},
 		{`DELETE FROM server_traffic_daily WHERE day < ?`, d},
 		{`DELETE FROM sub_fetch_log WHERE at < ?`, fmtTime(n.Add(-90 * 24 * time.Hour))},
 		{`DELETE FROM ext_sub_usage WHERE day < ?`, n.Add(-30 * 24 * time.Hour).Unix()},

@@ -14,6 +14,8 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
 import { useAction } from '@/composables/useAsync'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
+import { useDevicesStore } from '@/stores/devices'
+import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
@@ -32,6 +34,8 @@ const POLL_MS = 10_000
 const nodes = useNodesStore()
 const relays = useRelaysStore()
 const subs = useSubscriptionsStore()
+const globalRules = useGlobalRulesStore()
+const devices = useDevicesStore()
 
 const list = shallowRef<RequestList | null>(null)
 const failed = ref<string | null>(null)
@@ -133,6 +137,10 @@ const previewOpen = ref(false)
 function onApplied(done: RequestDecision[]) {
   decisions.value = decisions.value.filter(d => !done.includes(d))
   void load(true)
+  // the rules are on the server now: refresh the cached copies the editors start from
+  void subs.loadProfiles().catch(() => {})
+  void globalRules.load()
+  void devices.load()
 }
 
 function exitName(t: string, profileId?: number): string {

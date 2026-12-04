@@ -610,7 +610,7 @@ func TestCompileUserRuleSets(t *testing.T) {
 	for _, rs := range doc.Route.RuleSet {
 		tags = append(tags, rs.Tag)
 	}
-	if !slices.Equal(tags, []string{"geosite-category-ads-all", "geosite-cn", "geoip-cn", "geoip-private", "user-mine", "user-r-json", "user-r-srs"}) {
+	if !slices.Equal(tags, []string{"geosite-category-ads-all", "geosite-cn", "geoip-cn", "geoip-private", "user-mine", "user-mine.ip", "user-r-json", "user-r-srs"}) {
 		t.Fatalf("rule sets %v", tags)
 	}
 	byTag := map[string]sbRuleSet{}
@@ -618,9 +618,12 @@ func TestCompileUserRuleSets(t *testing.T) {
 		byTag[rs.Tag] = rs
 	}
 	mine := byTag["user-mine"]
-	if mine.Type != "inline" || len(mine.Rules) != 3 || mine.URL != "" || mine.HTTPClient != "" ||
-		!slices.Equal(mine.Rules[0].DomainSuffix, []string{"mine.example"}) || mine.Rules[1].Type != "logical" || !mine.Rules[1].Invert {
+	if mine.Type != "inline" || len(mine.Rules) != 2 || mine.URL != "" || mine.HTTPClient != "" ||
+		!slices.Equal(mine.Rules[0].DomainSuffix, []string{"mine.example"}) || !slices.Equal(mine.Rules[1].DomainRegex, []string{"^x"}) {
 		t.Fatalf("inline %+v", mine)
+	}
+	if ip := byTag["user-mine.ip"]; ip.Type != "inline" || len(ip.Rules) != 1 || ip.Rules[0].Type != "logical" || !ip.Rules[0].Invert {
+		t.Fatalf("inline, IP half %+v", ip)
 	}
 	if rj := byTag["user-r-json"]; rj.Format != "source" || rj.HTTPClient != "dl-node-3" || rj.UpdateInterval != "12h" {
 		t.Fatalf("r-json %+v", rj)
@@ -640,7 +643,7 @@ func TestCompileUserRuleSets(t *testing.T) {
 		t.Fatal("relay-7 not emitted")
 	}
 	r, ok := findRule(doc.Route.Rules, func(r sbRule) bool { return slices.Contains(r.RuleSet, "user-r-srs") })
-	if !ok || !slices.Equal(r.RuleSet, []string{"user-mine", "user-r-srs"}) || !slices.Equal(r.AuthUser, []string{"dev-01"}) {
+	if !ok || !slices.Equal(r.RuleSet, []string{"user-mine", "user-mine.ip", "user-r-srs"}) || !slices.Equal(r.AuthUser, []string{"dev-01"}) {
 		t.Fatalf("rule_set rule %+v", r)
 	}
 

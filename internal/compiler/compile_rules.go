@@ -19,12 +19,12 @@ const userRuleSetPrefix = "user-"
 func UserRuleSetTag(name string) string { return userRuleSetPrefix + name }
 
 // matchRule converts a match (recursively) into a rule without any action,
-// auth_user or inbound.
-func matchRule(m model.RuleMatch) sbRule {
+// auth_user or inbound. sets = nil: every user rule set has one tag.
+func matchRule(m model.RuleMatch, sets userSets) sbRule {
 	if m.Logical != nil {
 		out := sbRule{Type: "logical", Mode: m.Logical.Mode, Invert: m.Invert}
 		for _, c := range m.Logical.Rules {
-			out.Rules = append(out.Rules, matchRule(c))
+			out.Rules = append(out.Rules, matchRule(c, sets))
 		}
 		return out
 	}
@@ -54,7 +54,7 @@ func matchRule(m model.RuleMatch) sbRule {
 		out.RuleSet = append(out.RuleSet, "geoip-"+g)
 	}
 	for _, n := range m.RuleSet {
-		out.RuleSet = append(out.RuleSet, UserRuleSetTag(n))
+		out.RuleSet = append(out.RuleSet, sets.routeTags(n)...)
 		// the IP ranges of a built-in category are a set of their own, which
 		// DNS rules leave out (model.CatalogSet.IPCIDR)
 		if c, ok := model.CatalogByName(n); ok && len(c.IPCIDR) > 0 {
@@ -75,8 +75,8 @@ func matchRule(m model.RuleMatch) sbRule {
 // outer rule's source group with OR, so a set rule with its own source
 // condition (inline, or anything inside a remote .srs) would widen the scope
 // to other devices. A logical child is evaluated on its own.
-func scoped(scope sbRule, m model.RuleMatch) sbRule {
-	inner := matchRule(m)
+func scoped(scope sbRule, m model.RuleMatch, sets userSets) sbRule {
+	inner := matchRule(m, sets)
 	srcScope := len(scope.SourceIPCIDR)+len(scope.SourceMACAddress) > 0
 	if !m.NeedsWrap() && !(srcScope && len(m.RuleSet) > 0) {
 		inner.Inbound = scope.Inbound
@@ -90,8 +90,8 @@ func scoped(scope sbRule, m model.RuleMatch) sbRule {
 
 // scopedRule is scoped plus the rule's action (v0.16: a rule with 备用节点
 // routes to its failover selector, recorded in g).
-func scopedRule(scope sbRule, r model.Rule, g failoverGroups) sbRule {
-	out := scoped(scope, r.Match)
+func scopedRule(scope sbRule, r model.Rule, sets userSets, g failoverGroups) sbRule {
+	out := scoped(scope, r.Match, sets)
 	setTarget(&out, r.Outbound, r.Backups, r.Fastest, g)
 	return out
 }
@@ -109,9 +109,10 @@ func referencedUserSets(s model.Settings, names []string) []model.UserRuleSet {
 	return out
 }
 
-// userRuleSets renders user rule sets; remote ones register their download
+// userRuleSets renders user rule sets (the ".dns" ones only when dnsRules
+// reference them); those sing-box downloads itself register their download
 // client in dl.
-func userRuleSets(sets []model.UserRuleSet, dl *downloadClients, listDir string) []sbRuleSet {
+func userRuleSets(sets []model.UserRuleSet, split userSets, dnsRules []sbDNSRule, dl *downloadClients, listDir string) []sbRuleSet {
 	var out []sbRuleSet
 	for _, rs := range sets {
 		tag := UserRuleSetTag(rs.Name)
@@ -123,11 +124,21 @@ func userRuleSets(sets []model.UserRuleSet, dl *downloadClients, listDir string)
 			continue
 		}
 		if rs.Kind == model.RuleSetInline {
-			o := sbRuleSet{Type: "inline", Tag: tag}
-			for _, m := range rs.Rules {
-				o.Rules = append(o.Rules, matchRule(m))
+			u := split[rs.Name]
+			if len(u.domain) > 0 {
+				out = append(out, sbRuleSet{Type: "inline", Tag: tag, Rules: u.domain})
 			}
-			out = append(out, o)
+			if len(u.ip) > 0 {
+				out = append(out, sbRuleSet{Type: "inline", Tag: tag + userIPSuffix, Rules: u.ip})
+			}
+			if usesRuleSet(dnsRules, tag+userDNSSuffix) {
+				out = append(out, sbRuleSet{Type: "inline", Tag: tag + userDNSSuffix, Rules: u.dns})
+			}
+			continue
+		}
+		if f := split[rs.Name].file; f != nil {
+			out = append(out, sbRuleSet{Type: "local", Tag: tag, Format: "binary", Path: f.Path},
+				sbRuleSet{Type: "local", Tag: tag + userIPSuffix, Format: "binary", Path: f.IPPath})
 			continue
 		}
 		iv := rs.UpdateInterval
@@ -138,6 +149,12 @@ func userRuleSets(sets []model.UserRuleSet, dl *downloadClients, listDir string)
 			URL: rs.URL, HTTPClient: dl.use(rs.Detour), UpdateInterval: iv})
 	}
 	return out
+}
+
+func usesRuleSet(rules []sbDNSRule, tag string) bool {
+	return slices.ContainsFunc(rules, func(r sbDNSRule) bool {
+		return slices.Contains(r.RuleSet, tag) || usesRuleSet(r.Rules, tag)
+	})
 }
 
 // localRuleSet is a list file kept by internal/rulelists.
@@ -217,7 +234,7 @@ func (d *downloadClients) clients() []sbHTTPClient {
 // the compiler itself emits it. Used by internal/subscribe for sing-box
 // subscriptions.
 func MatchJSON(m model.RuleMatch) map[string]any {
-	b, _ := json.Marshal(matchRule(m))
+	b, _ := json.Marshal(matchRule(m, nil))
 	var out map[string]any
 	_ = json.Unmarshal(b, &out)
 	return out

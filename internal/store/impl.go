@@ -215,6 +215,9 @@ const (
 	kvSetupToken        = "setup_token"
 	kvSetupTokenExpires = "setup_token_expires"
 	kvWebListen         = "web_listen"
+	kvLastLAN           = "last_lan"
+	kvPushServers       = "push_servers"
+	kvPushHeld          = "push_held"
 )
 
 func open(path string) (*Store, error) {

@@ -187,6 +187,17 @@ func (h *hostEnv) detectLAN(g model.GatewaySettings) lanInfo {
 	return info
 }
 
+// lanSettled reports whether cidrs, detected on iface, really are the LAN.
+// Without a default route (no DHCP lease yet, cable out) detectLAN takes the
+// first interface with a private address instead, which may be a Docker
+// bridge: good enough to show, not to act on.
+func (h *hostEnv) lanSettled(g model.GatewaySettings, iface string, cidrs []string) bool {
+	if len(cidrs) == 0 {
+		return false
+	}
+	return len(g.LANCIDRs) > 0 || strings.TrimSpace(g.LANInterface) != "" || iface == h.defaultRouteIface()
+}
+
 // preflight runs the host checks. sbVersion is the first line of
 // `sing-box version` ("" if unavailable).
 func (h *hostEnv) preflight(ctx context.Context, g model.GatewaySettings, sbVersion string, sbOK bool, now time.Time) model.GatewayPreflight {

@@ -1395,5 +1395,6 @@ type ConfigVersion struct {
 	Status    string    `json:"status"`           // "applied" | "check_failed" | "start_failed" | "skipped" (sing-box missing)
 	Error     string    `json:"error"`            // sing-box check / start error output, "" if ok
 	Config    string    `json:"config,omitempty"` // full JSON; omitted in list responses
+	Held      bool      `json:"held,omitempty"`   // only in API responses: waits for a rule set, applied by itself afterwards
 	CreatedAt time.Time `json:"createdAt"`
 }

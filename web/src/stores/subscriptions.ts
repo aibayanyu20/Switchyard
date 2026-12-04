@@ -14,9 +14,11 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     subscribers.value = (await subscribersApi.list()) ?? []
     loaded.value.subscribers = true
   }
-  async function loadProfiles() {
-    profiles.value = (await ruleProfilesApi.list()) ?? []
+  async function loadProfiles(): Promise<RuleProfile[]> {
+    const list = (await ruleProfilesApi.list()) ?? []
+    profiles.value = list
     loaded.value.profiles = true
+    return list
   }
   async function loadExternals() {
     externals.value = (await externalSubsApi.list()) ?? []
@@ -27,7 +29,7 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
       await loadExternals().catch(() => {})
   }
   // many device cards ask at once: one request
-  let profilesPending: Promise<void> | null = null
+  let profilesPending: Promise<unknown> | null = null
   async function ensureProfiles() {
     if (loaded.value.profiles)
       return

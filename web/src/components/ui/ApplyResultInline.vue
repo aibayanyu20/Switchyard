@@ -4,7 +4,7 @@ import type { ApplyAction } from '@/utils/applyErrors'
 import { CheckCircleFilled, LoadingOutlined } from '@antdv-next/icons'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { APPLY_ACTION_LABELS, APPLY_ACTION_ROUTES, LOGS_COMMAND, mapApplyError } from '@/utils/applyErrors'
+import { APPLY_ACTION_LABELS, APPLY_ACTION_ROUTES, HELD_TITLE, LOGS_COMMAND, mapApplyError } from '@/utils/applyErrors'
 import CodeBlock from './CodeBlock.vue'
 
 /**
@@ -14,7 +14,7 @@ import CodeBlock from './CodeBlock.vue'
  */
 const props = defineProps<{
   result?: ApplyResult | null
-  version?: Pick<ConfigVersion, 'status' | 'error'> | null
+  version?: Pick<ConfigVersion, 'status' | 'error' | 'held'> | null
   busy?: boolean
 }>()
 const emit = defineEmits<{ retry: [], proxyAll: [] }>()
@@ -38,6 +38,8 @@ const view = computed<View>(() => {
     return null
   if (status === 'skipped')
     return { kind: 'warn', title: '配置已保存，但代理服务没在运行', detail: error }
+  if ((r ?? props.version)?.held)
+    return { kind: 'warn', title: HELD_TITLE, detail: error }
   if (status !== 'applied' || (r && !r.ok)) {
     const m = mapApplyError(error)
     return { kind: 'error', title: m.title, raw: m.raw, actions: m.actions }

@@ -523,10 +523,9 @@ func (s *Server) fetchRulesetSource(ctx context.Context, st model.Settings, name
 	if u == "" {
 		return nil, errors.New("未知的规则集")
 	}
-	data, err := downloadRuleset(ctx, u)
-	if m := mirrorURL(st, u); err != nil && m != u && ctx.Err() == nil {
-		data, err = downloadRuleset(ctx, m) // 下载加速
-	}
+	cl := downloadClient(nil)
+	cl.Timeout = 60 * time.Second
+	data, err := downloadMirrored(ctx, cl, u, mirrorURL(st, u), maxRulesetSource)
 	if err != nil {
 		return nil, err
 	}
@@ -536,6 +535,12 @@ func (s *Server) fetchRulesetSource(ctx context.Context, st model.Settings, name
 	case "dnsmasq":
 		return rulelists.FromDnsmasq(data)
 	}
+	return s.decompileRuleset(ctx, data, dir)
+}
+
+// decompileRuleset converts a .srs rule set to a sing-box source. dir is for
+// temporary files.
+func (s *Server) decompileRuleset(ctx context.Context, data []byte, dir string) ([]byte, error) {
 	if s.sbBin == "" {
 		return nil, errors.New("本机没有 sing-box，无法转换 .srs 规则集")
 	}
@@ -551,7 +556,7 @@ func (s *Server) fetchRulesetSource(ctx context.Context, st model.Settings, name
 	if err := os.WriteFile(in, data, 0o600); err != nil {
 		return nil, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	if o, err := exec.CommandContext(cctx, s.sbBin, "rule-set", "decompile", "-o", out, in).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("转换规则集失败：%s", strings.TrimSpace(string(o)))
@@ -568,20 +573,107 @@ func mirrorURL(st model.Settings, u string) string {
 	return u
 }
 
-func downloadRuleset(ctx context.Context, u string) ([]byte, error) {
+// mirrorAfter: 下载加速 is tried as well when the address itself is this slow.
+const mirrorAfter = 4 * time.Second
+
+// downloadMirrored downloads u, and through m (下载加速, the same as u =
+// none) when that fails or is slow. The first complete answer wins.
+func downloadMirrored(ctx context.Context, cl *http.Client, u, m string, limit int64) ([]byte, error) {
+	if m == u {
+		return downloadRuleset(ctx, cl, u, limit)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 2)
+	get := func(u string) {
+		b, err := downloadRuleset(ctx, cl, u, limit)
+		ch <- result{b, err}
+	}
+	go get(u)
+	running, mirrored := 1, false
+	mirror := func() {
+		if !mirrored {
+			mirrored = true
+			running++
+			go get(m)
+		}
+	}
+	t := time.NewTimer(mirrorAfter)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			mirror()
+		case r := <-ch:
+			running--
+			if r.err == nil {
+				return r.b, nil
+			}
+			if ctx.Err() == nil {
+				mirror()
+			}
+			if running == 0 {
+				return nil, r.err
+			}
+		}
+	}
+}
+
+// downloadClient goes through proxy (nil = direct; never the environment's).
+func downloadClient(proxy *url.URL) *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}}
+}
+
+// downloadStall ends a download that gets no data for this long (tests
+// shorten it).
+var downloadStall = 30 * time.Second
+
+// stallReader puts the stall timer back whenever data arrives.
+type stallReader struct {
+	io.Reader
+	t *time.Timer
+	d time.Duration
+}
+
+func (r stallReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.t.Reset(r.d)
+	}
+	return n, err
+}
+
+func downloadRuleset(ctx context.Context, cl *http.Client, u string, limit int64) ([]byte, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	d := downloadStall
+	stall := time.AfterFunc(d, func() { cancel(fmt.Errorf("连续 %.0f 秒没有收到数据", d.Seconds())) })
+	defer stall.Stop()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
-	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
-	cl := &http.Client{Timeout: 60 * time.Second, Transport: tr}
 	resp, err := cl.Do(req)
 	if err != nil {
+		if c := context.Cause(ctx); c != nil {
+			err = c
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("下载规则集失败：%s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxRulesetSource))
+	b, err := io.ReadAll(io.LimitReader(stallReader{resp.Body, stall, d}, limit+1))
+	if c := context.Cause(ctx); err != nil && c != nil {
+		err = c
+	}
+	if err == nil && int64(len(b)) > limit {
+		err = fmt.Errorf("规则集超过 %d MB", limit>>20)
+	}
+	return b, err
 }

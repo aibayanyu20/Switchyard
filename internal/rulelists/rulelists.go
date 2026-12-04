@@ -236,7 +236,7 @@ func Open(dir string) (*Store, error) {
 			if b, err := os.ReadFile(p); err == nil && Count(b) > 0 {
 				// refreshed by a version that did not know the extra ranges
 				if more, err := withExtra(tag, b); err == nil && !bytes.Equal(more, b) {
-					if err := write(p, more); err != nil {
+					if err := write(p, more, false); err != nil {
 						return nil, err
 					}
 					_ = os.Chtimes(p, fi.ModTime(), fi.ModTime())
@@ -251,7 +251,7 @@ func Open(dir string) (*Store, error) {
 		if err != nil {
 			return nil, fmt.Errorf("内置名单 %s: %w", tag, err)
 		}
-		if err := write(p, b); err != nil {
+		if err := write(p, b, false); err != nil {
 			return nil, err
 		}
 		_ = os.Chtimes(p, date, date)
@@ -386,19 +386,33 @@ func (s *Store) Updated() time.Time {
 	return old
 }
 
+// writeChanged replaces the file p by b, unless it is that already. A file a
+// power cut damaged is written again by Open.
 func writeChanged(p string, b []byte) error {
 	if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, b) {
 		return nil
 	}
-	return write(p, b)
+	return write(p, b, false)
 }
 
-func write(p string, b []byte) error {
+// WriteSynced is writeChanged for a file that cannot be made again without a
+// download: after a power cut p is either the old or the new one.
+func WriteSynced(p string, b []byte) error {
+	if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, b) {
+		return nil
+	}
+	return write(p, b, true)
+}
+
+func write(p string, b []byte, synced bool) error {
 	f, err := os.CreateTemp(filepath.Dir(p), ".tmp-*")
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(b)
+	if err == nil && synced {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -407,6 +421,14 @@ func write(p string, b []byte) error {
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
+		return err
 	}
-	return err
+	if !synced {
+		return nil
+	}
+	if d, derr := os.Open(filepath.Dir(p)); derr == nil { // not every system can sync a directory
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }

@@ -289,6 +289,21 @@ export function profileDraft(p: RuleProfile | null): ProfileDraft {
   }
 }
 
+/**
+ * The saved profile is not the one the draft was built on. Saving the global rules can pass a skipped
+ * rule on to its successor without touching updatedAt, so excludeGlobal is compared too.
+ */
+export function profileMoved(base: Pick<RuleProfile, 'updatedAt' | 'excludeGlobal'>, now: Pick<RuleProfile, 'updatedAt' | 'excludeGlobal'>): boolean {
+  const ids = (p: Pick<RuleProfile, 'excludeGlobal'>) => [...(p.excludeGlobal ?? [])].sort((a, b) => a - b).join()
+  return base.updatedAt !== now.updatedAt || ids(base) !== ids(now)
+}
+
+/** ?rule=<id>: position of that rule in the saved profile (the draft drops the ids), -1 = not there; null = no rule asked for */
+export function ruleQueryIndex(p: Pick<RuleProfile, 'rules'>, q: unknown): number | null {
+  const id = Number(q)
+  return Number.isInteger(id) && id > 0 ? (p.rules ?? []).findIndex(r => r.id === id) : null
+}
+
 /** PUT / POST body */
 export function profileBody(d: ProfileDraft): RuleProfileInput {
   return {

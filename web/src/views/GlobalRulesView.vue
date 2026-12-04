@@ -18,8 +18,9 @@ import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useDevicesStore } from '@/stores/devices'
 import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useNodesStore } from '@/stores/nodes'
-import { feedback } from '@/utils/feedback'
+import { confirmOverwrite, feedback } from '@/utils/feedback'
 import { inheritsGlobal } from '@/utils/layers'
+import { sameSavedRules } from '@/utils/ruleItems'
 import { splitStages } from '@/utils/ruleStages'
 
 const globalStore = useGlobalRulesStore()
@@ -52,9 +53,16 @@ const stages = computed(() => splitStages(rules.value))
 const editor = useTemplateRef<InstanceType<typeof RulesWorkbench>>('editor')
 const dirty = ref(false)
 const rulesProblems = ref<string[]>([])
-const saveAction = useAction(async (next: Rule[]) => {
+const saveAction = useAction(async (next: Rule[], base: readonly Rule[]) => {
   try {
+    const now = (await rulesApi.getGlobal()).rules ?? []
+    if (!sameSavedRules(base, now, 'global')) {
+      rules.value = now
+      if (!await confirmOverwrite('全局规则'))
+        return
+    }
     await globalStore.save(next)
+    await editor.value?.adopt()
     rulesProblems.value = []
   }
   catch (e) {

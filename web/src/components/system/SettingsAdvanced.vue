@@ -5,6 +5,7 @@ import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import InfoTip from '@/components/ui/InfoTip.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
+import { useApplyStore } from '@/stores/apply'
 import { feedback } from '@/utils/feedback'
 import { isIPOrCIDR } from '@/utils/smartInput'
 import { flashField, useSettingsDraft } from './settingsModel'
@@ -13,6 +14,7 @@ import { flashField, useSettingsDraft } from './settingsModel'
 const props = defineProps<{ focus?: string }>()
 const emit = defineEmits<{ dirtyChange: [dirty: boolean] }>()
 
+const applyStore = useApplyStore()
 const { draft, dirty, count, saving, reset, commit, loaded, failed, load } = useSettingsDraft()
 watch(dirty, v => emit('dirtyChange', v), { immediate: true })
 
@@ -61,7 +63,7 @@ async function save() {
   }
   try {
     await commit()
-    feedback.message.success('设置已保存并生效')
+    feedback.message.success(applyStore.savedText('设置'))
   }
   catch {}
 }

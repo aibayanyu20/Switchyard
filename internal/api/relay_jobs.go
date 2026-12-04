@@ -260,8 +260,10 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 	})
 	if err != nil {
 		_ = s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: rl.Status, Message: rl.StatusMessage})
+		return nil, err
 	}
-	return j, err
+	s.pushStarted(ctx, j)
+	return j, nil
 }
 
 // runDeploy is the deploy job: remote steps, then the deploy state, apply
@@ -493,6 +495,8 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 		})
 	if err != nil {
 		_ = s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: rl.Status, Message: rl.StatusMessage})
+	} else {
+		s.pushStarted(ctx, j)
 	}
 	s.writeJobStart(w, j, err, id)
 }

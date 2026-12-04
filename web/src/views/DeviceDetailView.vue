@@ -265,9 +265,11 @@ async function applyRoute(next: { rules: Rule[], defaultOutbound: OutboundRef, b
 
 /** problems of the last failed save (ApiError.problems), shown on the rows / lines */
 const rulesProblems = ref<string[]>([])
-const rulesAction = useAction(async (rules: Rule[]) => {
+const rulesAction = useAction(async (rules: Rule[], base: readonly Rule[]) => {
   try {
-    await saveRules(rules)
+    if (!await saveRules(rules, base))
+      return
+    await rulesEditor.value?.adopt()
     rulesProblems.value = []
   }
   catch (e) {
@@ -521,6 +523,7 @@ watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === '
         <DeviceProfileCard :device="device" :saving="profileAction.pending.value" @change="profileAction.exec" />
         <RulesWorkbench
           id="rules"
+          :key="device.id"
           ref="rulesEditor"
           v-model:view="viewQuery"
           scope="device"

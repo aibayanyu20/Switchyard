@@ -161,7 +161,7 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 	for _, rs := range st.RuleSets {
 		// v0.22: IP entries of a set kept here never make the client resolve
 		// every domain just to test them.
-		ref := subscribe.RuleSetRef{Name: rs.Name, NoResolve: rs.Kind == model.RuleSetInline}
+		ref := subscribe.RuleSetRef{Name: rs.Name, Label: rs.Label, NoResolve: rs.Kind == model.RuleSetInline, Rules: rs.Rules}
 		switch rs.Kind {
 		case model.RuleSetRemote:
 			f := rs.Format

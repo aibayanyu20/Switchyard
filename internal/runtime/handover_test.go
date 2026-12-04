@@ -264,13 +264,12 @@ func TestAdoptThenApply(t *testing.T) {
 	if strings.TrimSpace(string(b)) != strconv.Itoa(st.PID) {
 		t.Fatalf("pidfile = %q, want %d", b, st.PID)
 	}
-	// Our own child with identical config still restarts (unchanged
-	// behaviour outside adoption).
+	// Our own child with identical config keeps running as well.
 	if err := m.Apply(context.Background(), cfg2); err != nil {
 		t.Fatal(err)
 	}
-	if m.Status().PID == st.PID {
-		t.Fatal("identical apply on a child should restart it")
+	if m.Status().PID != st.PID {
+		t.Fatal("identical apply restarted our child")
 	}
 }
 

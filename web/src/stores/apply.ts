@@ -1,6 +1,6 @@
 import type { ApplyResult } from '@/api/types'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { statusApi } from '@/api'
 import { feedback } from '@/utils/feedback'
 import { gatewayApplyWarning } from '@/utils/gateway'
@@ -17,31 +17,14 @@ export function applyStatusText(s: ApplyResult['status']): string {
   return STATUS_TEXT[s] ?? s
 }
 
-/** Tracks the outcome of the last config apply and drives the top banner. */
+/** The outcome of the last config apply of this page; useHealth shows it. */
 export const useApplyStore = defineStore('apply', () => {
   const last = ref<ApplyResult | null>(null)
   const reapplying = ref(false)
-  const dismissed = ref(false)
-
-  const banner = computed<null | { type: 'warning' | 'error', title: string, detail: string, gateway?: boolean }>(() => {
-    const a = last.value
-    if (!a || dismissed.value)
-      return null
-    if (a.status === 'skipped')
-      return { type: 'warning', title: '未找到 sing-box，配置已保存但未运行', detail: a.error }
-    if (!a.ok)
-      return { type: 'error', title: `应用失败：${applyStatusText(a.status)}`, detail: a.error }
-    // v0.5: config applied, but 旁路由 was requested and could not be enabled
-    const gw = gatewayApplyWarning(a)
-    if (gw)
-      return { type: 'warning', title: gw.title, detail: gw.detail, gateway: true }
-    return null
-  })
 
   /** toast: false when the caller already told the user it worked (or the save was automatic) */
   function report(a: ApplyResult, opts: { toast?: boolean } = {}) {
     last.value = a
-    dismissed.value = false
     if (opts.toast !== false && a.ok && a.status !== 'skipped' && !gatewayApplyWarning(a))
       feedback.message.success('已应用', 1.5)
   }
@@ -56,9 +39,10 @@ export const useApplyStore = defineStore('apply', () => {
     }
   }
 
-  function dismiss() {
-    dismissed.value = true
+  /** "设置已保存并生效" after a save; only "设置已保存" when it was not applied (the strip at the top says why) */
+  function savedText(what: string): string {
+    return `${what}已保存${last.value?.ok ? '并生效' : ''}`
   }
 
-  return { last, banner, reapplying, report, reapply, dismiss }
+  return { last, reapplying, report, reapply, savedText }
 })

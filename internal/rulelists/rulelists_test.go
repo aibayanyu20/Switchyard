@@ -84,14 +84,21 @@ func TestOpenKeepsNewerCopies(t *testing.T) {
 	if b, _ := os.ReadFile(p); Count(b) < 10 {
 		t.Fatal("an outdated copy was kept")
 	}
-	if err := os.WriteFile(p, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Open(s.Dir()); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(p); Count(b) < 10 {
-		t.Fatal("a broken copy was kept")
+	// (what a power cut can leave: the files are not synced)
+	for _, broken := range []string{"{", "", string(make([]byte, 4096))} {
+		for _, f := range []string{p, s.Path(CategoryTag("builtin-dev"))} {
+			if err := os.WriteFile(f, []byte(broken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := Open(s.Dir()); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{p, s.Path(CategoryTag("builtin-dev"))} {
+			if b, _ := os.ReadFile(f); Count(b) < 10 {
+				t.Fatalf("a broken copy of %s was kept", f)
+			}
+		}
 	}
 }
 

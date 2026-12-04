@@ -47,6 +47,7 @@ const (
 	maxCheckOutput  = 4096
 	startErrLines   = 40
 	readyTimeout    = 3 * time.Second
+	setsTimeout     = 20 * time.Second // ready timeout with rule sets to load
 	stopGrace       = 5 * time.Second
 	maxBackoff      = 30 * time.Second
 	stableRun       = 30 * time.Second
@@ -75,6 +76,10 @@ type impl struct {
 	lastError string
 
 	readyTimeout time.Duration // overridable in tests
+	// setsTimeout is the readyTimeout of a config with rule-set files or
+	// remote rule sets: sing-box reads them all, and downloads the remote
+	// ones it has no copy of, before it opens the Clash API.
+	setsTimeout time.Duration
 
 	// tunSettle (v0.5 旁路由): extra time a config with a tun inbound must
 	// stay up after the Clash API answers (tun setup is fatal and may come
@@ -93,6 +98,11 @@ type impl struct {
 	// forwarded into log.
 	logMu  sync.Mutex
 	logOff int64
+	// helpers are the running throw-away processes (probe.go); noHelpers:
+	// Stop or Detach was called, they end with us.
+	helpMu    sync.Mutex
+	helpers   map[*helper]struct{}
+	noHelpers bool
 	// beforeTruncate runs between forwarding and truncating a large
 	// sing-box.log (tests only).
 	beforeTruncate func()
@@ -108,7 +118,7 @@ type proc struct {
 	waitErr   error         // valid after done is closed
 	quit      chan struct{} // closed by Detach: stop watching
 	adopted   bool          // started by an earlier switchyard (Adopt)
-	config    []byte        // adopted: the config.json it runs
+	config    []byte        // the config.json it was started with
 }
 
 func newManager(opts Options) *Manager {
@@ -116,6 +126,7 @@ func newManager(opts Options) *Manager {
 	m.opts = opts
 	m.log = newRingLog(400, opts.LogWriter)
 	m.readyTimeout = readyTimeout
+	m.setsTimeout = setsTimeout
 	m.tunSettle = tunSettleDelay
 	m.nftCleanup = deleteSingBoxNftTable
 	m.exeOf = processExe
@@ -221,7 +232,7 @@ func (m *Manager) bin() (string, bool) {
 // Public operations
 // ---------------------------------------------------------------------------
 
-func (m *Manager) apply(ctx context.Context, config []byte) error {
+func (m *Manager) apply(ctx context.Context, config []byte, force bool) error {
 	bin, ok := m.bin()
 	if !ok {
 		return errUnavailable
@@ -237,13 +248,15 @@ func (m *Manager) apply(ctx context.Context, config []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	m.allowHelpers()
 	ctx = context.WithoutCancel(ctx)
 
 	if err := os.MkdirAll(m.opts.WorkDir, 0o755); err != nil {
 		return m.fail(err)
 	}
-	// Handover: the adopted sing-box already runs exactly this config.
-	if m.adoptedNoop(config) {
+	// sing-box already runs exactly this config: a restart would only cut
+	// every connection.
+	if !force && m.alreadyRuns(ctx, config) {
 		m.stMu.Lock()
 		m.stopped = false
 		m.failures = 0
@@ -273,7 +286,7 @@ func (m *Manager) apply(ctx context.Context, config []byte) error {
 	mark := m.log.mark()
 	p, err := m.startProcess(bin)
 	if err == nil {
-		err = m.waitReady(ctx, p)
+		err = m.waitReady(ctx, p, config)
 	}
 	if err == nil {
 		err = m.settleTun(ctx, p, config)
@@ -302,7 +315,7 @@ func (m *Manager) apply(ctx context.Context, config []byte) error {
 		// (and not deliberately stopped) before this Apply.
 		if wasRunning {
 			if rp, rerr := m.startProcess(bin); rerr == nil {
-				_ = m.waitReady(ctx, rp)
+				_ = m.waitReady(ctx, rp, prev)
 			}
 		} else {
 			m.stMu.Lock()
@@ -325,12 +338,13 @@ func (m *Manager) start(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	m.allowHelpers()
 	ctx = context.WithoutCancel(ctx)
 	cur, err := os.ReadFile(m.configPath())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err == nil && m.adoptedNoop(cur) {
+	if err == nil && m.alreadyRuns(ctx, cur) {
 		m.stMu.Lock()
 		m.stopped = false
 		m.lastError = ""
@@ -345,7 +359,7 @@ func (m *Manager) start(ctx context.Context) error {
 	mark := m.log.mark()
 	p, err := m.startProcess(bin)
 	if err == nil {
-		err = m.waitReady(ctx, p)
+		err = m.waitReady(ctx, p, cur)
 	}
 	if err != nil {
 		// Leave the auto-restart watcher to retry if the process died.
@@ -365,6 +379,7 @@ func (m *Manager) start(ctx context.Context) error {
 }
 
 func (m *Manager) stop() error {
+	m.stopHelpers()
 	m.stMu.Lock()
 	m.stopped = true
 	m.stMu.Unlock()
@@ -381,7 +396,7 @@ func (m *Manager) status() Status {
 	ok, ver := m.available()
 	m.stMu.Lock()
 	defer m.stMu.Unlock()
-	s := Status{Available: ok, Version: ver, LastError: m.lastError}
+	s := Status{Available: ok, Version: ver, Stopped: m.stopped, LastError: m.lastError}
 	if p := m.proc; p != nil && !isDone(p.done) {
 		s.Running = true
 		s.PID = p.pid
@@ -590,6 +605,9 @@ func (m *Manager) startProcess(bin string) (*proc, error) {
 		return nil, fmt.Errorf("open sing-box log: %w", err)
 	}
 	defer out.Close()
+	// Remembered for alreadyRuns; config.json only changes under opMu. An
+	// unreadable file is sing-box's error to report (and never a no-op).
+	config, _ := os.ReadFile(m.configPath())
 	cmd := exec.Command(bin, "--disable-color", "run", "-c", m.configPath(), "-D", m.opts.WorkDir)
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -601,7 +619,7 @@ func (m *Manager) startProcess(bin string) (*proc, error) {
 	m.stMu.Lock()
 	m.gen++
 	p := &proc{cmd: cmd, pid: cmd.Process.Pid, startedAt: time.Now(), gen: m.gen,
-		done: make(chan struct{}), quit: make(chan struct{})}
+		done: make(chan struct{}), quit: make(chan struct{}), config: config}
 	m.proc = p
 	m.stMu.Unlock()
 	_ = os.WriteFile(m.pidPath(), []byte(strconv.Itoa(p.pid)), 0o600)
@@ -762,9 +780,47 @@ func (m *Manager) pidPathMatches(pid int) bool {
 }
 
 // waitReady polls the Clash API until it answers, the process exits, or the
-// timeout elapses.
-func (m *Manager) waitReady(ctx context.Context, p *proc) error {
-	deadline := time.Now().Add(m.readyTimeout)
+// timeout for config elapses. The error names remote rule sets: a download
+// that fails ends the process (its last line says which), one that hangs is
+// the likely reason for a timeout.
+func (m *Manager) waitReady(ctx context.Context, p *proc, config []byte) error {
+	timeout := m.readyTimeout
+	remote, local := loadedRuleSets(config)
+	if local || len(remote) > 0 {
+		timeout = m.setsTimeout
+	}
+	err := m.waitReadyIn(ctx, p, timeout)
+	if err != nil && len(remote) > 0 && !isDone(p.done) {
+		return fmt.Errorf("rule-set download did not finish: %s (%w)", strings.Join(remote, ", "), err)
+	}
+	return err
+}
+
+// loadedRuleSets are the tags of the remote rule sets of a config, and
+// whether it has rule-set files.
+func loadedRuleSets(config []byte) (remote []string, local bool) {
+	var doc struct {
+		Route struct {
+			RuleSet []struct {
+				Type string `json:"type"`
+				Tag  string `json:"tag"`
+			} `json:"rule_set"`
+		} `json:"route"`
+	}
+	_ = json.Unmarshal(config, &doc)
+	for _, rs := range doc.Route.RuleSet {
+		switch rs.Type {
+		case "remote":
+			remote = append(remote, rs.Tag)
+		case "local":
+			local = true
+		}
+	}
+	return remote, local
+}
+
+func (m *Manager) waitReadyIn(ctx context.Context, p *proc, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	for {
 		if isDone(p.done) {
@@ -792,7 +848,7 @@ func (m *Manager) waitReady(ctx context.Context, p *proc) error {
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("clash api at %s did not answer within %s", m.opts.ClashAPI, m.readyTimeout)
+			return fmt.Errorf("clash api at %s did not answer within %s", m.opts.ClashAPI, timeout)
 		}
 		select {
 		case <-ctx.Done():

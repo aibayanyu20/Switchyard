@@ -3,7 +3,7 @@
 
 import type { ApplyResult, Node, StatusResponse } from '../api/types.ts'
 import type { ApplyAction } from './applyErrors.ts'
-import { APPLY_ACTION_LABELS, mapApplyError } from './applyErrors.ts'
+import { APPLY_ACTION_LABELS, HELD_ACTIONS, HELD_TITLE, mapApplyError } from './applyErrors.ts'
 
 export type HealthLevel = 'ok' | 'warn' | 'bad' | 'unknown'
 
@@ -42,7 +42,7 @@ type StatusLike = Partial<Pick<StatusResponse, 'singbox' | 'lastVersion' | 'gate
 
 export function computeHealth(
   status: StatusLike | null | undefined,
-  lastApply?: Pick<ApplyResult, 'ok' | 'status' | 'error' | 'versionId' | 'gateway'> | null,
+  lastApply?: Pick<ApplyResult, 'ok' | 'status' | 'error' | 'held' | 'versionId' | 'gateway'> | null,
   extra: HealthExtra = {},
 ): Health {
   if (!status)
@@ -63,13 +63,13 @@ export function computeHealth(
 
   // the most recent apply: this session's result if newer than the persisted lastVersion
   const lv = status.lastVersion
-  let applyStatus: string | undefined = lv?.status
-  let applyErr = lv?.error ?? ''
-  if (lastApply && (!lv || lastApply.versionId >= lv.id)) {
-    applyStatus = lastApply.status
-    applyErr = lastApply.error
+  const mine = lastApply && (!lv || lastApply.versionId >= lv.id) ? lastApply : null
+  const applyStatus: string | undefined = (mine ?? lv)?.status
+  const applyErr = (mine ?? lv)?.error ?? ''
+  if ((mine ?? lv)?.held) {
+    issues.push({ id: 'apply', title: HELD_TITLE, detail: applyErr, actions: HELD_ACTIONS.map(a => act(a)), level: 'warn' })
   }
-  if (applyStatus && applyStatus !== 'applied' && applyStatus !== 'skipped') {
+  else if (applyStatus && applyStatus !== 'applied' && applyStatus !== 'skipped') {
     const m = mapApplyError(applyErr)
     issues.push({
       id: 'apply',
@@ -100,12 +100,12 @@ export function computeHealth(
     })
   }
 
-  const gwWanted = lastApply?.gateway ? lastApply.gateway.requested && !lastApply.gateway.active : !!status.gateway?.enabled && !status.gateway.active
+  const gwWanted = mine?.gateway ? mine.gateway.requested && !mine.gateway.active : !!status.gateway?.enabled && !status.gateway.active
   if (gwWanted) {
     issues.push({
       id: 'gateway',
       title: '旁路由还没生效',
-      detail: (lastApply?.gateway?.error || status.gateway?.error) || undefined,
+      detail: (mine?.gateway?.error || status.gateway?.error) || undefined,
       actions: [act('gateway', '查看旁路由')],
       level: 'warn',
     })

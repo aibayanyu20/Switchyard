@@ -143,7 +143,7 @@ func TestApplyLifecycle(t *testing.T) {
 			if string(b) != string(good) {
 				t.Fatalf("config.json not restored: %s", b)
 			}
-			if err := m.waitReady(ctx, currentProc(m)); err != nil {
+			if err := m.waitReady(ctx, currentProc(m), nil); err != nil {
 				t.Fatalf("clash api not answering after rollback: %v", err)
 			}
 		})
@@ -357,4 +357,126 @@ func currentProc(m *Manager) *proc {
 	m.stMu.Lock()
 	defer m.stMu.Unlock()
 	return m.proc
+}
+
+// Applying what sing-box already runs must not restart it; Reapply must.
+func TestApplyIdentical(t *testing.T) {
+	m, clash := newTestManager(t)
+	ctx := context.Background()
+	cfg := testConfig(clash, 0)
+	apply := func(what string, c []byte) int {
+		t.Helper()
+		if err := m.Apply(ctx, c); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		st := m.Status()
+		if !st.Running || st.Stopped || st.LastError != "" {
+			t.Fatalf("%s: status %+v", what, st)
+		}
+		return st.PID
+	}
+	pid := apply("first", cfg)
+	if got := apply("identical", cfg); got != pid {
+		t.Fatalf("identical apply restarted sing-box: %d -> %d", pid, got)
+	}
+	if err := m.Reapply(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Status().PID; got == pid {
+		t.Fatal("Reapply did not restart")
+	}
+
+	// A rollback runs the previous bytes: those are the no-op now, the
+	// failed ones are not.
+	bad := testConfig(clash, holdPort(t))
+	var se *StartError
+	if err := m.Apply(ctx, bad); !errors.As(err, &se) {
+		t.Fatalf("bad apply = %v", err)
+	}
+	pid = m.Status().PID
+	if got := apply("after rollback", cfg); got != pid {
+		t.Fatal("restarted although the rollback runs this config")
+	}
+	if err := m.Apply(ctx, bad); !errors.As(err, &se) {
+		t.Fatalf("second bad apply = %v", err)
+	}
+
+	// Someone else changed config.json: write and start ours.
+	pid = apply("again", cfg)
+	if err := os.WriteFile(m.configPath(), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := apply("config.json changed", cfg); got == pid {
+		t.Fatal("no restart although config.json differs")
+	}
+
+	// Stopped on purpose, or crashed and waiting for the automatic restart.
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status(); st.Running || !st.Stopped {
+		t.Fatalf("after Stop: %+v", st)
+	}
+	pid = apply("after Stop", cfg)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, "exit", func() bool { return !m.Status().Running })
+	if got := apply("after a crash", cfg); got == pid {
+		t.Fatal("still the old pid")
+	}
+}
+
+// A live process that does not answer (never got ready, hangs) is replaced.
+func TestApplyIdenticalNotReady(t *testing.T) {
+	m, clash := newTestManager(t)
+	m.readyTimeout = 500 * time.Millisecond
+	// Its Clash API is somewhere else, so it never becomes ready.
+	cfg := testConfig(fmt.Sprintf("127.0.0.1:%d", freePort(t)), 0)
+	if err := os.MkdirAll(m.opts.WorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.configPath(), cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(context.Background()); err == nil {
+		t.Fatalf("Start succeeded without an API on %s", clash)
+	}
+	pid := m.Status().PID
+	if pid == 0 {
+		t.Fatal("not running")
+	}
+	var se *StartError
+	if err := m.Apply(context.Background(), cfg); !errors.As(err, &se) {
+		t.Fatalf("Apply = %v, want a start attempt", err)
+	}
+	if m.Status().PID == pid {
+		t.Fatal("the process that never got ready was kept")
+	}
+}
+
+// An automatic restart does not wait for the tun: until it had the time to
+// fail, the same config is not a no-op.
+func TestAlreadyRunsWaitsForTun(t *testing.T) {
+	m, clash := newTestManager(t)
+	ctx := context.Background()
+	if err := m.Apply(ctx, testConfig(clash, 0)); err != nil {
+		t.Fatal(err)
+	}
+	tun := []byte(`{"inbounds":[{"type":"tun"}]}`)
+	if err := os.WriteFile(m.configPath(), tun, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.stMu.Lock()
+	p := m.proc
+	p.config, p.startedAt = tun, time.Now()
+	m.stMu.Unlock()
+	m.tunSettle = time.Minute
+	if m.alreadyRuns(ctx, tun) {
+		t.Fatal("no-op while the tun may still fail")
+	}
+	p.startedAt = time.Now().Add(-2 * time.Minute)
+	if !m.alreadyRuns(ctx, tun) {
+		t.Fatal("settled tun config should be a no-op")
+	}
 }

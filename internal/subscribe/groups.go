@@ -6,6 +6,7 @@ package subscribe
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"switchyard/internal/model"
 )
@@ -100,11 +101,22 @@ func BadGroupNameStart(n string) bool {
 	return false
 }
 
+// plainName is n without what separates names in the clients' configs:
+// commas, equals signs, line breaks and other control characters become
+// spaces. It may return "".
+func plainName(n string) string {
+	return strings.TrimSpace(strings.Map(func(c rune) rune {
+		if c == ',' || c == '=' || unicode.IsControl(c) || c == '\u2028' || c == '\u2029' {
+			return ' '
+		}
+		return c
+	}, n))
+}
+
 // cleanGroupName (v0.17) makes n usable as a group name in every client:
-// separators and line breaks become spaces, leading badLeads are dropped.
-// It may return "".
+// plainName without leading badLeads. It may return "".
 func cleanGroupName(n string) string {
-	n = strings.TrimSpace(strings.NewReplacer(",", " ", "=", " ", "\n", " ", "\r", " ").Replace(n))
+	n = plainName(n)
 	for BadGroupNameStart(n) {
 		for _, l := range badLeads {
 			n = strings.TrimSpace(strings.TrimPrefix(n, l))
@@ -354,9 +366,20 @@ func (r *resolved) customGroups(cs []namedCustom) []customOut {
 		if !ValidGroupKind(kind) {
 			kind = model.GroupKindSelect
 		}
-		out = append(out, customOut{group{Name: g.name, Kind: kind, Members: mem, Custom: true}, reaches(g.ID)})
+		out = append(out, customOut{group{Name: g.name, Kind: kind, Members: mem, DirectFirst: directFirst(g.Members)}, reaches(g.ID)})
 	}
 	return out
+}
+
+// directFirst: no node or group is listed before 直连. 拦截 may be: a client
+// that cannot have it in the group is left with 直连 all the same.
+func directFirst(members []string) bool {
+	for _, m := range members {
+		if m != OutBlock {
+			return m == OutDirect
+		}
+	}
+	return false
 }
 
 // NameMatches (v0.19) reports whether a proxy name is auto-included by a
@@ -384,24 +407,50 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
-// members are the members of g a client gets: proxies it kept, groups,
-// DIRECT and (unless noReject) REJECT. A group left empty gets DIRECT; for
-// a custom group that is reported.
-func (r *resolved) members(g group, w *warner, kept map[string]bool, noReject bool) []string {
+// fit is g with the members a client gets: proxies it kept, groups, DIRECT and
+// (unless noReject) REJECT. What is missing never makes it a direct connection
+// nobody chose: a group left empty, or with DIRECT moved up to the first place,
+// leads to 节点选择, or to 自动选择 where 节点选择 contains it (the clients
+// refuse loops). Without any usable node 自动选择 rejects.
+func (r *resolved) fit(g group, w *warner, kept map[string]bool, noReject bool) group {
 	var mem []string
+	reject := false
 	for _, m := range g.Members {
 		switch {
 		case m == "REJECT" && noReject:
-			w.general("sing-box 的分组里不能放「拦截 REJECT」，已从分组「%s」里去掉", g.Name)
+			reject = true
 		case kept[m] || isGroupOrBuiltin(r, m):
 			mem = append(mem, m)
 		}
 	}
-	if len(mem) == 0 {
-		if g.Custom {
-			w.general("分组「%s」在这份订阅里没有可用节点，暂时只有 DIRECT", g.Name)
-		}
-		mem = []string{"DIRECT"}
+	if reject && len(mem) > 0 {
+		w.general("sing-box 的自动测速分组里不能放「拦截 REJECT」，已从分组「%s」里去掉", g.Name)
 	}
-	return mem
+	to := GroupSelect
+	if contains(r.groups[0].Members, g.Name) { // r.groups[0] is 节点选择
+		to = GroupAuto
+	}
+	switch {
+	case len(mem) > 0 && (mem[0] != "DIRECT" || g.DirectFirst):
+		g.Members = mem
+		return g
+	case len(mem) > 0:
+		w.general("分组「%s」里排在直连前面的节点在这份订阅里用不了，改为先走「%s」", g.Name, to)
+		g.Members = []string{to}
+		for _, m := range mem {
+			if m != to {
+				g.Members = append(g.Members, m)
+			}
+		}
+		return g
+	case reject: // blocking is all that is left of it
+		to = "REJECT"
+	case g.Name == GroupAuto:
+		w.general("这份订阅里没有可用节点，要走代理的网站会打不开")
+		to = "REJECT"
+	default:
+		w.general("分组「%s」在这份订阅里没有可用节点，改走「%s」", g.Name, to)
+	}
+	g.Kind, g.Members = model.GroupKindSelect, []string{to}
+	return g
 }

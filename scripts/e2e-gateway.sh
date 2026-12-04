@@ -397,7 +397,7 @@ check "gw2: DNS fallback answers LAN clients on ${GW2_IP}:53" \
 	[ "$(docker exec "${NAME}-a" dig +short +time=3 +tries=1 "@${GW2_IP}" a.e2e.test)" = "$REMOTE_IP" ]
 check "gw2: running config has the DNS fallback inbound, no tun" \
 	[ "$(docker exec "${NAME}-gw2" cat /data/sing-box/config.json | jqr '[.inbounds[].tag] | any(. == "in-dns-fallback") and all(. != "in-tun")')" = true ]
-check "gw2: the error says DNS is still served" [ "$(printf '%s' "$res" | jqr '.apply.gateway.error | contains(":53 仍在提供 DNS")')" = true ]
+check "gw2: the error says 断网保护 holds the devices back" [ "$(printf '%s' "$res" | jqr '.apply.gateway.error | contains("断网保护已开启")')" = true ]
 check "gw2: proxy mode still works" \
 	[ "$(client a http://p.e2e.test:8080/ -x "socks5h://${u2}:${pw2}@${GW2_IP}:1080")" = "$UP_IP" ]
 

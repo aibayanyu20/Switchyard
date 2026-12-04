@@ -16,6 +16,7 @@ func (s *subject) all(shadows map[string][]string) []Finding {
 	out = append(out, s.subDNSFindings()...)
 	out = append(out, s.gwIPOnlyFindings()...)
 	out = append(out, s.gwShadowFindings(shadows)...)
+	out = append(out, s.gwRemoteSetFindings()...)
 	return out
 }
 

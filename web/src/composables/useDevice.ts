@@ -6,7 +6,9 @@ import { useDevicesStore } from '@/stores/devices'
 import { useStatusStore } from '@/stores/status'
 import { deviceInput } from '@/utils/device'
 import { sanitizeBackups, sameBackups } from '@/utils/failover'
+import { confirmOverwrite, feedback } from '@/utils/feedback'
 import { rulesSnapshot } from '@/utils/layers'
+import { sameSavedRules } from '@/utils/ruleItems'
 
 /** Loads one device and exposes the mutations used by the detail page. */
 export function useDevice(id: Ref<number>) {
@@ -46,10 +48,23 @@ export function useDevice(id: Ref<number>) {
     set((await devicesApi.update(device.value.id, deviceInput(device.value, patch))).device)
   }
 
-  async function saveRules(rules: Rule[]) {
-    if (!device.value)
-      return
-    set((await devicesApi.saveRules(device.value.id, rules)).device)
+  /** the saved rules are no longer `base` (changed on another page or in another tab): take the new device */
+  async function rulesMoved(did: number, base: readonly Rule[]): Promise<boolean> {
+    const now = (await devicesApi.get(did)).device
+    if (sameSavedRules(base, now.rules ?? [], 'device'))
+      return false
+    if (device.value?.id === did)
+      device.value = now
+    return true
+  }
+
+  /** replaces all rules; `base` = the saved list they were edited from. false = not saved (changed elsewhere, the user keeps that) */
+  async function saveRules(rules: Rule[], base: readonly Rule[]): Promise<boolean> {
+    const did = device.value?.id
+    if (did === undefined || (await rulesMoved(did, base) && !await confirmOverwrite('这台设备的规则')))
+      return false
+    set((await devicesApi.saveRules(did, rules)).device)
+    return true
   }
 
   /**
@@ -60,14 +75,20 @@ export function useDevice(id: Ref<number>) {
     const d = device.value
     if (!d)
       return
+    const rulesChanged = rulesSnapshot(next.rules) !== rulesSnapshot(d.rules ?? [])
+    // the new list was made from d.rules: with an older copy it would drop rules added elsewhere
+    if (rulesChanged && await rulesMoved(d.id, d.rules ?? [])) {
+      feedback.message.warning('这台设备的规则刚在别的地方改过，已更新到最新，请再选一次')
+      throw new Error('device rules changed elsewhere')
+    }
     const backupsChanged = next.backupOutbounds !== undefined && !sameBackups(next.backupOutbounds, d.backupOutbounds)
     if (next.defaultOutbound !== d.defaultOutbound || backupsChanged) {
       await update(next.backupOutbounds !== undefined
         ? { defaultOutbound: next.defaultOutbound, backupOutbounds: sanitizeBackups(next.defaultOutbound, next.backupOutbounds) }
         : { defaultOutbound: next.defaultOutbound })
     }
-    if (rulesSnapshot(next.rules) !== rulesSnapshot(d.rules ?? []))
-      await saveRules(next.rules)
+    if (rulesChanged)
+      set((await devicesApi.saveRules(d.id, next.rules)).device)
   }
 
   async function regeneratePassword() {

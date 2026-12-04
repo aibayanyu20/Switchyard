@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"switchyard/internal/model"
@@ -299,6 +300,19 @@ func (s *Store) SetNodesRelay(ctx context.Context, ids []int64, relayID *int64) 
 // InstanceID returns this database's random instance id (kv "instance_id"),
 // creating it on first use. It marks relays deployed by this instance.
 func (s *Store) InstanceID(ctx context.Context) (string, error) { return s.instanceID(ctx) }
+
+// LastLANCIDRs returns the LAN networks detected last on this host (empty =
+// none yet): what 断网保护 covers while the LAN address is not there.
+func (s *Store) LastLANCIDRs(ctx context.Context) ([]string, error) {
+	v, err := s.kvGet(ctx, kvLastLAN)
+	return strings.Fields(v), err
+}
+
+// SetLastLANCIDRs records the detected LAN networks. They describe this
+// host's network, so Snapshot leaves them out of backups.
+func (s *Store) SetLastLANCIDRs(ctx context.Context, cidrs []string) error {
+	return s.kvSet(ctx, kvLastLAN, strings.Join(cidrs, " "))
+}
 
 // ClashSecret returns the sing-box Clash API secret, generated once (48 hex
 // characters) and kept in the database: the same database then compiles to

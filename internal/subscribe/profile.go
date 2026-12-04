@@ -152,6 +152,10 @@ type RuleSetRef struct {
 	// NoResolve: Clash / Shadowrocket test the set's IP entries only against
 	// connections that already have an IP (no local DNS lookup for them).
 	NoResolve bool
+	// Label is the name shown in warnings ("" = the name); Rules the content
+	// of an inline set, to warn about what a client's list cannot carry.
+	Label string
+	Rules []model.RuleMatch
 }
 
 // Profile is everything a renderer needs.
@@ -250,12 +254,13 @@ func (p *Profile) dedupeNames(groupNames []string) {
 		seen[n]++
 	}
 	fix := func(n string) string {
-		n = strings.TrimSpace(strings.NewReplacer(",", " ", "=", " ", "\n", " ", "\r", " ").Replace(n))
+		n = plainName(n)
 		if n == "" {
 			n = "节点"
 		}
 		base := n
-		for i := 2; seen[n] > 0; i++ {
+		// the clients' own names (direct, reject, proxy) are taken in any case
+		for i := 2; seen[n] > 0 || ReservedGroupName(n); i++ {
 			n = fmt.Sprintf("%s %d", base, i)
 		}
 		seen[n]++
@@ -279,9 +284,9 @@ type group struct {
 	Name    string
 	Kind    string // select | url-test | fallback | load-balance (v0.17)
 	Members []string
-	// Custom (v0.17): one of the profile's custom groups (an empty one is
-	// reported).
-	Custom bool
+	// DirectFirst: the user put 直连 before all nodes and groups of a custom
+	// group.
+	DirectFirst bool
 }
 
 // resolved is the profile with names deduped and groups computed.
@@ -314,7 +319,7 @@ func resolve(p Profile) *resolved {
 		e := &p.External[j]
 		// v0.17: an external group name begins its line in Shadowrocket too
 		e.Name = cleanGroupName(e.Name)
-		if e.Name == "" || taken[e.Name] {
+		if e.Name == "" || taken[e.Name] || ReservedGroupName(e.Name) {
 			e.Name = uniqueName(fmt.Sprintf("外部订阅 %d", e.ID), taken)
 		}
 		taken[e.Name] = true
@@ -366,11 +371,7 @@ func resolve(p Profile) *resolved {
 	}
 	sel = append(sel, own...)
 	sel = append(sel, "DIRECT")
-	autoMembers := all
-	if len(autoMembers) == 0 {
-		autoMembers = []string{"DIRECT"}
-	}
-	r.groups = append(r.groups, group{GroupSelect, "select", sel, false}, group{GroupAuto, "url-test", autoMembers, false})
+	r.groups = append(r.groups, group{GroupSelect, "select", sel, false}, group{GroupAuto, "url-test", all, false})
 	used := map[string]bool{GroupSelect: true, GroupAuto: true}
 	for _, g := range custom {
 		r.groups = append(r.groups, g.group)
@@ -388,11 +389,11 @@ func resolve(p Profile) *resolved {
 		name := ""
 		for _, x := range p.Proxies {
 			if x.ServerID == id {
-				name = x.ServerName
+				name = cleanGroupName(x.ServerName)
 				break
 			}
 		}
-		if name == "" || used[name] || contains(all, name) {
+		if name == "" || used[name] || contains(all, name) || ReservedGroupName(name) {
 			busy := map[string]bool{}
 			for n := range used {
 				busy[n] = true
@@ -528,6 +529,7 @@ func Render(p Profile, target string) (body []byte, contentType string, warns []
 type warner struct {
 	target string
 	list   []Warning
+	sets   map[string]bool // user rule sets warnSets has looked at
 }
 
 func (w *warner) rule(r Rule, format string, a ...any) {

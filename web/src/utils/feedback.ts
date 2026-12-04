@@ -58,10 +58,20 @@ export function confirm(o: ConfirmOptions): Promise<boolean> {
   })
 }
 
+/** Before a full-replacement save: the list was changed elsewhere since this editor took its copy. true = save anyway. */
+export function confirmOverwrite(what: string): Promise<boolean> {
+  return confirm({
+    title: `${what}在别的地方改过了`,
+    content: '你打开这里之后，它又在别的页面或浏览器里改过（比如「待处理请求」）。现在保存，那些改动会被你这里的内容覆盖。想保留它们，先点「取消」，再点「撤销修改」看到最新内容，然后重新改。',
+    okText: '仍然保存，覆盖那些改动',
+    danger: true,
+  })
+}
+
 let undoSeq = 0
 
 /**
- * 「{label} · 已生效  撤销」 toast for 6 s. Clicking 撤销 closes it and runs onUndo.
+ * 「{label}  撤销」 toast for 6 s. Clicking 撤销 closes it and runs onUndo.
  */
 export function undoToast(label: string, onUndo: () => void | Promise<void>, duration = 6): void {
   const key = `sy-undo-${++undoSeq}`
@@ -70,7 +80,7 @@ export function undoToast(label: string, onUndo: () => void | Promise<void>, dur
     type: 'success',
     duration,
     content: h('span', { class: 'sy-undo-toast' }, [
-      `${label} · 已生效`,
+      label,
       h('a', {
         role: 'button',
         tabindex: 0,

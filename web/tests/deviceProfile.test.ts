@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { withProfileSentence } from '../src/components/onboarding/onboarding.ts'
+import { deviceRouteSentence } from '../src/components/onboarding/onboarding.ts'
 import { profileDeviceHint, profileRouteSentence } from '../src/utils/deviceProfile.ts'
 import { failoverBadge, failoverKey } from '../src/utils/failover.ts'
 import { layerHitText } from '../src/utils/layers.ts'
@@ -17,9 +17,22 @@ test('profileDeviceHint: only what differs on the device', () => {
   assert.match(profileDeviceHint({ rules: null, finalTarget: 'direct' }, 'node:1', label), /默认出口（<node:1>）/)
 })
 
-test('the route sentence of a device with a 规则方案 never says 全部', () => {
-  assert.equal(withProfileSentence('全部直连', '家用'), '规则方案「家用」 · 其他直连')
-  assert.equal(withProfileSentence('全部直连', undefined), '全部直连')
+test('one route sentence for a device: the default exit is named even when it is 直连 or 拦截', () => {
+  const own = (note: string, outbound: string) => ({ id: 1, enabled: true, note, match: {}, outbound }) as any
+  const say = (rules: any[], def: string, profile?: string) => deviceRouteSentence({ rules, defaultOutbound: def as any }, profile, label)
+  // with a 规则方案: what the 上网方式 card says
+  for (const def of ['direct', 'block', 'node:1'])
+    assert.equal(say([], def, '家用'), profileRouteSentence('家用', def as any, label))
+  assert.equal(say([own('AI 服务', 'node:1')], 'direct', '家用'), '按规则方案「家用」分流，其他直连')
+  // without one
+  assert.equal(say([], 'block'), '按规则分流 · 其他拦截')
+  assert.equal(say([own('待处理请求', 'node:1')], 'direct'), '按规则分流 · 其他直连')
+  assert.equal(say([own('AI 服务', 'node:1')], 'block'), '按规则分流 · 其他拦截')
+  assert.equal(say([], 'direct'), '全部直连')
+  assert.equal(say([], 'node:1'), '全部走 <node:1>')
+  assert.equal(say([own('国内直连', 'direct')], 'node:1'), '国内直连 · 其他走 <node:1>')
+  assert.equal(say([own('AI 服务', 'node:1')], 'direct'), '指定网站 走 <node:1>，其他直连')
+  assert.equal(deviceRouteSentence({ rules: [own('AI 服务', 'node:1')], defaultOutbound: 'direct' }, undefined, label, ['ai']), 'AI 服务 走 <node:1>，其他直连')
 })
 
 test('上网方式 of a device with a 规则方案', () => {

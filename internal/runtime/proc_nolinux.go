@@ -2,7 +2,12 @@
 
 package runtime
 
-import "errors"
+import (
+	"errors"
+	"os/exec"
+)
+
+func dieWithParent(*exec.Cmd) {} // only Linux can
 
 // processExe is only implemented on Linux (/proc/<pid>/exe); elsewhere a
 // running sing-box is never adopted.

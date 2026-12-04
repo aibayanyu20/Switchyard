@@ -9,7 +9,8 @@ package runtime
 //   - The next switchyard calls Adopt at boot: a sing-box named by the
 //     pidfile that runs our config path from the same binary file and
 //     answers the Clash API with our (persisted) secret is tracked instead
-//     of killed, and an Apply of the very config it runs is a no-op.
+//     of killed, and an Apply of the very config it runs is a no-op (as it
+//     is for a sing-box this switchyard started).
 //
 // The unit has KillMode=process (systemd must not kill sing-box on such a
 // stop), so whenever switchyard does not stop sing-box itself (crash, OOM,
@@ -234,6 +235,7 @@ func (m *Manager) watchAdopted(bin string, p *proc) {
 // stays so the next switchyard can adopt it (handover). Auto-restart is off
 // afterwards, like after Stop.
 func (m *Manager) detach() {
+	m.stopHelpers()
 	m.stMu.Lock()
 	m.stopped = true
 	m.stMu.Unlock()
@@ -424,16 +426,28 @@ func (m *Manager) followLog(p *proc) {
 	}
 }
 
-// adoptedNoop reports whether config is exactly what the adopted, live
-// process runs (and what config.json holds): applying it changes nothing.
-func (m *Manager) adoptedNoop(config []byte) bool {
+// alreadyRuns reports whether applying config changes nothing: the live
+// process was started with (or adopted on) exactly these bytes, config.json
+// still holds them, and it answers its Clash API. A process that never got
+// ready fails the last test and is replaced. Files the config names by path
+// (rule lists) are watched and reloaded by sing-box itself. Caller holds
+// opMu.
+func (m *Manager) alreadyRuns(ctx context.Context, config []byte) bool {
 	m.stMu.Lock()
 	p := m.proc
-	ok := p != nil && p.adopted && !isDone(p.done) && bytes.Equal(p.config, config)
+	ok := p != nil && !isDone(p.done) && bytes.Equal(p.config, config)
 	m.stMu.Unlock()
 	if !ok || !pidAlive(p.pid) {
 		return false
 	}
+	// An automatic restart does not wait for the tun, whose setup may still
+	// fail just after the API is up (settleTun).
+	if !p.adopted && time.Since(p.startedAt) < m.tunSettle && hasTunInbound(config) {
+		return false
+	}
 	disk, err := os.ReadFile(m.configPath())
-	return err == nil && bytes.Equal(disk, config)
+	if err != nil || !bytes.Equal(disk, config) {
+		return false
+	}
+	return m.probe(ctx, &http.Client{Timeout: 2 * time.Second}) && !isDone(p.done)
 }

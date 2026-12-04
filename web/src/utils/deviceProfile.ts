@@ -7,10 +7,15 @@ function kindOf(t: string): 'direct' | 'block' | 'proxy' {
   return t === 'direct' ? 'direct' : t === 'block' || t === 'drop' ? 'block' : 'proxy'
 }
 
+/** what the default exit does with everything no rule matched: 其他直连 / 其他拦截 / 其他走 X */
+export function defaultExitText(def: OutboundRef, labelOf: (r: OutboundRef) => string): string {
+  const kind = kindOf(def)
+  return kind === 'direct' ? '其他直连' : kind === 'block' ? '其他拦截' : `其他走 ${labelOf(def)}`
+}
+
 /** 上网方式 of a device that uses a 规则方案: the profile decides, the default exit takes the rest */
 export function profileRouteSentence(name: string, def: OutboundRef, labelOf: (r: OutboundRef) => string): string {
-  const rest = { direct: '其他直连', block: '其他拦截', proxy: `其他走 ${labelOf(def)}` }[kindOf(def)]
-  return `按规则方案「${name}」分流，${rest}`
+  return `按规则方案「${name}」分流，${defaultExitText(def, labelOf)}`
 }
 
 /**

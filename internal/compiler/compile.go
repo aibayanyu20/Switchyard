@@ -265,9 +265,10 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 
 	// v0.16 failover selectors, recorded as the routes are built.
 	groups := failoverGroups{}
+	split := newUserSets(in)
 	var gw *gatewayPlan
 	if gwActive {
-		gw = planGateway(v, in, emittedByID, nodesByID, groups)
+		gw = planGateway(v, in, emittedByID, nodesByID, split, groups)
 	}
 
 	dnsServers, err := buildDNS(s.DNSDirect)
@@ -315,8 +316,8 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 	if gw != nil {
 		userSetNames = append(userSetNames, gw.ruleSets...)
 	}
-	userSets := referencedUserSets(s, uniqSorted(userSetNames))
-	for _, rs := range userSets {
+	usedSets := referencedUserSets(s, uniqSorted(userSetNames))
+	for _, rs := range usedSets {
 		if rs.Kind == model.RuleSetRemote && rs.Detour != "" {
 			markRef(rs.Detour)
 		}
@@ -397,23 +398,31 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 
 	dl := newDownloadClients(s.RuleSetDetour)
 	var ruleSets []sbRuleSet
-	for _, name := range geosites {
-		if in.RuleListDir != "" && model.BundledList("geosite-"+name) {
-			ruleSets = append(ruleSets, localRuleSet(in.RuleListDir, "geosite-"+name))
-			continue
+	geoList := func(tag, url string) {
+		if in.RuleListDir != "" && model.BundledList(tag) {
+			ruleSets = append(ruleSets, localRuleSet(in.RuleListDir, tag))
+			return
 		}
-		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geosite-" + name, Format: "binary",
-			URL: strings.ReplaceAll(s.GeositeURL, "{name}", name), HTTPClient: dl.use(""), UpdateInterval: "1d"})
+		if in.RuleSetFile != nil {
+			if f, ok := in.RuleSetFile(tag, url, "binary"); ok {
+				ruleSets = append(ruleSets, sbRuleSet{Type: "local", Tag: tag, Format: "binary", Path: f.Path})
+				return
+			}
+		}
+		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: tag, Format: "binary",
+			URL: url, HTTPClient: dl.use(""), UpdateInterval: "1d"})
+	}
+	for _, name := range geosites {
+		geoList("geosite-"+name, strings.ReplaceAll(s.GeositeURL, "{name}", name))
 	}
 	for _, name := range geoips {
-		if in.RuleListDir != "" && model.BundledList("geoip-"+name) {
-			ruleSets = append(ruleSets, localRuleSet(in.RuleListDir, "geoip-"+name))
-			continue
-		}
-		ruleSets = append(ruleSets, sbRuleSet{Type: "remote", Tag: "geoip-" + name, Format: "binary",
-			URL: strings.ReplaceAll(s.GeoIPURL, "{name}", name), HTTPClient: dl.use(""), UpdateInterval: "1d"})
+		geoList("geoip-"+name, strings.ReplaceAll(s.GeoIPURL, "{name}", name))
 	}
-	ruleSets = append(ruleSets, userRuleSets(userSets, dl, in.RuleListDir)...)
+	var dnsRules []sbDNSRule
+	if gw != nil {
+		dnsRules = gw.dnsRules
+	}
+	ruleSets = append(ruleSets, userRuleSets(usedSets, split, dnsRules, dl, in.RuleListDir)...)
 
 	cfg := sbConfig{
 		Log:       sbLog{Level: logLevel(s.LogLevel), Timestamp: true},
@@ -467,7 +476,7 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 					rules = append(rules, sbRule{Inbound: []string{inboundTag}, AuthUser: []string{d.Username}, Action: "sniff"})
 					sniffed = true
 				}
-				rules = append(rules, buildRule(d.Username, r, groups))
+				rules = append(rules, buildRule(d.Username, r, split, groups))
 			}
 			fb := sbRule{AuthUser: []string{d.Username}}
 			setTarget(&fb, d.DefaultOutbound, d.BackupOutbounds, false, groups)
@@ -519,8 +528,8 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 	return buf.Bytes(), fgList, nil
 }
 
-func buildRule(username string, r model.Rule, g failoverGroups) sbRule {
-	return scopedRule(sbRule{AuthUser: []string{username}}, r, g)
+func buildRule(username string, r model.Rule, sets userSets, g failoverGroups) sbRule {
+	return scopedRule(sbRule{AuthUser: []string{username}}, r, sets, g)
 }
 
 // lowerAll lowercases domain matcher values: sing-box lowercases the

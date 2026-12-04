@@ -653,12 +653,9 @@ func splitRule(s string) []string {
 }
 
 func setLabel(tag string, st model.Settings) string {
-	n, ok := strings.CutPrefix(tag, "user-")
+	n, ok := compiler.UserRuleSetName(tag) // either half of a set
 	if !ok {
 		return strings.Replace(tag, "-", ":", 1) // geosite-cn
-	}
-	if c, ok := model.CatalogByName(strings.TrimSuffix(n, model.CatalogIPSuffix)); ok {
-		return c.Label
 	}
 	if rs, ok := st.RuleSetByName(n); ok && rs.Label != "" {
 		return rs.Label

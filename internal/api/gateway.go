@@ -42,6 +42,36 @@ type gatewayRuntime struct {
 	// (port 53 taken / no permission); not retried until the tun runs again
 	// or the gateway settings are saved.
 	dnsBad string
+
+	// waiting: the last apply left the tun out because the preflight failed;
+	// RunGatewayWatch tries again once it passes. A tun that failed to start
+	// is not waiting: the same config would only fail again.
+	waiting bool
+	// How the applied config came about: the lanInterface setting, whether
+	// lanCIDRs were settled (hostEnv.lanSettled), and the parts of err
+	// (gatewayErrText).
+	lanIface    string
+	lanSettled  bool
+	why         string
+	dnsFallback string
+}
+
+func (g *gatewayRuntime) setWaiting(v bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.waiting = v
+}
+
+func (g *gatewayRuntime) isWaiting() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.waiting && !g.active
+}
+
+func (g *gatewayRuntime) setSource(lanIface string, lanSettled bool, why, dnsFallback string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lanIface, g.lanSettled, g.why, g.dnsFallback = lanIface, lanSettled, why, dnsFallback
 }
 
 func (g *gatewayRuntime) dnsFallbackBad(ip string) bool {
@@ -102,6 +132,18 @@ func (s *Server) runPreflight(ctx context.Context, g model.GatewaySettings) mode
 }
 
 // --- apply gating --------------------------------------------------------
+
+// gatewayErrText is the status text of a gateway that is not active because
+// of why; dnsFallback is the address the DNS fallback listens on ("" = none).
+func (s *Server) gatewayErrText(g model.GatewaySettings, why, dnsFallback string) string {
+	switch {
+	case dnsFallback == "":
+		return why
+	case s.killSwitchProtecting(g):
+		return why + "。断网保护已开启：网关指向本机的设备暂时不能上网（不会绕过代理直接连出去）"
+	}
+	return why + "。本机 " + dnsFallback + ":53 仍在提供 DNS，网关和 DNS 指向本机的设备可以上网，但流量不再按规则分流（直接转发）"
+}
 
 // preflightSummary lists the failed check titles.
 func preflightSummary(pf model.GatewayPreflight) string {

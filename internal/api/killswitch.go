@@ -3,8 +3,9 @@ package api
 // 断网保护 (gateway kill switch) lifecycle: see internal/guard. The guard
 // table is (re)installed on every apply while gateway mode is enabled with
 // the switch on — including at boot and while gateway is requested but not
-// active — and removed only when the user turns gateway mode or the switch
-// off. Nothing here runs on shutdown: the table must outlive the process.
+// active — and kept up to date by RunGatewayWatch between applies. It is
+// removed only when the user turns gateway mode or the switch off. Nothing
+// here runs on shutdown: the table must outlive the process.
 
 import (
 	"context"
@@ -70,7 +71,7 @@ func killSwitchSources(lan []string, devices []model.Device) []string {
 // (killSwitchSources). It never fails the apply: problems are logged and
 // reported in the status.
 func (s *Server) syncKillSwitch(ctx context.Context, g model.GatewaySettings, sources []string) {
-	table, _, _ := s.ks.snapshot()
+	table, prevErr, _ := s.ks.snapshot()
 	ctx = context.WithoutCancel(ctx)
 	switch guard.Decide(g) {
 	case guard.ActionInstall:
@@ -80,11 +81,13 @@ func (s *Server) syncKillSwitch(ctx context.Context, g model.GatewaySettings, so
 		}
 		got, err := s.guard.Install(ctx, sources)
 		if err != nil {
-			s.log.Warn("kill switch: install failed", "err", err)
+			if err.Error() != prevErr { // RunGatewayWatch keeps trying
+				s.log.Warn("kill switch: install failed", "err", err)
+			}
 			s.ks.set(table, err.Error(), nil)
 			return
 		}
-		if table != ksPresent {
+		if table != ksPresent || prevErr != "" {
 			s.log.Info("kill switch: installed", "lan", got)
 		}
 		s.ks.set(ksPresent, "", got)

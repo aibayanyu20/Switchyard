@@ -26,6 +26,8 @@ type Input struct {
 	// with the gateway active (nil = gateway off or it does not compile).
 	// The DNS mirror check reads its dns.rules.
 	GatewayConfig []byte
+	// IPOnlySets are the user rule sets without any domain (by name).
+	IPOnlySets map[string]bool
 }
 
 // Profile is a rule profile with its merged rule list.

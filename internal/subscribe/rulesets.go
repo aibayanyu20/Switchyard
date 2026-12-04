@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"switchyard/internal/model"
 )
 
 // HeadlessRule is the part of a sing-box headless rule the lists can carry.
@@ -24,7 +26,8 @@ type HeadlessRule struct {
 	Mode          string         `json:"mode,omitempty"` // logical: "and" | "or"
 	Rules         []HeadlessRule `json:"rules,omitempty"`
 	// Other holds the fields not modelled above (source_ip_cidr, network,
-	// process_name …), keyed by JSON name; filled by UnmarshalJSON.
+	// process_name …), keyed by JSON name; filled by UnmarshalJSON. match
+	// reads those a list can carry.
 	Other map[string]json.RawMessage `json:"-"`
 }
 
@@ -107,96 +110,29 @@ func ParseRuleSetSource(b []byte) (RuleSetSource, error) {
 // ListFormats are the list formats RuleSetList accepts.
 var ListFormats = []string{"clash", "clash-domain", "shadowrocket", "quanx", quanxHost, quanxIP}
 
-// RuleSetList converts src to a list for format. skipped counts entries
-// the format cannot carry (logical / inverted rules, regexes for
-// Shadowrocket / Quantumult X, ports). quanx-host and quanx-ip are the domain
-// and the IP half of quanx. noResolve: see RuleSetRef.NoResolve.
+// RuleSetList converts src to a list for format. skipped counts the entries
+// the format cannot carry: conditions no list has (process_name …), and what
+// only Clash lists have (regexes, ports, networks, sources, AND / NOT).
+// quanx-host and quanx-ip are the domain and the IP half of quanx. noResolve:
+// see RuleSetRef.NoResolve.
 func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte, skipped int, err error) {
-	half := ""
-	if format == quanxHost || format == quanxIP {
-		half, format = format, "quanx"
-	}
-	var b strings.Builder
-	write := func(kind, v string) {
-		if hasLineBreak(v) {
-			skipped++ // would inject extra lines
-			return
-		}
-		if half != "" && (half == quanxIP) != strings.HasPrefix(kind, "IP") {
-			return // in the other half
-		}
-		switch format {
-		case "clash-domain": // behavior: domain, mihomo looks names up in a tree
-			switch kind {
-			case "DOMAIN":
-				b.WriteString(v + "\n")
-			case "DOMAIN-SUFFIX":
-				b.WriteString("+." + v + "\n")
-			default:
-				skipped++
-			}
-		case "clash", "shadowrocket":
-			b.WriteString(kind + "," + v + "\n")
-		case "quanx":
-			b.WriteString(kind + "," + v + ",proxy\n")
-		}
-	}
-	switch format {
-	case "clash", "clash-domain", "shadowrocket", "quanx":
-	default:
+	if !contains(ListFormats, format) {
 		return nil, 0, fmt.Errorf("未知的规则集格式 %q", format)
 	}
-	for _, r := range src.Rules {
-		// logical / inverted rules, ports and any condition the lists cannot
-		// carry (process_name, network, source …) would make a plain line
-		// match more than the rule does
-		if r.Type == "logical" || r.Invert || len(r.Port) > 0 || len(r.Other) > 0 {
+	var b strings.Builder
+	for _, h := range src.Rules {
+		m, ok := h.match()
+		if !ok {
 			skipped++
 			continue
 		}
-		// domain-ish and ip_cidr entries form ONE OR group in sing-box, so
-		// every entry can become its own line (v0.11: domain + ip rules used
-		// to be skipped as if they were AND-ed)
-		if len(r.Domain)+len(r.DomainSuffix)+len(r.DomainKeyword)+len(r.DomainRegex)+len(r.IPCIDR) == 0 {
-			skipped++
-			continue
-		}
-		for _, d := range r.Domain {
-			write(pick(format, "DOMAIN", "DOMAIN", "HOST"), strings.ToLower(d))
-		}
-		for _, d := range r.DomainSuffix {
-			d = strings.ToLower(strings.TrimPrefix(d, "."))
-			write(pick(format, "DOMAIN-SUFFIX", "DOMAIN-SUFFIX", "HOST-SUFFIX"), d)
-		}
-		for _, d := range r.DomainKeyword {
-			write(pick(format, "DOMAIN-KEYWORD", "DOMAIN-KEYWORD", "HOST-KEYWORD"), strings.ToLower(d))
-		}
-		for _, d := range r.DomainRegex {
-			if format != "clash" {
-				skipped++
-				continue
-			}
-			write("DOMAIN-REGEX", d)
-		}
-		for _, c := range r.IPCIDR {
-			if !strings.Contains(c, "/") {
-				if strings.Contains(c, ":") {
-					c += "/128"
-				} else {
-					c += "/32"
-				}
-			}
-			kind := "IP-CIDR"
-			if strings.Contains(c, ":") {
-				kind = pick(format, "IP-CIDR6", "IP-CIDR6", "IP6-CIDR")
-			}
-			if noResolve && format == "shadowrocket" {
-				c += ",no-resolve" // Clash has it on the RULE-SET rule instead
-			}
-			write(kind, c)
+		lines, n := listLines(m, format, noResolve)
+		skipped += n
+		for _, l := range lines {
+			b.WriteString(l + "\n")
 		}
 	}
-	if half != "" && b.Len() == 0 {
+	if (format == quanxHost || format == quanxIP) && b.Len() == 0 {
 		b.WriteString(quanxEmpty)
 	}
 	if skipped > 0 {
@@ -205,12 +141,194 @@ func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte,
 	return []byte(b.String()), 0, nil
 }
 
-func pick(format, clash, rocket, quanx string) string {
-	switch format {
-	case "shadowrocket":
-		return rocket
-	case "quanx":
-		return quanx
+// match is h as a RuleMatch; false = it has a condition that has no place
+// there (without it the rule would match more than it does).
+func (h HeadlessRule) match() (model.RuleMatch, bool) {
+	if h.Type == "logical" {
+		m := model.RuleMatch{Invert: h.Invert, Logical: &model.LogicalMatch{Mode: h.Mode}}
+		if h.Mode != model.LogicalAnd && h.Mode != model.LogicalOr || len(h.Rules) == 0 || len(h.Other) > 0 {
+			return m, false
+		}
+		for _, c := range h.Rules {
+			cm, ok := c.match()
+			if !ok {
+				return m, false
+			}
+			m.Logical.Rules = append(m.Logical.Rules, cm)
+		}
+		return m, true
 	}
-	return clash
+	m := model.RuleMatch{Domain: h.Domain, DomainSuffix: h.DomainSuffix, DomainKeyword: h.DomainKeyword,
+		DomainRegex: h.DomainRegex, IPCIDR: h.IPCIDR, Port: h.Port, Invert: h.Invert}
+	if h.Type != "" && h.Type != "default" {
+		return m, false
+	}
+	for k, v := range h.Other {
+		var to any
+		var network stringList
+		switch k {
+		case "port_range":
+			to = (*stringList)(&m.PortRange)
+		case "source_ip_cidr":
+			to = (*stringList)(&m.SourceIPCIDR)
+		case "source_port":
+			to = (*intList)(&m.SourcePort)
+		case "source_port_range":
+			to = (*stringList)(&m.SourcePortRange)
+		case "network":
+			to = &network
+		default:
+			return m, false
+		}
+		if json.Unmarshal(v, to) != nil {
+			return m, false
+		}
+		if k == "network" {
+			if len(network) != 1 {
+				return m, false
+			}
+			m.Network = network[0]
+		}
+	}
+	return m, true
+}
+
+// listLines are the lines of one rule of a set. An OR of single conditions
+// becomes a line for each; one the format cannot carry is left out alone,
+// which only narrows the set. Any other rule is one AND / OR / NOT line, whole
+// or not at all, and only for Clash: the lists of the other apps have none.
+func listLines(m model.RuleMatch, format string, noResolve bool) (lines []string, skipped int) {
+	e, probs := buildExpr(m)
+	if len(probs) > 0 {
+		return nil, 1
+	}
+	atoms, flat := flatAtoms(e)
+	if !flat {
+		l, _ := logicalLine(e, func(a atom) (string, string) {
+			if !bracketSafe(a.v) {
+				return "", "分隔符"
+			}
+			return clashAtom(a)
+		})
+		if format != "clash" || l == "" || hasLineBreak(l) {
+			return nil, 1
+		}
+		return []string{l}, 0
+	}
+	for _, a := range atoms {
+		l := listAtom(a, format, noResolve)
+		switch {
+		case l == "" || hasLineBreak(l): // a line break would inject extra lines
+			skipped++
+		case format == quanxHost && a.k == aCIDR || format == quanxIP && a.k != aCIDR:
+			// in the other half
+		default:
+			lines = append(lines, l)
+		}
+	}
+	return lines, skipped
+}
+
+// bracketSafe: v can stand inside AND,((…)), where mihomo finds the end of a
+// condition by counting brackets, and older versions cut a value at a comma
+// (what is left of a regex may match more).
+func bracketSafe(v string) bool {
+	depth := 0
+	for _, c := range v {
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			return false
+		}
+		if depth < 0 {
+			return false
+		}
+	}
+	return depth == 0
+}
+
+// listAtom is the list line of a single condition ("" = none in format).
+func listAtom(a atom, format string, noResolve bool) string {
+	var s string
+	switch format {
+	case "clash-domain": // behavior: domain, mihomo looks names up in a tree
+		switch a.k {
+		case aDomain:
+			return a.v
+		case aSuffix:
+			return "+." + a.v
+		}
+		return ""
+	case "clash":
+		s, _ = clashAtom(a) // no-resolve is on the RULE-SET rule instead
+	case "shadowrocket":
+		switch a.k {
+		case aDomain, aSuffix, aKeyword, aCIDR:
+			s, _ = rocketAtom(a, nil)
+		}
+		if noResolve {
+			return s
+		}
+	default: // quanx and its halves
+		if s, _ = quanxAtom(a); s != "" {
+			s += ",proxy"
+		}
+	}
+	return strings.TrimSuffix(s, ",no-resolve")
+}
+
+// setLoss counts the entries of an inline user set format cannot carry.
+func setLoss(p Profile, name, format string) int {
+	n := 0
+	for _, m := range p.UserRuleSets[name].Rules {
+		_, skipped := listLines(m, format, false)
+		n += skipped
+	}
+	return n
+}
+
+// setLabel is how warnings name a user rule set.
+func setLabel(p Profile, name string) string { return orStr(p.UserRuleSets[name].Label, name) }
+
+// warnSets reports, once per set, what app does not get of the inline user
+// sets ru refers to.
+func warnSets(p Profile, ru Rule, w *warner, format, app string) {
+	sets := map[string]bool{}
+	collectSets(ru.Match, map[string]bool{}, sets)
+	for _, name := range sortedKeys(sets) {
+		if w.sets[name] {
+			continue
+		}
+		if w.sets == nil {
+			w.sets = map[string]bool{}
+		}
+		w.sets[name] = true
+		if n := setLoss(p, name, format); n > 0 {
+			w.rule(ru, "规则集「%s」里有 %d 条规则 %s 用不了（例如按端口、按 TCP/UDP、组合条件、域名正则），已跳过这几条，其余照常生效", setLabel(p, name), n, app)
+		}
+	}
+}
+
+// negatedLoss is an inline set below a NOT in m whose Clash list leaves
+// something out ("" = none): the rule would match what is missing.
+func negatedLoss(p Profile, m model.RuleMatch, not bool) string {
+	not = not || m.Invert
+	if not {
+		for _, n := range m.RuleSet {
+			if setLoss(p, n, "clash") > 0 {
+				return n
+			}
+		}
+	}
+	if m.Logical != nil {
+		for _, c := range m.Logical.Rules {
+			if n := negatedLoss(p, c, not); n != "" {
+				return n
+			}
+		}
+	}
+	return ""
 }

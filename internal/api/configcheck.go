@@ -87,6 +87,7 @@ func (s *Server) checkInput(ctx context.Context) (configcheck.Input, error) {
 		return in, err
 	}
 	in.Settings, in.Nodes, in.Devices, in.GlobalRules, in.Relays = cin.Settings, cin.Nodes, cin.Devices, cin.GlobalRules, cin.Relays
+	in.IPOnlySets = compiler.IPOnlyRuleSets(cin)
 	if in.ExtSubs, err = s.st.ListExternalSubs(ctx); err != nil {
 		return in, err
 	}

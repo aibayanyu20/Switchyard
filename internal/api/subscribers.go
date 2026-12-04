@@ -151,50 +151,19 @@ func (s *Server) serverOptions(ctx context.Context, rl model.Relay) (relay.Serve
 
 // pendingDeployOf is pendingDeploy including subscribers and statistics.
 func (s *Server) pendingDeployOf(ctx context.Context, r model.Relay) bool {
-	if !pendingDeploy(r) {
-		return false
-	}
 	if !r.IsExit() || r.DeployedHash == "" {
-		return true
+		return pendingDeploy(r)
 	}
 	opts, err := s.serverOptionsP(ctx, r, false)
 	if err != nil {
 		return true
 	}
+	if r.DeployedHash == relay.SpecHash(r) {
+		// Deployed without subscribers; the statistics switch alone does not
+		// make such a server pending.
+		return len(opts.Users) > 0
+	}
 	return r.DeployedHash != relay.FullHash(r, opts)
-}
-
-// pushServers starts a redeploy of every exit server whose deployed config
-// no longer matches (subscriber / statistics changes) and that can be
-// deployed unattended (saved credentials, trusted host key, deployed
-// before, no job running). Others stay pending (「立即部署」).
-func (s *Server) pushServers(reason string) {
-	go func() {
-		ctx := context.Background()
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		rls, err := s.st.ListRelays(ctx)
-		if err != nil {
-			return
-		}
-		for _, rl := range rls {
-			if !rl.IsExit() || rl.DeployedAt == nil || rl.HostKeyFingerprint == "" || len(rl.Credentials) == 0 || !rl.Enabled {
-				continue
-			}
-			if !s.pendingDeployOf(ctx, rl) || s.jobs.Active(rl.ID) != "" {
-				continue
-			}
-			creds, err := s.sealer.Open(rl.Credentials)
-			if err != nil {
-				continue
-			}
-			if _, err := s.launchDeploy(ctx, rl, creds, rl.ListenPort, true, relay.SourceRemote, false, nil); err != nil {
-				s.log.Warn("subscribers: auto redeploy", "server", rl.ID, "reason", reason, "err", err)
-				continue
-			}
-			s.log.Info("subscribers: auto redeploy", "server", rl.ID, "reason", reason)
-		}
-	}()
 }
 
 // ---------------------------------------------------------------------------

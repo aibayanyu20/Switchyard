@@ -1014,6 +1014,10 @@ RestartForceExitStatus=75
 # systemd therefore only signals the main process; when switchyard could not
 # stop sing-box (crash, OOM, killed) "reap-sing-box" above stops it.
 KillMode=process
+# out of memory: a killed sing-box is started again by switchyard, a killed
+# conversion of a rule set is only a failed download. The default "stop"
+# would end the whole service for either.
+OOMPolicy=continue
 TimeoutStopSec=30
 LimitNOFILE=1048576
 # Bind privileged ports and manage networking (旁路由 tun + nftables);

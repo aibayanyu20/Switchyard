@@ -25,11 +25,14 @@ type ApplyResult struct {
 	// applied (a working proxy-only fallback is ok:true); the UI warns when
 	// requested && !active.
 	Gateway *GatewayApplyInfo `json:"gateway,omitempty"`
+	// Held: a rule set is not downloaded yet, so the running sing-box was
+	// left alone (status start_failed); applied by itself afterwards.
+	Held bool `json:"held,omitempty"`
 }
 
 // snapshot loads everything the compiler needs from the DB.
 func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
-	in := compiler.Input{ClashAPIListen: s.clash, ClashAPISecret: s.secret, RuleListDir: s.ruleListDir()}
+	in := compiler.Input{ClashAPIListen: s.clash, ClashAPISecret: s.secret, RuleListDir: s.ruleListDir(), RuleSetFile: s.ruleSetFile}
 	var err error
 	if in.Settings, err = s.st.GetSettings(ctx); err != nil {
 		return in, err
@@ -56,19 +59,27 @@ func (s *Server) snapshot(ctx context.Context) (compiler.Input, error) {
 }
 
 // Apply compiles the current DB state and applies it (taking the mutation
-// lock). Used at boot and by POST /api/apply.
+// lock). Used at boot.
 func (s *Server) Apply(ctx context.Context, reason string) ApplyResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.applyLocked(ctx, reason)
 }
 
-// applyLocked must be called with s.mu held.
+// applyLocked must be called with s.mu held. A config sing-box already runs
+// counts as applied without a restart.
 func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
+	return s.applyVia(ctx, reason, s.rt.Apply)
+}
+
+// applyVia is applyLocked with the runtime call that takes the compiled
+// config: rt.Apply, or rt.Reapply to restart sing-box in any case.
+func (s *Server) applyVia(ctx context.Context, reason string, run func(context.Context, []byte) error) ApplyResult {
 	// v0.16: every device / node / relay mutation ends here; refresh the
 	// config cache the live poll reads.
 	s.bumpCfg()
 	defer s.bumpCfg()
+	s.sets.startFailed = nil
 	in, err := s.snapshot(ctx)
 	if err != nil {
 		s.log.Error("apply: load state", "err", err)
@@ -78,12 +89,14 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 	wasActive, _, _ := s.gw.get()
 	in.Gateway = compiler.GatewayInput{}
 	gwErr, serverIP := "", ""
+	lanSettled := false
 	if g.Enabled {
 		pf := s.runPreflight(ctx, g)
 		serverIP = pf.ServerIP
 		// 断网保护 goes in BEFORE sing-box is (re)started, so a failed or
 		// slow start never forwards LAN traffic directly.
-		s.syncKillSwitch(ctx, g, killSwitchSources(pf.LANCIDRs, in.Devices))
+		s.syncKillSwitch(ctx, g, killSwitchSources(s.guardLAN(ctx, g, pf.LANInterface, pf.LANCIDRs), in.Devices))
+		lanSettled = s.host.lanSettled(g, pf.LANInterface, pf.LANCIDRs) || s.holdLAN(g, &pf)
 		if pf.OK {
 			in.Gateway = compiler.GatewayInput{Active: true, LANCIDRs: pf.LANCIDRs}
 		} else {
@@ -97,6 +110,7 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 				}
 			}
 		}
+		s.gw.setWaiting(!pf.OK)
 	}
 	// fallback applies a config without the tun. While gateway mode is
 	// requested it first tries one with a plain DNS listener on the server
@@ -106,12 +120,12 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 		in.Gateway = compiler.GatewayInput{}
 		if serverIP != "" && !s.gw.dnsFallbackBad(serverIP) {
 			in.Gateway.DNSFallback = serverIP
-			r := s.compileAndApply(ctx, in, why)
-			if r.Status != "check_failed" && r.Status != "start_failed" {
+			r := s.compileAndApply(ctx, in, why, run)
+			if r.Held || r.Status != "check_failed" && r.Status != "start_failed" {
 				return r
 			}
 			in.Gateway.DNSFallback = ""
-			r2 := s.compileAndApply(ctx, in, why)
+			r2 := s.compileAndApply(ctx, in, why, run)
 			if r2.OK {
 				// Only the DNS listener was the problem: stop retrying it
 				// on every apply.
@@ -119,28 +133,38 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 			}
 			return r2
 		}
-		return s.compileAndApply(ctx, in, why)
+		return s.compileAndApply(ctx, in, why, run)
 	}
 	if !g.Enabled {
 		// Removed only when the user turned gateway mode off (or at boot
 		// with it off), never on shutdown.
 		defer s.syncKillSwitch(ctx, g, nil)
 	}
+	s.cancelSetFetches(in)
 	var res ApplyResult
 	keptPrevious := false
 	switch {
 	case in.Gateway.Active:
-		res = s.compileAndApply(ctx, in, reason)
+		res = s.compileAndApply(ctx, in, reason, run)
 		failed := res.Status == "invalid" || res.Status == "check_failed" || res.Status == "start_failed"
 		switch {
 		case !failed:
+		case res.Held && !s.tunRunning():
+			keptPrevious = true
+			gwErr = "旁路由还没有开启：" + res.Error
+		case res.Held && !wasActive:
+			// Right after a start of switchyard: the previous config with
+			// its tun is running, only this process did not apply it.
+			s.gw.setSource(g.LANInterface, lanSettled, "", "")
+			s.gw.set(true, "", in.Gateway.LANCIDRs)
+			fallthrough
 		case wasActive && s.rt.Status().Running:
 			// The previous (working) tun config is still running — the
 			// runtime rolled back to it, or nothing was applied. Keep it
 			// instead of dropping gateway mode for the whole LAN.
 			keptPrevious = true
 			hint := res.Error
-			if res.Status != "invalid" {
+			if res.Status != "invalid" && !res.Held {
 				hint = tunStartHint(res.Error)
 			}
 			gwErr = "新配置未能生效，旁路由继续运行上一版配置：" + hint
@@ -158,7 +182,7 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 	case g.Enabled:
 		res = fallback(reason)
 	default:
-		res = s.compileAndApply(ctx, in, reason)
+		res = s.compileAndApply(ctx, in, reason, run)
 	}
 	if res.Status == "applied" {
 		active := in.Gateway.Active
@@ -167,16 +191,9 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 			lan = in.Gateway.LANCIDRs
 			s.gw.clearDNSFallbackBad()
 		}
-		msg := gwErr
-		if !active && in.Gateway.DNSFallback != "" {
-			if s.killSwitchProtecting(g) {
-				msg += "。断网保护已开启：网关指向本机的设备暂时不能上网（不会绕过代理直接连出去）"
-			} else {
-				msg += "。本机 " + in.Gateway.DNSFallback + ":53 仍在提供 DNS，网关和 DNS 指向本机的设备可以上网，但流量不再按规则分流（直接转发）"
-			}
-		}
-		s.gw.set(active, msg, lan)
-	} else if g.Enabled && !keptPrevious {
+		s.gw.setSource(g.LANInterface, lanSettled, gwErr, in.Gateway.DNSFallback)
+		s.gw.set(active, s.gatewayErrText(g, gwErr, in.Gateway.DNSFallback), lan)
+	} else if g.Enabled {
 		// Nothing new is running: the previous config (and its gateway
 		// state) stays; only remember why gateway is not active.
 		s.gw.mu.Lock()
@@ -201,9 +218,34 @@ func (s *Server) applyLocked(ctx context.Context, reason string) ApplyResult {
 	return res
 }
 
-// compileAndApply compiles in, applies it and records the version.
-func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason string) ApplyResult {
+// tunRunning reports whether config.json, which sing-box runs, has the tun.
+func (s *Server) tunRunning() bool {
+	cfg, err := s.rt.CurrentConfig()
+	return err == nil && strings.Contains(string(cfg), `"interface_name": "`+model.GatewayTunInterface+`"`)
+}
+
+// compileAndApply compiles in, applies it with run (see applyVia) and records
+// the version.
+func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason string, run func(context.Context, []byte) error) ApplyResult {
 	cfg, groups, err := compiler.CompileWithFailover(in)
+	var missing []compiler.RemoteRuleSet
+	running := s.rt.Status().Running
+	if err == nil {
+		if msg := s.startedWithout(in.Settings, compiler.RemoteRuleSets(cfg)); msg != "" {
+			return ApplyResult{Status: "start_failed", Error: msg}
+		}
+		missing = s.missingSets(cfg)
+		if len(missing) > 0 && !running {
+			// Nobody waits for a download without a network: the last
+			// config that worked serves meanwhile.
+			running = s.rt.Start(ctx) == nil && s.rt.Status().Running
+		}
+		if s.fetchSets(ctx, in.Settings, cfg, missing) {
+			if cfg, groups, err = compiler.CompileWithFailover(in); err == nil {
+				missing = s.missingSets(cfg)
+			}
+		}
+	}
 	if err != nil {
 		var ve *compiler.ValidationError
 		msg := err.Error()
@@ -215,10 +257,23 @@ func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason 
 	}
 
 	res := ApplyResult{}
-	aerr := s.rt.Apply(ctx, cfg)
+	// sing-box would download a missing set before it serves anyone: it only
+	// gets to try that when nothing is running.
+	res.Held = running && len(missing) > 0
+	var aerr error
+	if !res.Held {
+		aerr = run(ctx, cfg)
+	}
 	var ce *runtime.CheckError
 	var se *runtime.StartError
 	switch {
+	case res.Held:
+		s.sets.startFailed = missing
+		var lines []string
+		for _, rs := range missing {
+			lines = append(lines, s.setMissingText(in.Settings, rs, true))
+		}
+		res.Status, res.Error = "start_failed", strings.Join(lines, "\n")
 	case aerr == nil:
 		res.Status, res.OK = "applied", true
 	case errors.Is(aerr, runtime.ErrUnavailable):
@@ -226,7 +281,7 @@ func (s *Server) compileAndApply(ctx context.Context, in compiler.Input, reason 
 	case errors.As(aerr, &ce):
 		res.Status, res.Error = "check_failed", ce.Output
 	case errors.As(aerr, &se):
-		res.Status, res.Error = "start_failed", se.Output
+		res.Status, res.Error = "start_failed", s.setStartError(in.Settings, compiler.RemoteRuleSets(cfg), se.Output)
 	default:
 		res.Status, res.Error = "start_failed", aerr.Error()
 	}
@@ -290,6 +345,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	var last *model.ConfigVersion
 	if len(vs) > 0 {
 		last = &vs[0]
+		markHeld(last)
 	}
 	nodes, err := s.st.ListNodes(ctx)
 	if err != nil {
@@ -539,6 +595,7 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range vs {
 		vs[i].Config = ""
+		markHeld(&vs[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"versions": vs})
 }
@@ -554,9 +611,15 @@ func (s *Server) handleGetVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Config = redactRelayPasswords(v.Config)
+	markHeld(&v)
 	writeJSON(w, http.StatusOK, map[string]any{"version": v})
 }
 
+// handleApply restarts sing-box even when the config did not change: that is
+// what the user asks for here.
 func (s *Server) handleApply(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"apply": s.Apply(ctxNoCancel(r), "手动重新应用")})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sets.forgetFailures()
+	writeJSON(w, http.StatusOK, map[string]any{"apply": s.applyVia(ctxNoCancel(r), "手动重新应用", s.rt.Reapply)})
 }

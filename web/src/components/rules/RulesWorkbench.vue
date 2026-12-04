@@ -104,8 +104,11 @@ const props = withDefaults(defineProps<{
 const viewModel = defineModel<RulesView>('view')
 const langModel = defineModel<CodeLang>('lang')
 const emit = defineEmits<{
-  /** list to PUT (global: 前置 first with stage 'pre', ids kept) */
-  save: [rules: Rule[]]
+  /**
+   * list to PUT (global: 前置 first with stage 'pre', ids kept) and the saved list it was made from:
+   * the parent asks before it replaces a list that changed in between, and calls adopt() once saved
+   */
+  save: [rules: Rule[], base: readonly Rule[]]
   dirtyChange: [dirty: boolean]
   /** device: the 兜底 row's 「去上网方式改」 */
   editDefault: []
@@ -137,6 +140,8 @@ const LABELS: Record<RuleScope, { title: string, subtitle: string }> = {
 // ---------------------------------------------------------------------------
 
 const lists = ref<StageLists>(toLists(props.rules, props.scope))
+/** the saved list the edits started from; props.rules may be newer while there are unsaved edits */
+const base = shallowRef<readonly Rule[]>(props.rules)
 const expandedUid = ref<number | null>(null)
 const submitted = ref(false)
 const flashUid = ref<number | null>(null)
@@ -146,7 +151,7 @@ const rootEl = useTemplateRef<HTMLElement>('root')
 
 const allItems = computed(() => [...lists.value.pre, ...lists.value.post])
 const current = computed(() => collectLists(lists.value, props.scope))
-const saved = computed(() => savedOrder(props.rules, props.scope))
+const saved = computed(() => savedOrder(base.value, props.scope))
 const invalidItems = computed(() => allItems.value.filter(i => i.problems.length > 0).length)
 /** errors of the code text (code mode) */
 const codeErrors = ref(0)
@@ -155,13 +160,26 @@ const dirty = computed(() => invalidItems.value > 0 || codeErrors.value > 0 || c
 /** changed rules for the UnsavedBar; invalid drafts / code errors count as at least one */
 const count = computed(() => (dirty.value ? Math.max(1, changes.value) : 0))
 watch(dirty, d => emit('dirtyChange', d))
+// another device / node on the same page: its editor is a new one, without these edits
+onBeforeUnmount(() => emit('dirtyChange', false))
 
-// reset only when the saved list really changed (stage and ids count: after a save, new rules
-// come back with server ids that later saves must send back)
-const savedKey = computed(() => `${props.rules.map(ruleSig).join('\n')}|${props.rules.map(r => r.id).join(',')}`)
-watch(savedKey, () => resetFromProps())
+// follow the saved list only when it really changed (stage and ids count: after a save, new rules
+// come back with server ids that later saves must send back), and never over unsaved edits
+const listKey = (rules: readonly Rule[]) => `${rules.map(ruleSig).join('\n')}|${rules.map(r => r.id).join(',')}`
+const outdated = computed(() => listKey(props.rules) !== listKey(base.value))
+watch(() => outdated.value && !dirty.value, (v) => {
+  if (v)
+    resetFromProps()
+})
+
+/** the parent saved the edits: start again from the list the server answered */
+async function adopt() {
+  await nextTick()
+  resetFromProps()
+}
 
 function resetFromProps() {
+  base.value = props.rules
   lists.value = toLists(props.rules, props.scope)
   expandedUid.value = null
   submitted.value = false
@@ -686,7 +704,7 @@ async function collect(): Promise<Rule[] | null> {
 async function save() {
   const rules = await collect()
   if (rules)
-    emit('save', rules)
+    emit('save', rules, base.value)
 }
 
 function undo() {
@@ -704,7 +722,7 @@ function focusInput() {
 }
 
 const view = computed(() => activeView.value)
-defineExpose({ save, undo, dirty, count, view, setView, setLang, focusInput, flashRule, collect, addFromExample })
+defineExpose({ save, undo, adopt, dirty, count, view, setView, setLang, focusInput, flashRule, collect, addFromExample })
 
 const segOptions = [
   { label: '可视化', value: 'visual' },

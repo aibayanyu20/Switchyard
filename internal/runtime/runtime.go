@@ -34,7 +34,15 @@ func (m *Manager) Available() (ok bool, version string) { return m.available() }
 // answers, it restores the previous config.json, restarts that, and returns
 // *StartError. If the binary is missing it returns ErrUnavailable without
 // writing anything.
-func (m *Manager) Apply(ctx context.Context, config []byte) error { return m.apply(ctx, config) }
+//
+// When sing-box is up and was started with exactly these bytes, nothing
+// changes and nothing is restarted: Apply returns nil (as for any success).
+func (m *Manager) Apply(ctx context.Context, config []byte) error { return m.apply(ctx, config, false) }
+
+// Reapply is Apply without that shortcut: sing-box is always restarted.
+func (m *Manager) Reapply(ctx context.Context, config []byte) error {
+	return m.apply(ctx, config, true)
+}
 
 // Start starts sing-box with the existing WorkDir/config.json (used at boot).
 // Returns nil and does nothing if config.json does not exist.
@@ -49,8 +57,9 @@ func (m *Manager) Stop() error { return m.stop() }
 // binary file (Linux /proc/<pid>/exe; never on other systems), whose Clash
 // API answers with Options.Secret. An adopted process is watched like a
 // child (auto-restart when it dies) and Stop terminates it. A following
-// Apply of byte-identical config is then a no-op; anything else restarts
-// it as usual. why explains a refusal ("" when there was nothing to adopt).
+// Apply of byte-identical config is a no-op, as for a child; anything else
+// restarts it as usual. why explains a refusal ("" when there was nothing
+// to adopt).
 func (m *Manager) Adopt() (adopted bool, why string) { return m.adopt() }
 
 // Detach forgets the running sing-box without stopping it and keeps the
@@ -80,6 +89,7 @@ type Status struct {
 	Running   bool      `json:"running"`
 	PID       int       `json:"pid"`
 	StartedAt time.Time `json:"startedAt"`
+	Stopped   bool      `json:"stopped"`   // Stop or Detach was called (or a failed Apply left it off): do not start it in the background
 	LastError string    `json:"lastError"` // last check/start error, "" after a success
 }
 
@@ -120,6 +130,14 @@ func (m *Manager) CurrentConfig() ([]byte, error) { return os.ReadFile(m.configP
 func (m *Manager) ProbeDelays(ctx context.Context, config []byte, clashListen, secret string,
 	tags []string, testURL string, timeout time.Duration) (map[string]ProbeResult, error) {
 	return m.probeDelays(ctx, config, clashListen, secret, tags, testURL, timeout)
+}
+
+// RunHelper runs a throw-away sing-box (same binary) with config, which
+// listens on listen, in a temp dir of its own, and returns once it accepts
+// connections. stop kills it and removes the dir; so do Stop and Detach. It
+// never touches the main process or its config.json.
+func (m *Manager) RunHelper(ctx context.Context, config []byte, listen string) (stop func(), err error) {
+	return m.runHelper(ctx, config, listen)
 }
 
 // ProbeResult is one ProbeDelays result.

@@ -133,7 +133,7 @@ func buildExpr(m model.RuleMatch) (expr, []string) {
 			ip = append(ip, atom{aGeoIP, v})
 		}
 		for _, v := range m.IPCIDR {
-			ip = append(ip, atom{aCIDR, v})
+			ip = append(ip, atom{aCIDR, withBits(v)})
 		}
 		if m.IPIsPrivate {
 			for _, c := range privateCIDRs {
@@ -160,7 +160,7 @@ func buildExpr(m model.RuleMatch) (expr, []string) {
 		}
 		var src []atom
 		for _, v := range m.SourceIPCIDR {
-			src = append(src, atom{aSrcCIDR, v})
+			src = append(src, atom{aSrcCIDR, withBits(v)})
 		}
 		if m.SourceIPIsPrivate {
 			for _, c := range privateCIDRs {
@@ -228,6 +228,18 @@ func portRangeDash(v string) string {
 		b = "65535"
 	}
 	return a + "-" + b
+}
+
+// withBits turns a bare address (sing-box takes it) into the prefix the
+// clients want.
+func withBits(v string) string {
+	switch {
+	case strings.Contains(v, "/"):
+		return v
+	case isV6(v):
+		return v + "/128"
+	}
+	return v + "/32"
 }
 
 func isV6(cidr string) bool { return strings.Contains(cidr, ":") }

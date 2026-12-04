@@ -26,6 +26,10 @@ export const APPLY_ACTION_ROUTES: Readonly<Partial<Record<ApplyAction, { path: s
   port: { path: '/system', query: { tab: 'general', focus: 'port' } },
 }
 
+/** ApplyResult.held / ConfigVersion.held: nothing is broken, the change only waits for a download */
+export const HELD_TITLE = '改动已保存，规则集下载好后自动生效'
+export const HELD_ACTIONS: readonly ApplyAction[] = ['mirror', 'retry']
+
 export const LOGS_COMMAND = 'journalctl -u switchyard -n 100'
 
 const NOISE = [/^\s*(?:WARN|INFO|DEBUG)\b/i, /deprecated/i]

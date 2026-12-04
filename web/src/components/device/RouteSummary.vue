@@ -8,13 +8,12 @@ import { computed, ref } from 'vue'
 import BackupOutboundsList from '@/components/common/BackupOutboundsList.vue'
 import FailoverTags from '@/components/common/FailoverTags.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
-import { detectMode, MODE_LABELS, proxyPackKeys, routeBackups, routeExit, routeSentence, setRouteExit, switchMode, withRouteBackups } from '@/components/onboarding/onboarding'
+import { detectMode, deviceRouteSentence, MODE_LABELS, proxyPackKeys, routeBackups, routeExit, setRouteExit, switchMode, withRouteBackups } from '@/components/onboarding/onboarding'
 import ChoiceCard from '@/components/ui/ChoiceCard.vue'
 import ChoiceCardGroup from '@/components/ui/ChoiceCardGroup.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useFailoverStatus } from '@/composables/useFailoverStatus'
 import { useNodesStore } from '@/stores/nodes'
-import { profileRouteSentence } from '@/utils/deviceProfile'
 import { isExitRef, sanitizeBackups } from '@/utils/failover'
 import { addPack, getPack, MODES, RULE_PACKS } from '@/utils/presets'
 
@@ -33,20 +32,18 @@ const rules = computed(() => props.device.rules ?? [])
 const mode = computed<RouteMode>(() => props.profile ? 'custom' : detectMode(rules.value, props.device.defaultOutbound))
 const exit = computed(() => routeExit(rules.value, props.device.defaultOutbound))
 const packs = computed(() => proxyPackKeys(rules.value))
-const exitLabel = computed(() => exit.value ? nodesStore.label(exit.value) : '')
-const sentence = computed(() => props.profile
-  ? profileRouteSentence(props.profile, props.device.defaultOutbound, r => nodesStore.label(r))
-  : routeSentence(mode.value, exitLabel.value, packs.value))
+/** the exit this card shows and edits: with a 规则方案 or rules of one's own the default exit, else the preset's node */
+const shownExit = computed<OutboundRef | null>(() => (mode.value === 'custom' ? props.device.defaultOutbound : exit.value))
+const sentence = computed(() => deviceRouteSentence(props.device, props.profile, r => nodesStore.label(r), packs.value))
 
 // v0.16 备用节点 of the exit shown here: the device's own list (default outbound), or in
 // only-sites the exit rules'. An older server sends no backupOutbounds: no editor then.
 const backupsSupported = computed(() => Array.isArray(props.device.backupOutbounds))
-const backupPrimary = computed<OutboundRef | null>(() => (mode.value === 'custom' ? props.device.defaultOutbound : exit.value))
 const backups = computed<OutboundRef[]>(() => mode.value === 'custom'
   ? sanitizeBackups(props.device.defaultOutbound, props.device.backupOutbounds)
   : routeBackups(rules.value, props.device.defaultOutbound, props.device.backupOutbounds))
 const failover = useFailoverStatus()
-const activeIndex = computed(() => failover.lookup(backupPrimary.value, backups.value)?.activeIndex ?? -1)
+const activeIndex = computed(() => failover.lookup(shownExit.value, backups.value)?.activeIndex ?? -1)
 
 const MODE_DESC: Record<ModeKey, string> = {
   'smart': '最常用，国内网站不绕路',
@@ -69,7 +66,7 @@ function onMode(v: ChoiceValue) {
 }
 
 function onExit(v: OutboundRef | undefined) {
-  if (!v || v === exit.value)
+  if (!v || v === shownExit.value)
     return
   if (mode.value === 'custom')
     emit('apply', { rules: [...rules.value], defaultOutbound: v, backupOutbounds: sanitizeBackups(v, backups.value) }, `默认出口改为 ${nodesStore.label(v)}`)
@@ -155,11 +152,11 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
       <div v-if="mode !== 'direct-all'" class="sy-rs-exit">
         <div class="sy-rs-label-row">
           <label class="sy-rs-label" for="sy-rs-exit">{{ profile ? '方案里没写到的网站走' : mode === 'custom' ? '没命中规则时走' : '走哪个节点' }}</label>
-          <FailoverTags v-if="backupsSupported" :primary="backupPrimary" :backups="backups" active-only />
+          <FailoverTags v-if="backupsSupported" :primary="shownExit" :backups="backups" active-only />
         </div>
         <OutboundSelect
           id="sy-rs-exit"
-          :value="mode === 'custom' ? device.defaultOutbound : (exit ?? undefined)"
+          :value="shownExit ?? undefined"
           :nodes-only="mode !== 'custom'"
           :disabled="saving"
           class="w-full"
@@ -171,13 +168,13 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
         <div v-if="noNodes && mode !== 'custom'" class="text-caption sy-rs-muted">
           没有可用的节点了，导入新节点后在这里选。
         </div>
-        <div v-if="backupsSupported && isExitRef(backupPrimary)" class="sy-rs-backups">
+        <div v-if="backupsSupported && isExitRef(shownExit)" class="sy-rs-backups">
           <div class="text-body-sm sy-rs-backups-title">
             备用节点<span class="sy-rs-muted">（可选）</span>
           </div>
           <BackupOutboundsList
             :value="backups"
-            :primary="backupPrimary ?? undefined"
+            :primary="shownExit ?? undefined"
             :disabled="saving"
             :active-index="activeIndex"
             @update:value="onBackups"

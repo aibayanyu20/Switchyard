@@ -150,6 +150,13 @@ async function create() {
   }
 }
 
+// a change that only waited for a rule set is applied by itself (status is polled)
+watch(() => statusStore.lastVersion, (v) => {
+  const a = apply.value
+  if (a?.held && v?.status === 'applied' && v.id > a.versionId)
+    apply.value = { ok: true, versionId: v.id, status: 'applied', error: '' }
+})
+
 async function retry() {
   applying.value = true
   try {

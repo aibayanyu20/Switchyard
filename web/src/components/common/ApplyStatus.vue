@@ -25,7 +25,7 @@ const visible = computed(() => !!issue.value && route.name !== 'overview')
 const actions = computed(() => (issue.value?.actions ?? []).filter(a => a.key !== 'proxyAll' && a.key !== 'logs'))
 const rawError = computed(() => {
   const i = issue.value
-  if (!i)
+  if (!i || (i.id === 'apply' && i.level === 'warn')) // held: the detail says it all
     return ''
   if (i.id === 'apply')
     return applyStore.last && (!statusStore.lastVersion || applyStore.last.versionId >= statusStore.lastVersion.id) ? applyStore.last.error : (statusStore.lastVersion?.error ?? '')
