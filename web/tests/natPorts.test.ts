@@ -1,7 +1,7 @@
 import type { InboundInput, NatPort } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { assignNatPorts, formatNatPorts, natMappings, NAT_ACME_PORT_PROBLEM, NAT_ACME_PROBLEM, natPortProblems, natPortsTextProblem, natRelayProblem, natUdpText, parseNatPorts } from '../src/utils/natPorts.ts'
+import { assignNatPorts, formatNatPorts, natMappings, NAT_ACME_PORT_PROBLEM, NAT_ACME_PROBLEM, natOpenPortsAlert, natPortProblems, natPortsTextProblem, natRelayProblem, natRows, natRowsText, natUdpText, parseNatPorts, pastedNatRows, swapNatRows } from '../src/utils/natPorts.ts'
 import { emptySshForm, natPortsOf, relayDisplayAddress, sshFormProblem } from '../src/utils/relay.ts'
 
 const list = (...p: [number, number][]): NatPort[] => p.map(([a, b]) => ({ public: a, local: b }))
@@ -20,6 +20,48 @@ test('parseNatPorts / formatNatPorts', () => {
   assert.equal(natPortsTextProblem('', 22), '请填写服务商给你的可用端口')
   assert.match(natPortsTextProblem('30000:22', 30000), /只有 SSH 端口/)
   assert.equal(natPortsTextProblem('30000:22,30001', 30000), '')
+})
+
+test('the groups of the form', () => {
+  const rows = natRows('10066:26727, 2096:26780, 30001-30003')
+  assert.deepEqual(rows, [{ public: '10066', local: '26727' }, { public: '2096', local: '26780' }, { public: '30001-30003', local: '30001-30003' }])
+  assert.equal(natRowsText(rows), '10066:26727, 2096:26780, 30001-30003')
+  assert.equal(natRowsText(swapNatRows(rows)), '26727:10066, 26780:2096, 30001-30003')
+  // an empty 内网端口 = the same as outside, also after the swap
+  assert.equal(natRowsText(swapNatRows([{ public: '30001', local: '' }, { public: '', local: '' }])), '30001')
+  assert.match(parseNatPorts(natRowsText([{ public: '', local: '443' }])).problem, /内网端口 443 还没有填对应的外网端口/)
+  assert.deepEqual(natRows(''), [])
+  // unfinished or wrong lists survive leaving the step
+  for (const t of [':443, 30001', '30001, 30001', '30001:80, 30002:80', 'abc', '300011:22'])
+    assert.equal(natRowsText(natRows(t)), t)
+  // nothing is dropped or read as another group
+  const typed = (pub: string, local = '') => parseNatPorts(natRowsText([{ public: pub, local }]))
+  assert.deepEqual(typed('80:81').ports, list([80, 81]))
+  assert.match(typed('30001a').problem, /看不懂/)
+  assert.match(typed('80,81', '90').problem, /看不懂/)
+  assert.match(typed('80', '90,91').problem, /看不懂/)
+  assert.match(typed('80', '90:91').problem, /看不懂/)
+  assert.match(natOpenPortsAlert('外网 10066 → 内网 26727（TCP）'), /内外网对调/)
+  assert.match(natOpenPortsAlert('外网 30001 → 内网 30001（TCP）、外网 30002 → 内网 443（UDP）'), /内外网对调/)
+  assert.doesNotMatch(natOpenPortsAlert('外网 30001 → 内网 30001（TCP）'), /内外网对调/)
+})
+
+test('pasted lists', () => {
+  const t = (s: string) => {
+    const r = pastedNatRows(s)
+    return r && natRowsText(r)
+  }
+  for (const one of ['', '30001', ' 30001-30010 ', '40001~40010', '40001 – 40010', '外网26727 内网10066', '26727/10066', 'tcp'])
+    assert.equal(t(one), null, one)
+  assert.equal(t('26727:10066, 26780->2096'), '26727:10066, 26780:2096')
+  assert.equal(t('26727\t10066\r\n26780\t2096\n'), '26727:10066, 26780:2096')
+  assert.equal(t('TCP\t26727\t10066\nUDP\t26780\t2096'), '26727:10066, 26780:2096')
+  assert.equal(t('26727\t10066\tTCP+UDP\n26780\t2096\tUDP'), '26727:10066, 26780:2096')
+  assert.equal(t('tcp 30001->30443'), '30001:30443')
+  assert.equal(t('26727:10066/tcp'), '26727:10066')
+  assert.equal(t('30001 30002'), '30001-30002')
+  // several lines are never glued together, also when something is wrong
+  assert.equal(t('30001:443\n30002:443'), '30001:443, 30002:443')
 })
 
 test('assignNatPorts mirrors the server', () => {

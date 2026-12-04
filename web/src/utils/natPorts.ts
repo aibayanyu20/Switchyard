@@ -16,6 +16,17 @@ export function isNat(r: Pick<Relay, 'natPorts'> | null | undefined): boolean {
   return !!r?.natPorts?.length
 }
 
+/** The typed list cut into 「外网」 / 「外网:内网」 items; nothing is checked yet. */
+function natItems(text: string): string[] {
+  return text
+    .replace(/[：]/g, ':')
+    .replace(/\s*(?:-+>|[—–]>|→|=>)\s*/g, ':')
+    .replace(/[—–~～]/g, '-')
+    .replace(/\s*([:-])\s*/g, '$1')
+    .split(/[\s,，、;；]+/)
+    .filter(Boolean)
+}
+
 /**
  * 「30001-30010」 (外网 = 内网), 「30001:443」 (外网:内网), 「30001-30010:40001-40010」; separated by
  * spaces, commas or new lines. The first problem is reported in plain Chinese.
@@ -24,18 +35,14 @@ export function parseNatPorts(text: string): { ports: NatPort[], problem: string
   const ports: NatPort[] = []
   const pub = new Set<number>()
   const loc = new Set<number>()
-  const items = text
-    .replace(/[：]/g, ':')
-    .replace(/\s*(?:->|→|=>)\s*/g, ':')
-    .replace(/[—–~～]/g, '-')
-    .replace(/\s*([:-])\s*/g, '$1')
-    .split(/[\s,，、;；]+/)
-    .filter(Boolean)
+  const items = natItems(text)
   const fail = (problem: string) => ({ ports: [], problem })
   for (const it of items) {
+    if (/^:\d/.test(it))
+      return fail(`内网端口 ${it.slice(1, 12)} 还没有填对应的外网端口`)
     const m = /^(\d{1,5})(?:-(\d{1,5}))?(?::(\d{1,5})(?:-(\d{1,5}))?)?$/.exec(it)
     if (!m)
-      return fail(`看不懂「${it.slice(0, 40)}」，请写成 30001-30010 或 30001:443`)
+      return fail(`看不懂「${it.slice(0, 40)}」，每格只填一个端口（30001）或一段连续的端口（30001-30010）`)
     const p1 = Number(m[1])
     const p2 = m[2] ? Number(m[2]) : p1
     const l1 = m[3] ? Number(m[3]) : p1
@@ -74,6 +81,54 @@ export function formatNatPorts(list: readonly NatPort[] | null | undefined): str
     i += n
   }
   return out.join(', ')
+}
+
+/** One group of the form: 外网端口 → 内网端口, each a port or a range (local '' = the same as public). */
+export interface NatRow {
+  public: string
+  local: string
+}
+
+/** The groups of a list; what cannot be read is kept as typed, so the problem can be corrected. */
+export function natRows(text: string): NatRow[] {
+  const { ports, problem } = parseNatPorts(text)
+  return (problem ? natItems(text) : formatNatPorts(ports).split(', ').filter(Boolean)).map((it) => {
+    const i = it.indexOf(':')
+    return i < 0 ? { public: it, local: problem ? '' : it } : { public: it.slice(0, i), local: it.slice(i + 1) }
+  })
+}
+
+/** The groups as text (parseNatPorts reads it); empty groups are left out. */
+export function natRowsText(rows: readonly NatRow[]): string {
+  // a list typed into one side of a pair must not be read as other groups
+  const one = (v: string) => v.replace(/[\s,，、;；:：]+/g, '/')
+  return rows
+    .map(r => ({ public: r.public.trim(), local: r.local.trim() }))
+    .filter(r => r.public || r.local)
+    .map(r => (!r.local || r.local === r.public ? r.public : `${one(r.public)}:${one(r.local)}`))
+    .join(', ')
+}
+
+/**
+ * The groups in a pasted text (null = an ordinary paste into the field): 「30001:443, 30002」, and the
+ * table of a provider (外网 TAB 内网 per line, maybe with TCP / UDP).
+ */
+export function pastedNatRows(text: string): NatRow[] | null {
+  const lines = text.replace(/[—–~～](?!>)/g, '-').split(/[\r\n]+/).filter(l => l.trim()).map((l) => {
+    const bare = l.replace(/[\s/+]*\b(?:tcp|udp)\b[\s/+]*/gi, '\t').trim()
+    const m = /^(\d+(?:-\d+)?)([ \t]+)(\d+(?:-\d+)?)$/.exec(bare)
+    return m && (m[2]!.includes('\t') || bare !== l.trim()) ? `${m[1]}:${m[3]}` : bare
+  })
+  const list = lines.join('\n')
+  if (!list || /^\d+(?:\s*-\s*\d+)?$/.test(list))
+    return null
+  // one line nobody can read stays in the field as it is; an input would glue several lines together
+  return lines.length > 1 || !parseNatPorts(list).problem ? natRows(list) : null
+}
+
+/** 内外网对调: for a list typed the wrong way round. */
+export function swapNatRows(rows: readonly NatRow[]): NatRow[] {
+  return rows.map(r => (r.local.trim() ? { public: r.local, local: r.public } : { ...r }))
 }
 
 /** Problem of the typed list for a machine ('' = ok): also catches a list with only the SSH port. */
@@ -232,5 +287,5 @@ export function natUdpText(rows: readonly NatMapping[]): string {
 
 /** Reminder of a NAT machine (the counterpart of securityGroupAlert); `ports` = securityGroupPorts */
 export function natOpenPortsAlert(ports: string): string {
-  return `请到服务商后台的「端口映射 / NAT 转发」确认这些映射都已添加${ports ? `：${ports}` : ''}。`
+  return `请到服务商后台的「端口映射 / NAT 转发」确认这些映射都已添加${ports ? `：${ports}` : ''}。${/外网 (\d+) → 内网 (?!\1\D)/.test(ports) ? '如果外网和内网正好反了，到服务器详情的「设置」里点「内外网对调」，保存后重新部署。' : ''}`
 }
