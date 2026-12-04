@@ -1,6 +1,6 @@
 import type { Component } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
-import { ApartmentOutlined, BarChartOutlined, BranchesOutlined, CloudServerOutlined, GlobalOutlined, HomeOutlined, LaptopOutlined, NodeIndexOutlined, SettingOutlined, ShareAltOutlined } from '@antdv-next/icons'
+import { ApartmentOutlined, BarChartOutlined, BranchesOutlined, CloudServerOutlined, GlobalOutlined, HomeOutlined, InboxOutlined, LaptopOutlined, NodeIndexOutlined, SettingOutlined, ShareAltOutlined } from '@antdv-next/icons'
 import { createRouter, createWebHistory } from 'vue-router'
 import ConnectionLost from '@/components/ui/ConnectionLost.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -48,10 +48,11 @@ const routes: RouteRecordRaw[] = [
       { path: 'subscriptions', name: 'subscriptions', component: () => import('@/views/SubscriptionsView.vue'), beforeEnter: to => to.query.tab === 'profiles' ? { name: 'rules', query: { tab: 'profiles' } } : true, meta: { title: '订阅', nav: 'main', order: 6, icon: ShareAltOutlined } },
       { path: 'usage', name: 'usage', component: () => import('@/views/UsageView.vue'), meta: { title: '流量与用量', nav: 'main', order: 7, icon: BarChartOutlined } },
       { path: 'rules', name: 'rules', component: () => import('@/views/GlobalRulesView.vue'), meta: { title: '分流规则', nav: 'advanced', order: 8, icon: BranchesOutlined } },
-      { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '配置拓扑', nav: 'advanced', order: 9, icon: NodeIndexOutlined } },
+      { path: 'requests', name: 'requests', component: () => import('@/views/RequestsView.vue'), meta: { title: '待处理请求', nav: 'advanced', order: 9, icon: InboxOutlined } },
+      { path: 'topology', name: 'topology', component: () => import('@/views/TopologyView.vue'), meta: { title: '配置拓扑', nav: 'advanced', order: 10, icon: NodeIndexOutlined } },
       // v0.9: 中转机 became part of 我的服务器 (old links / bookmarks keep working)
       { path: 'relays', name: 'relays', redirect: { name: 'servers' } },
-      { path: 'system', name: 'system', component: () => import('@/views/SystemView.vue'), meta: { title: '系统设置', nav: 'bottom', order: 10, icon: SettingOutlined } },
+      { path: 'system', name: 'system', component: () => import('@/views/SystemView.vue'), meta: { title: '系统设置', nav: 'bottom', order: 11, icon: SettingOutlined } },
     ],
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },

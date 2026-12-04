@@ -216,6 +216,8 @@ Flags:
 
 	// Device online state (GET /api/devices/activity); stops with ctx.
 	go srv.RunActivityPoller(ctx)
+	// 待处理请求 (v0.25): reads sing-box's log while the user has it on.
+	go srv.RunRequestLog(ctx)
 	// Relay (中转机) health checks; also resets relays left "deploying".
 	go srv.RunRelayHealth(ctx)
 	// v0.16 备用节点: keeps each failover selector on its highest-priority

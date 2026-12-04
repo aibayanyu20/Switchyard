@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { ApartmentOutlined, BarChartOutlined, BranchesOutlined, CloudServerOutlined, GlobalOutlined, HomeOutlined, LaptopOutlined, NodeIndexOutlined, SettingOutlined, ShareAltOutlined } from '@antdv-next/icons'
+import { ApartmentOutlined, BarChartOutlined, BranchesOutlined, CloudServerOutlined, GlobalOutlined, HomeOutlined, InboxOutlined, LaptopOutlined, NodeIndexOutlined, SettingOutlined, ShareAltOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAlertsStore } from '@/stores/alerts'
@@ -118,6 +118,7 @@ export function useNav() {
       { name: 'subscriptions', label: '订阅', icon: ShareAltOutlined, group: 'main', section: 'ops', tab: false },
       { name: 'usage', label: '流量与用量', short: '流量', icon: BarChartOutlined, group: 'main', section: 'ops', tab: false, count: alerts.count || undefined, countTone: 'warn' },
       { name: 'rules', label: '分流规则', icon: BranchesOutlined, group: 'advanced', section: 'advanced' },
+      { name: 'requests', label: '待处理请求', icon: InboxOutlined, group: 'advanced', section: 'advanced' },
       { name: 'topology', label: '配置拓扑', icon: NodeIndexOutlined, group: 'advanced', section: 'advanced' },
       { name: 'system', label: '系统设置', icon: SettingOutlined, group: 'bottom', section: 'system' },
     )

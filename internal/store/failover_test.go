@@ -197,8 +197,8 @@ func TestMigration14Backups(t *testing.T) {
 		`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
 		`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
 		`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
-		`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-6)} {
+		`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`, `DROP TABLE request_log`, `DROP TABLE request_ignored`,
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-7)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -211,9 +211,9 @@ func TestMigration14Backups(t *testing.T) {
 	defer s2.Close()
 	// v0.16 added two migrations on top of the 12 shipped before (备用节点,
 	// then 流量统计); v0.17 one more (自定义分组); v0.19 and v0.20 one each;
-	// v0.21 one more (NAT 端口).
-	if SchemaVersion() != 18 {
-		t.Fatalf("schema version %d, want 18", SchemaVersion())
+	// v0.21 one more (NAT 端口), v0.25 one more (待处理请求).
+	if SchemaVersion() != 19 {
+		t.Fatalf("schema version %d, want 19", SchemaVersion())
 	}
 	var ver int
 	if err := s2.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != SchemaVersion() {

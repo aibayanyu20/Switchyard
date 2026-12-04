@@ -205,6 +205,8 @@ var migrations = []string{
 	// v0.21: forwarded ports of a NAT machine, a JSON array of model.NATPort
 	// ("[]" = a normal server).
 	`ALTER TABLE relays ADD COLUMN nat_ports TEXT NOT NULL DEFAULT '[]';`,
+	// v0.25: 待处理请求 (requests.go).
+	migrationRequests,
 }
 
 const (
@@ -1049,23 +1051,28 @@ func (s *Store) setDeviceCheck(ctx context.Context, id int64, c *model.DeviceChe
 func (s *Store) replaceRules(ctx context.Context, deviceID int64, rules []model.Rule) ([]model.Rule, error) {
 	var result []model.Rule
 	err := s.write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE devices SET updated_at=? WHERE id=?`, fmtTime(now()), deviceID)
-		if err != nil {
+		if err := replaceRulesTx(ctx, tx, deviceID, rules); err != nil {
 			return err
 		}
-		if c, _ := res.RowsAffected(); c == 0 {
-			return fmt.Errorf("%w: device %d", ErrNotFound, deviceID)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM rules WHERE device_id=?`, deviceID); err != nil {
-			return err
-		}
-		if err := insertRules(ctx, tx, deviceID, rules); err != nil {
-			return err
-		}
+		var err error
 		result, err = loadRules(ctx, tx, deviceID)
 		return err
 	})
 	return result, err
+}
+
+func replaceRulesTx(ctx context.Context, tx *sql.Tx, deviceID int64, rules []model.Rule) error {
+	res, err := tx.ExecContext(ctx, `UPDATE devices SET updated_at=? WHERE id=?`, fmtTime(now()), deviceID)
+	if err != nil {
+		return err
+	}
+	if c, _ := res.RowsAffected(); c == 0 {
+		return fmt.Errorf("%w: device %d", ErrNotFound, deviceID)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM rules WHERE device_id=?`, deviceID); err != nil {
+		return err
+	}
+	return insertRules(ctx, tx, deviceID, rules)
 }
 
 func (s *Store) deleteDevice(ctx context.Context, id int64) error {
@@ -1631,60 +1638,65 @@ func inheritExclusions(ctx context.Context, tx *sql.Tx, table, col string, heirs
 func (s *Store) setGlobalRules(ctx context.Context, rules []model.Rule) ([]model.Rule, error) {
 	var result []model.Rule
 	err := s.write(ctx, func(tx *sql.Tx) error {
-		old := map[int64]bool{}
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM global_rules`)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			old[id] = true
-		}
-		rows.Close()
-		if _, err := tx.ExecContext(ctx, `DELETE FROM global_rules`); err != nil {
-			return err
-		}
-		used := map[int64]bool{}
-		heirs := map[int64][]int64{} // replaced rule → the rules that took over
-		for i, r := range rules {
-			m, err := json.Marshal(r.Match)
-			if err != nil {
-				return err
-			}
-			stage := ""
-			if r.Stage == model.StagePre {
-				stage = model.StagePre
-			}
-			args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note, stage, encodeRefs(r.Backups)}
-			q := `INSERT INTO global_rules(position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?)`
-			if r.ID > 0 && old[r.ID] && !used[r.ID] {
-				used[r.ID] = true
-				q = `INSERT INTO global_rules(id, position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?,?)`
-				args = append([]any{r.ID}, args...)
-			}
-			res, err := tx.ExecContext(ctx, q, args...)
-			if err != nil {
-				return err
-			}
-			if old[r.Replaces] {
-				id, err := res.LastInsertId()
-				if err != nil {
-					return err
-				}
-				heirs[r.Replaces] = append(heirs[r.Replaces], id)
-			}
-		}
-		for _, c := range [][2]string{{"devices", "excluded_global"}, {"rule_profiles", "exclude_global"}} {
-			if err := inheritExclusions(ctx, tx, c[0], c[1], heirs, used); err != nil {
-				return err
-			}
-		}
-		result, err = loadGlobalRules(ctx, tx)
+		var err error
+		result, err = setGlobalRulesTx(ctx, tx, rules)
 		return err
 	})
 	return result, err
+}
+
+func setGlobalRulesTx(ctx context.Context, tx *sql.Tx, rules []model.Rule) ([]model.Rule, error) {
+	old := map[int64]bool{}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM global_rules`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		old[id] = true
+	}
+	rows.Close()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM global_rules`); err != nil {
+		return nil, err
+	}
+	used := map[int64]bool{}
+	heirs := map[int64][]int64{} // replaced rule → the rules that took over
+	for i, r := range rules {
+		m, err := json.Marshal(r.Match)
+		if err != nil {
+			return nil, err
+		}
+		stage := ""
+		if r.Stage == model.StagePre {
+			stage = model.StagePre
+		}
+		args := []any{i, b2i(r.Enabled), string(m), string(canonRef(r.Outbound)), r.Note, stage, encodeRefs(r.Backups)}
+		q := `INSERT INTO global_rules(position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?)`
+		if r.ID > 0 && old[r.ID] && !used[r.ID] {
+			used[r.ID] = true
+			q = `INSERT INTO global_rules(id, position, enabled, match, outbound, note, stage, backups) VALUES (?,?,?,?,?,?,?,?)`
+			args = append([]any{r.ID}, args...)
+		}
+		res, err := tx.ExecContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		if old[r.Replaces] {
+			id, err := res.LastInsertId()
+			if err != nil {
+				return nil, err
+			}
+			heirs[r.Replaces] = append(heirs[r.Replaces], id)
+		}
+	}
+	for _, c := range [][2]string{{"devices", "excluded_global"}, {"rule_profiles", "exclude_global"}} {
+		if err := inheritExclusions(ctx, tx, c[0], c[1], heirs, used); err != nil {
+			return nil, err
+		}
+	}
+	return loadGlobalRules(ctx, tx)
 }

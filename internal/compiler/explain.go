@@ -260,8 +260,8 @@ const (
 	disabledNote = "设备已停用：编译配置中没有该用户，连接会在认证阶段被拒绝"
 )
 
-// layerPrefix names a rule layer for messages.
-func layerPrefix(l model.RuleLayer) string {
+// LayerName names a rule layer for messages.
+func LayerName(l model.RuleLayer) string {
 	switch l {
 	case model.LayerProfile:
 		return "规则方案"
@@ -286,7 +286,7 @@ func ruleNums(list []model.EffectiveRule) string {
 			b.WriteString("、")
 		}
 		if i == 0 || list[i-1].Layer != er.Layer {
-			b.WriteString(layerPrefix(er.Layer) + " ")
+			b.WriteString(LayerName(er.Layer) + " ")
 		}
 		b.WriteString("#" + strconv.Itoa(er.Index+1))
 	}

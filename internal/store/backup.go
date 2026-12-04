@@ -21,10 +21,12 @@ func SchemaVersion() int { return len(migrations) }
 
 // Snapshot writes a consistent copy of the live database to path with
 // "VACUUM INTO" (safe while the server keeps writing). path must not exist
-// or be an empty file.
+// or be an empty file. The visited sites (待处理请求) are left out.
 func (s *Store) Snapshot(ctx context.Context, path string) error {
-	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path)
-	return err
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		return err
+	}
+	return dropRequests(ctx, path)
 }
 
 // CheckDatabase opens the SQLite file at path read-only (nothing is written

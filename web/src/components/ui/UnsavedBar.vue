@@ -3,7 +3,7 @@ import { ExclamationCircleFilled } from '@antdv-next/icons'
 import { nextTick, watch } from 'vue'
 
 /** Sticky 「有 {count} 处修改还没生效」 bar at the bottom of the content (pairs with useDraft). Hidden at count 0. */
-const props = defineProps<{ count: number, saving: boolean }>()
+const props = withDefaults(defineProps<{ count: number, saving: boolean, saveText?: string }>(), { saveText: '保存并生效' })
 const emit = defineEmits<{ undo: [], save: [] }>()
 
 // The bar adds height at the end of the page. If the reader was already at the bottom, follow
@@ -27,7 +27,7 @@ watch(() => props.count > 0, (shown, was) => {
       </span>
       <span class="sy-ub-actions">
         <a-button :disabled="saving" @click="emit('undo')">撤销修改</a-button>
-        <a-button type="primary" :loading="saving" @click="emit('save')">保存并生效</a-button>
+        <a-button type="primary" :loading="saving" @click="emit('save')">{{ saveText }}</a-button>
       </span>
     </div>
   </Transition>

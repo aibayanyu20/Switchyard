@@ -2659,3 +2659,55 @@ NULL = none). Backups carry it; older backups migrate with none.
 
 v0.21: `relays` gains `nat_ports TEXT NOT NULL DEFAULT '[]'` (`Relay.natPorts`,
 `[]` = a normal server). Backups carry it; older backups migrate with `[]`.
+
+### Migration (user_version 19)
+
+v0.25: new tables `request_log` and `request_ignored`; kv key `request_log`
+(settings). Backups carry the settings and the ignored sites, never the log.
+
+## 待处理请求 (v0.25)
+
+Sites of the chosen devices that no rule matched, that a rule blocked or that
+could not be reached. They are read from sing-box's log stream (Clash API
+`/logs`), which needs no change to its config. Off by default. Rows go 7 days
+after the site was last seen; at most 5000 hosts and
+1000 bare IPs are kept (1500 and 300 per device).
+
+**GET /api/requests** → 200
+```json
+{
+  "settings": {"enabled": true, "deviceIds": [1], "unknown": false},
+  "reading": true,
+  "sites": [{
+    "deviceId": 1, "deviceName": "iPad", "kind": "unmatched", "site": "example.com", "isIp": false,
+    "hits": 3, "firstSeen": "RFC3339", "lastSeen": "RFC3339", "source": "10.0.0.8", "outbound": "direct",
+    "rule": "", "error": "", "hostCount": 2,
+    "hosts": [{"host": "www.example.com", "port": 443, "network": "tcp", "ip": "93.184.216.34", "hits": 2, "lastSeen": "RFC3339"}],
+    "category": {"name": "builtin-cn", "label": "国内网站与游戏下载", "suggest": "direct"}
+  }],
+  "truncated": false,
+  "ignored": ["example.net"]
+}
+```
+- `deviceId` 0 = 其他设备 (LAN clients of the 旁路由 that are no device; `unknown` in the settings).
+- `kind`: `unmatched` | `blocked` | `failed` (only from the second failure on; the queries of one DNS lookup count once; a site whose unmatched connections all failed is listed as failed only).
+- `site` is the registrable domain of the hosts, or the IP. `outbound` `""` = the default exit with 备用节点. `rule`: the category, rule set or condition that matched (blocked, failed). `category`: the built-in category the site belongs to.
+- Latest first, at most 500 sites and 200 bare IPs (`truncated`), 20 hosts each.
+- Sites blocked by a rule made here are left out.
+
+**PUT /api/requests/settings** `{"enabled","deviceIds","unknown"}` → `{"settings"}`. Rows no longer covered are deleted at once. 400 when enabled for nobody.
+
+**POST /api/requests/ignore** `{"sites":["example.com"]}`: not recorded any more, rows deleted. **DELETE /api/requests/ignore/{site}** undoes it.
+
+**DELETE /api/requests** (`?kind=…` for one kind only) empties the list.
+
+**POST /api/requests/inspect** `{"deviceId","host"}` → `{"host","now","ip","dnsError","china","category","scopes"}`
+- `now`: what the rules say today (`ExplainResult`). `china`: whether the resolved `ip` is a Chinese one, null = unknown.
+- `scopes`: the lists a rule can go into, `{"scope":"profile|device|global","id","name","devices":[names],"subscribers":n,"categories":[{"name","label","outbound"}]}`. `categories` are the built-in ones with an enabled rule there; `outbound` is a subscription target in the profile scope.
+
+**POST /api/requests/rules** `{"dryRun":false,"items":[{"deviceId","kind","host","exact","scope","category","target"}]}` (1-100 items)
+- `exact`: only that name, else with its subdomains. Either `category` (the site goes where that rule sends it) or `target` (an exit, a subscription target in the profile scope).
+- All lists are checked, saved together and applied once; `dryRun` only returns the changes.
+- → `{"changes":[{"scope","id","name","devices","subscribers","items":[{"item","host","exact","note","outbound","warning"}]}],"apply"}`. `item` is its index in the request, `note` is that of the rule the site is in; `warning` is set when another rule still decides first or the device opted out of that global rule. The order of the items does not matter.
+- Where it goes: 「待处理请求」 at the end of the list for a site nothing matches, 「待处理请求（优先）」 at the top (global: 前置) for one another rule decides (blocked, or failed although a rule not made here matches it), 「补充：<分类>」 directly before the rule of a category. A second decision about the same site replaces the first (who opted out of that global rule stays out). Among these rules a subdomain with an exit of its own stays before its site, whichever was decided first. Rules made elsewhere are never moved, and an unmatched site always goes after them.
+- 400 with `problems` (nothing is saved) when an item is not valid any more, or when two items give one site different exits in the same list.

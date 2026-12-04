@@ -175,6 +175,8 @@ type Server struct {
 	hostFast       time.Duration
 	hostSlow       time.Duration
 	hostKick       chan struct{}
+
+	reqs *requestCollector // 待处理请求 (v0.25)
 }
 
 // New creates a Server.
@@ -228,6 +230,7 @@ func New(opts Options) *Server {
 		upCache:       versionCache{checkMu: make(sync1, 1)},
 		upEvery:       upgradeTickInterval,
 		fo:            newFailoverState(),
+		reqs:          newRequestCollector(),
 	}
 	if ls, err := rulelists.Open(srv.ruleListPath()); err != nil {
 		lg.Error("rule lists", "err", err)
@@ -330,6 +333,14 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/rule-library/{name}", s.handleRuleLibraryEntries)
 	priv("POST /api/rule-library/convert", s.handleRuleLibraryConvert)
 	priv("POST /api/rule-sets/import/preview", s.handleImportPreview)
+
+	priv("GET /api/requests", s.handleListRequests) // v0.25 待处理请求
+	priv("DELETE /api/requests", s.handleClearRequests)
+	priv("PUT /api/requests/settings", s.handlePutRequestSettings)
+	priv("POST /api/requests/ignore", s.handleIgnoreRequests)
+	priv("DELETE /api/requests/ignore/{site}", s.handleUnignoreRequest)
+	priv("POST /api/requests/inspect", s.handleInspectRequest)
+	priv("POST /api/requests/rules", s.handleRequestRules)
 
 	priv("GET /api/gateway/settings", s.handleGetGatewaySettings)
 	priv("PUT /api/gateway/settings", s.handlePutGatewaySettings)
