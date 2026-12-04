@@ -37,13 +37,17 @@ func TestLineBasedConfigsSkipLineBreaks(t *testing.T) {
 }
 
 func TestRuleSetListSkipsLineBreaks(t *testing.T) {
-	src := RuleSetSource{Rules: []HeadlessRule{{Domain: []string{"ok.example", "x.com\n[General]\ndns-server = https://evil/dns-query"}}}}
+	src := RuleSetSource{Rules: []HeadlessRule{{Domain: []string{"ok.example", "x.com\n[General]\ndns-server = https://evil/dns-query"}, IPCIDR: []string{"192.0.2.0/24"}}}}
 	for _, f := range ListFormats {
+		want := 1
+		if f == "clash-domain" {
+			want = 2 // the IP entry too
+		}
 		body, skipped, err := RuleSetList(src, f, false)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if skipped != 1 || strings.Contains(string(body), "evil") || !strings.Contains(string(body), "ok.example") {
+		if skipped != want || strings.Contains(string(body), "evil") || !strings.Contains(string(body), "ok.example") && f != quanxIP || !strings.Contains(string(body), "192.0.2.0/24") && f != quanxHost && f != "clash-domain" {
 			t.Fatalf("%s: skipped=%d\n%s", f, skipped, body)
 		}
 	}

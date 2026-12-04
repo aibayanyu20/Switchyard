@@ -163,7 +163,7 @@ func TestShadowrocketAndQuanX(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := string(body)
-	for _, want := range []string{"HOST-SUFFIX,openai.com, 东京", "trojan=t.example.com:443, password=pw1, over-tls=true, tls-host=t.example.com, tls-verification=true", "final, 机场A", "geosite-cn.quanx, tag=geosite-cn, force-policy=direct", "vless=1.2.3.4:31234, method=none"} {
+	for _, want := range []string{"rule-f13f1e3256b3fa5d.quanx, tag=单独写的规则 1, force-policy=东京", "trojan=t.example.com:443, password=pw1, over-tls=true, tls-host=t.example.com, tls-verification=true", "final, 机场A", "geosite-cn.quanx-host, tag=geosite-cn, force-policy=direct", "vless=1.2.3.4:31234, method=none"} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("quanx missing %q:\n%s", want, q)
 		}

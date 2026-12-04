@@ -8,8 +8,8 @@ import (
 )
 
 // v0.19 防 DNS 泄露: with GeoIPNoResolve, Clash and Shadowrocket render GEOIP
-// with no-resolve (after the policy); Quantumult X is unchanged; off keeps
-// the old output (the goldens).
+// with no-resolve (after the policy); Quantumult X gets HOST-KEYWORD,. before
+// its IP rules (quanx_test.go).
 func TestGeoIPNoResolve(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		p := testProfile()
@@ -19,10 +19,6 @@ func TestGeoIPNoResolve(t *testing.T) {
 			t.Fatal(err)
 		}
 		rocket, _, _, err := Render(p, TargetShadowrocket)
-		if err != nil {
-			t.Fatal(err)
-		}
-		quanx, _, _, err := Render(p, TargetQuanX)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,9 +34,6 @@ func TestGeoIPNoResolve(t *testing.T) {
 			if !strings.Contains(string(body), "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve") {
 				t.Fatalf("%s: IP-CIDR:\n%s", name, body)
 			}
-		}
-		if strings.Contains(string(quanx), "no-resolve") || !strings.Contains(string(quanx), "GEOIP,CN, direct") {
-			t.Fatalf("quanx must be unchanged:\n%s", quanx)
 		}
 	}
 }

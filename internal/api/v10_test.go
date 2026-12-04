@@ -177,6 +177,8 @@ func TestV10SubscribersUsageExternal(t *testing.T) {
 		"user-builtin-ai.clash":            "IP-CIDR,160.79.104.0/21\n",
 		"user-builtin-ai.shadowrocket":     "IP-CIDR,160.79.104.0/21,no-resolve\n",
 		"user-builtin-ai.quanx":            "HOST-SUFFIX,claude.ai,proxy\n",
+		"user-builtin-ai.quanx-host":       "HOST-SUFFIX,claude.ai,proxy\n",
+		"user-builtin-ai.quanx-ip":         "IP-CIDR,160.79.104.0/21,proxy\n",
 		"user-builtin-ai.json":             `"claude.ai"`,
 		"user-builtin-ai-ip.json":          `"160.79.104.0/21"`,
 		"geoip-cn.json":                    `"ip_cidr"`,
@@ -186,7 +188,7 @@ func TestV10SubscribersUsageExternal(t *testing.T) {
 			t.Errorf("%s: %d, missing %q", file, r.StatusCode, want)
 		}
 	}
-	for _, file := range []string{"user-builtin-ads.clash", "geosite-cn.json", "user-nope.clash"} {
+	for _, file := range []string{"user-builtin-ads.clash", "geosite-cn.json", "user-nope.clash", "rule-0123456789abcdef.quanx"} {
 		if r, _ := get("/sub/"+sub.Token+"/rules/"+file, ""); r.StatusCode != 404 {
 			t.Errorf("%s: %d", file, r.StatusCode)
 		}

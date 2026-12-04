@@ -120,7 +120,7 @@ func TestCleanConfigHasNoProblems(t *testing.T) {
 	if s := serious(fs); len(s) != 0 {
 		t.Fatalf("with gateway: %+v", s)
 	}
-	// the only notes: QuanX (no no-resolve), plain local DNS
+	// the only notes: QuanX (IP rules), plain local DNS
 	for _, f := range fs {
 		if f.Kind != KindSubGeoIPResolve && f.Kind != KindDNSDirectPlain {
 			t.Errorf("unexpected note %s: %s", f.Kind, f.Title)
@@ -311,9 +311,20 @@ func TestDNSChecks(t *testing.T) {
 		}
 	}
 	geoipCN := model.ProfileRule{ID: 1, Enabled: true, Match: model.RuleMatch{GeoIP: []string{"cn"}}, Target: "direct"}
+	lan := model.ProfileRule{ID: 1, Enabled: true, Match: model.RuleMatch{IPCIDR: []string{"10.0.0.0/8"}}, Target: "direct"}
+	set := func(n string) model.ProfileRule {
+		return model.ProfileRule{ID: 1, Enabled: true, Match: model.RuleMatch{RuleSet: []string{n}}, Target: "direct"}
+	}
 	runCases(t, []tcase{
 		{"sub geoip without no-resolve", leaky(false, "proxy", geoipCN), KindSubGeoIPResolve, Warn, 1},
-		{"sub geoip with no-resolve: quanx only", leaky(true, "proxy", geoipCN), KindSubGeoIPResolve, Info, 1},
+		{"sub geoip with no-resolve", leaky(true, "proxy", geoipCN), KindSubGeoIPResolve, "", 0},
+		{"sub ip rule without no-resolve: quanx only", leaky(false, "proxy", lan), KindSubGeoIPResolve, Info, 1},
+		{"sub ip rule, only a domain rule proxied after it", leaky(false, "direct", lan, model.ProfileRule{ID: 2, Enabled: true, Target: "proxy",
+			Match: model.RuleMatch{DomainSuffix: []string{"google.com"}}}), KindSubGeoIPResolve, "", 0},
+		{"sub rule set with ip ranges", leaky(false, "proxy", set("builtin-lan")), KindSubGeoIPResolve, Info, 1},
+		{"sub rule set with ip ranges, no-resolve", leaky(true, "proxy", set("builtin-lan")), KindSubGeoIPResolve, "", 0},
+		{"sub rule set without ip ranges", leaky(false, "proxy", set("builtin-cn")), KindSubGeoIPResolve, "", 0},
+		{"sub ip rule with no-resolve", leaky(true, "proxy", lan), KindSubGeoIPResolve, "", 0},
 		{"sub geoip, nothing proxied after it", leaky(false, "direct", geoipCN), KindSubGeoIPResolve, "", 0},
 		{"sub geosite only", leaky(false, "proxy", model.ProfileRule{Enabled: true, Match: model.RuleMatch{Geosite: []string{"cn"}}, Target: "direct"}), KindSubGeoIPResolve, "", 0},
 		{"sub geoip in a logical rule leaks even with no-resolve", leaky(true, "proxy", model.ProfileRule{Enabled: true, Target: "direct",

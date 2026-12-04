@@ -381,7 +381,7 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s — 由 Switchyard 生成\n", r.p.Name)
-	fmt.Fprintf(&b, "[general]\nserver_check_url = %s\nresource_parser_url =\n\n[dns]\nserver = 223.5.5.5\nserver = 119.29.29.29\n\n", r.testURL())
+	fmt.Fprintf(&b, "[general]\nserver_check_url = %s\nresource_parser_url =\n\n%s\n", r.testURL(), quanxDNS)
 	b.WriteString("[policy]\n")
 	for _, g := range r.groups {
 		var mem []string
@@ -406,74 +406,9 @@ func renderQuanX(r *resolved, w *warner) []byte {
 			fmt.Fprintf(&b, "static = %s, %s\n", g.Name, list)
 		}
 	}
-	b.WriteString("\n[server_remote]\n\n[filter_remote]\n")
-	var local []string
-	mixedWarned := false
-	for _, ru := range r.p.Rules {
-		ru, ok := withoutLarge(ru, w, "Quantumult X")
-		if !ok {
-			continue
-		}
-		pol, ok := r.policy(ru.Target, "direct", "reject", "reject")
-		if !ok {
-			w.rule(ru, "出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(ru.Target), GroupSelect)
-		}
-		e, probs := buildExpr(ru.Match)
-		if len(probs) > 0 {
-			w.rule(ru, "Quantumult X 不支持「%s」，整条规则已跳过", strings.Join(probs, "、"))
-			continue
-		}
-		atoms, flat := flatAtoms(e)
-		if !flat {
-			w.rule(ru, "Quantumult X 不支持组合规则（同时满足多个条件 / 取反），整条规则已跳过")
-			continue
-		}
-		var lines, sets []string
-		bad := ""
-		for _, a := range atoms {
-			switch a.k {
-			case aGeosite:
-				sets = append(sets, "geosite-"+a.v)
-			case aRuleSet:
-				sets = append(sets, "user-"+a.v)
-			case aExtSet:
-				sets = append(sets, a.v)
-			default:
-				s, why := quanxAtom(a)
-				if s == "" {
-					bad = why
-				}
-				lines = append(lines, s+", "+pol)
-			}
-		}
-		if bad != "" {
-			w.rule(ru, "%s，整条规则已跳过", bad)
-			continue
-		}
-		// defense in depth: a line break inside a value would start new
-		// sections / directives in this line-based config
-		if anyLineBreak(lines) || anyLineBreak(sets) {
-			w.rule(ru, "规则内容含有换行等控制字符，整条规则已跳过")
-			continue
-		}
-		if len(sets) > 0 && !mixedWarned {
-			mixedWarned = true
-			w.rule(ru, "Quantumult X 会先匹配本地规则再匹配规则集，规则集的先后顺序可能与原规则不同")
-		}
-		for _, s := range sets {
-			fmt.Fprintf(&b, "%s, tag=%s, force-policy=%s, update-interval=86400, opt-parser=false, enabled=true\n", r.ruleSetURL(s, "quanx"), s, pol)
-		}
-		local = append(local, lines...)
-	}
-	b.WriteString("\n[filter_local]\n")
-	for _, l := range local {
-		b.WriteString(l + "\n")
-	}
-	fin, ok := r.policy(r.p.Final, "direct", "reject", "reject")
-	if !ok {
-		w.general("兜底出口 %s 在这份订阅里不可用，改走「%s」", r.targetLabel(r.p.Final), GroupSelect)
-	}
-	fmt.Fprintf(&b, "final, %s\n\n[server_local]\n", fin)
+	b.WriteString("\n[server_remote]\n\n")
+	b.WriteString(quanxFilters(r, w))
+	b.WriteString("\n[server_local]\n")
 	for _, l := range srv {
 		b.WriteString(l + "\n")
 	}

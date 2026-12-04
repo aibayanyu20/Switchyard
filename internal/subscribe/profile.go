@@ -162,8 +162,8 @@ type Profile struct {
 	Rules    []Rule // merged (Merge): profile, global, external…
 	Final    string
 	// RuleSetURL returns the URL clients fetch a converted rule set from:
-	// name is "geosite-<n>", "user-<n>" or an external provider atom name;
-	// format is "clash" | "shadowrocket" | "quanx".
+	// name is "geosite-<n>", "user-<n>", "rule-<hash>" (QuanXList) or an
+	// external provider atom name; format is one of ListFormats.
 	RuleSetURL func(name, format string) string
 	// GeositeURL / UserRuleSets feed the sing-box output.
 	GeositeURL   string
@@ -181,7 +181,8 @@ type Profile struct {
 	Groups []CustomGroup
 	// GeoIPNoResolve (v0.19, the rule profile's 防 DNS 泄露): GEOIP rules
 	// get no-resolve in Clash and Shadowrocket, so a domain is never
-	// resolved locally just to test GEOIP. Quantumult X is unchanged.
+	// resolved locally just to test GEOIP. Quantumult X gets the same from
+	// a line before its IP rules (quanx.go).
 	GeoIPNoResolve bool
 }
 

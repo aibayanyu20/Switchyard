@@ -43,7 +43,7 @@ const (
 
 var (
 	reSubToken  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
-	reRuleFile  = regexp.MustCompile(`^((geosite|geoip|user)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|clash-domain|shadowrocket|quanx|json|srs)$`)
+	reRuleFile  = regexp.MustCompile(`^((geosite|geoip|user|rule)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|clash-domain|shadowrocket|quanx|quanx-host|quanx-ip|json|srs)$`)
 	extByTarget = map[string]string{subscribe.TargetClash: "yaml", subscribe.TargetShadowrocket: "conf", subscribe.TargetQuanX: "conf",
 		subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
 )
@@ -258,6 +258,16 @@ func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
 	p, err := s.buildProfile(r.Context(), x, "", tok)
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if strings.HasPrefix(name, subscribe.QuanXListPrefix) {
+		body, ok := subscribe.QuanXList(p, name)
+		if !ok || format != subscribe.TargetQuanX {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(body)
 		return
 	}
 	if !profileRuleSetNames(p.Rules)[name] {

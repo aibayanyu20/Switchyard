@@ -397,7 +397,7 @@ func TestCustomGroupsShadowrocketQuanX(t *testing.T) {
 		"round-robin = 均衡, 美国, 东京 · Trojan, 东京 · Reality, reject, check-interval=600\n",
 		"static = 空, direct\n",
 		"static = 东京, AI, 自动选择\n",
-		"HOST-SUFFIX,claude.ai, AI\n", "final, 故障转移\n",
+		"tag=单独写的规则 1, force-policy=AI,", "final, 故障转移\n",
 	} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("quanx missing %q:\n%s", want, q)

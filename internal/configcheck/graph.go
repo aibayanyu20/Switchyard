@@ -186,7 +186,11 @@ func (s *subject) dnsFor(n int, out string, m *model.RuleMatch, leaked bool) *Gr
 			return &GraphDNS{Kind: "client", Label: "客户端本地 DNS"}
 		}
 		if l := s.geoipLeak(); l.clash > 0 && n >= l.clash {
-			return &GraphDNS{Kind: "client", Label: "客户端先在本地解析（Clash：doh.pub / 阿里 DNS；小火箭、Quantumult X：运营商可见）", Leak: true}
+			apps := "Clash"
+			if l.quanx > 0 {
+				apps = "Clash、Quantumult X"
+			}
+			return &GraphDNS{Kind: "client", Label: "客户端先在本地解析（" + apps + "：国内公共 DNS 可见；小火箭：运营商可见）", Leak: true}
 		}
 		return &GraphDNS{Kind: "remote", Label: "代理服务器解析"}
 	}

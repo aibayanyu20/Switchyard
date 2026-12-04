@@ -105,17 +105,25 @@ func ParseRuleSetSource(b []byte) (RuleSetSource, error) {
 }
 
 // ListFormats are the list formats RuleSetList accepts.
-var ListFormats = []string{"clash", "clash-domain", "shadowrocket", "quanx"}
+var ListFormats = []string{"clash", "clash-domain", "shadowrocket", "quanx", quanxHost, quanxIP}
 
 // RuleSetList converts src to a list for format. skipped counts entries
 // the format cannot carry (logical / inverted rules, regexes for
-// Shadowrocket / Quantumult X, ports). noResolve: see RuleSetRef.NoResolve.
+// Shadowrocket / Quantumult X, ports). quanx-host and quanx-ip are the domain
+// and the IP half of quanx. noResolve: see RuleSetRef.NoResolve.
 func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte, skipped int, err error) {
+	half := ""
+	if format == quanxHost || format == quanxIP {
+		half, format = format, "quanx"
+	}
 	var b strings.Builder
 	write := func(kind, v string) {
 		if hasLineBreak(v) {
 			skipped++ // would inject extra lines
 			return
+		}
+		if half != "" && (half == quanxIP) != strings.HasPrefix(kind, "IP") {
+			return // in the other half
 		}
 		switch format {
 		case "clash-domain": // behavior: domain, mihomo looks names up in a tree
@@ -187,6 +195,9 @@ func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte,
 			}
 			write(kind, c)
 		}
+	}
+	if half != "" && b.Len() == 0 {
+		b.WriteString(quanxEmpty)
 	}
 	if skipped > 0 {
 		return []byte("# 有 " + strconv.Itoa(skipped) + " 条规则无法转换，已跳过\n" + b.String()), skipped, nil

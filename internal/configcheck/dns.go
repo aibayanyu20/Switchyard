@@ -18,37 +18,64 @@ import (
 // rule: the first such rule (1-based, 0 = none) per client family.
 type geoipLeak struct {
 	clash int // Clash / Shadowrocket: GEOIP without no-resolve
-	quanx int // Quantumult X: every GEOIP / IP-CIDR rule (no no-resolve)
+	quanx int // Quantumult X: every GEOIP / IP-CIDR rule, unless 防 DNS 泄露 is on (v0.26)
 	// exitAfter: a later rule or the final sends traffic to a proxy
 	clashExitAfter, quanxExitAfter bool
 }
 
-// geoipNames reports whether clients resolve a domain locally to test m.
-// Any rule rendered as a logical AND / NOT (a port / network / source
-// condition next to the IP condition, an inverted rule, a logical rule)
-// loses no-resolve: Clash / Shadowrocket resolve for its IP atoms.
-func geoipNames(m model.RuleMatch, inLogical bool, noResolve bool) (clash, quanx bool) {
-	logical := inLogical || m.Invert || m.Logical != nil || len(m.Port)+len(m.PortRange) > 0 || m.Network != "" ||
+// combined reports whether clients need a logical AND / NOT for m: a port /
+// network / source condition, an inverted rule, a logical rule.
+func combined(m model.RuleMatch) bool {
+	return m.Invert || m.Logical != nil || len(m.Port)+len(m.PortRange) > 0 || m.Network != "" ||
 		len(m.SourceIPCIDR)+len(m.SourcePort)+len(m.SourcePortRange) > 0 || m.SourceIPIsPrivate
+}
+
+// clashResolves reports whether Clash / Shadowrocket resolve a domain locally
+// to test m. A combined rule loses no-resolve.
+func clashResolves(m model.RuleMatch, inLogical, noResolve bool) bool {
+	logical := inLogical || combined(m)
 	for _, g := range m.GeoIP {
-		quanx = true
 		if logical || (g != "private" && !noResolve) {
-			clash = true
+			return true
 		}
 	}
-	if len(m.IPCIDR) > 0 || m.IPIsPrivate {
-		quanx = true
-		if logical {
-			clash = true
-		}
+	if logical && (len(m.IPCIDR) > 0 || m.IPIsPrivate) {
+		return true
 	}
 	if m.Logical != nil {
 		for _, c := range m.Logical.Rules {
-			c1, q1 := geoipNames(c, true, noResolve)
-			clash, quanx = clash || c1, quanx || q1
+			if clashResolves(c, true, noResolve) {
+				return true
+			}
 		}
 	}
-	return clash, quanx
+	return false
+}
+
+// quanxIPRule reports whether m puts an IP rule into the Quantumult X config,
+// which leaves combined rules out. A remote rule set is not known here.
+func (s *subject) quanxIPRule(m model.RuleMatch) bool {
+	if combined(m) {
+		return false
+	}
+	if len(m.GeoIP)+len(m.IPCIDR) > 0 || m.IPIsPrivate {
+		return true
+	}
+	for _, n := range m.RuleSet {
+		if c, ok := model.CatalogByName(n); ok {
+			if len(c.IPCIDR) > 0 {
+				return true
+			}
+			continue
+		}
+		rs, _ := s.in.Settings.RuleSetByName(n)
+		for _, x := range rs.Rules {
+			if !combined(x) && len(x.IPCIDR) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *subject) geoipLeak() geoipLeak {
@@ -58,16 +85,18 @@ func (s *subject) geoipLeak() geoipLeak {
 	}
 	nr := s.profile.Profile.GeoIPNoResolve
 	for _, r := range s.Rules {
-		c, q := geoipNames(r.Match, false, nr)
-		if c && l.clash == 0 {
+		if l.clash == 0 && clashResolves(r.Match, false, nr) {
 			l.clash = r.N
 		}
+		// its domain rules all stand before the IP rules: only a later IP rule
+		// or the final can still send a name to a proxy
+		q := !nr && s.quanxIPRule(r.Match)
 		if q && l.quanx == 0 {
 			l.quanx = r.N
 		}
 		if isExit(r.Out) {
 			l.clashExitAfter = l.clashExitAfter || l.clash > 0 && r.N > l.clash
-			l.quanxExitAfter = l.quanxExitAfter || l.quanx > 0 && r.N > l.quanx
+			l.quanxExitAfter = l.quanxExitAfter || q && r.N > l.quanx
 		}
 	}
 	if isExit(s.Default) {
@@ -92,13 +121,17 @@ func (s *subject) subDNSFindings() []Finding {
 	switch {
 	case l.clash > 0:
 		r, _ := s.ruleAt(l.clash)
+		quanx := ""
+		if l.quanx > 0 {
+			quanx = "Quantumult X 会发给阿里 / 腾讯 DNS，"
+		}
 		f := Finding{Kind: KindSubGeoIPResolve, Severity: Warn, Category: CatDNS, Scope: s.Scope, Rules: []RuleRef{r.ref()},
 			Title: fmt.Sprintf("规则方案「%s」会让客户端在本地解析域名（DNS 泄露）", p.Name),
 			Detail: fmt.Sprintf("%s 按 GEOIP 判断，排在走代理的规则 / 最终出口前面：Clash 等客户端为了判断它，会先在本地解析每个没被前面规则认出的域名。"+
-				"Clash 会把这些域名发给 doh.pub / 阿里 DNS，小火箭（系统 DNS）和 Quantumult X（明文）会让运营商看到它们。", r.Label),
+				"Clash 会把这些域名发给 doh.pub / 阿里 DNS，%s小火箭（系统 DNS）会让运营商看到它们。", r.Label, quanx),
 		}
 		if !p.GeoIPNoResolve {
-			f.Fix = "开启「防 DNS 泄露（GEOIP 不在本地解析域名）」。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）。Quantumult X 不支持这个选项，仍会在本地解析。"
+			f.Fix = "开启「防 DNS 泄露（GEOIP 不在本地解析域名）」。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）。"
 			f.Action = &Action{Type: "setting", Key: ActionProfileGeoIPNoResolve, ID: p.ID, Label: "一键开启防泄露"}
 		} else {
 			f.Fix = "这条规则把 IP 条件和端口 / 网络 / 来源条件写在一起（或是反选、组合规则），生成订阅时会变成组合规则，组合规则里的 IP 条件不能加 no-resolve：把 IP 条件拆成单独一条规则，或者把它挪到最终出口前面。"
@@ -109,10 +142,10 @@ func (s *subject) subDNSFindings() []Finding {
 	case l.quanx > 0:
 		r, _ := s.ruleAt(l.quanx)
 		f := Finding{Kind: KindSubGeoIPResolve, Severity: Info, Category: CatDNS, Scope: s.Scope, Rules: []RuleRef{r.ref()},
-			Title:  fmt.Sprintf("规则方案「%s」在 Quantumult X 里仍会本地解析域名", p.Name),
-			Detail: fmt.Sprintf("%s 是 IP 规则，Quantumult X 不支持 no-resolve：没被前面规则认出的域名会先用明文 DNS 在本地解析，运营商能看到。Clash 和小火箭不受影响。", r.Label),
-			Fix:    "Quantumult X 用户较多时，可以把 IP 规则挪到最终出口前面（最后几条）。",
-			Action: &Action{Type: "link", To: r.Link, Label: "去修改"}}
+			Title:  fmt.Sprintf("规则方案「%s」在 Quantumult X 里会本地解析域名", p.Name),
+			Detail: fmt.Sprintf("%s 是 IP 规则：Quantumult X 为了判断它，会先在本地解析每个没被域名规则认出的域名，阿里 / 腾讯 DNS 能看到。Clash 和小火箭不受影响。", r.Label),
+			Fix:    "开启「防 DNS 泄露（GEOIP 不在本地解析域名）」，再在 Quantumult X 里重新下载一次配置。",
+			Action: &Action{Type: "setting", Key: ActionProfileGeoIPNoResolve, ID: p.ID, Label: "一键开启防泄露"}}
 		f.finish("quanx")
 		return []Finding{f}
 	}

@@ -186,7 +186,7 @@ export interface SettingConfirm {
 export const SETTING_CONFIRM: Readonly<Record<string, SettingConfirm>> = {
   'profile.geoipNoResolve': {
     title: '开启防 DNS 泄露？',
-    content: '这个规则方案里的 GEOIP 规则不再让客户端先在本地解析域名，访问记录不会被本地 DNS 看到。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）。订阅用户更新订阅后生效。',
+    content: '这个规则方案里的 GEOIP 规则不再让客户端先在本地解析域名，访问记录不会被本地 DNS 看到。开启后，没被前面域名规则认出的国内网站可能走代理（不影响能不能用，只是可能绕远）。订阅用户更新订阅后生效；Quantumult X 要重新下载一次配置。',
     okText: '开启',
   },
   'gateway.dnsIPv4Only': {

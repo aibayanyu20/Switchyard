@@ -5,6 +5,7 @@ package configcheck
 // for IP conditions rendered as logical rules, external IP-only lines.
 
 import (
+	"strings"
 	"testing"
 
 	"switchyard/internal/model"
@@ -102,8 +103,8 @@ func TestSubGeoIPLogicalForms(t *testing.T) {
 		{"inverted geoip", model.RuleMatch{GeoIP: []string{"cn"}, Invert: true}, Warn},
 		{"ip-cidr + network", model.RuleMatch{IPCIDR: []string{"1.0.0.0/8"}, Network: "udp"}, Warn},
 		{"private + source", model.RuleMatch{IPIsPrivate: true, SourceIPCIDR: []string{"10.0.0.0/8"}}, Warn},
-		{"plain geoip", model.RuleMatch{GeoIP: []string{"cn"}}, Info},
-		{"plain ip-cidr", model.RuleMatch{IPCIDR: []string{"1.0.0.0/8"}}, Info},
+		{"plain geoip", model.RuleMatch{GeoIP: []string{"cn"}}, ""},
+		{"plain ip-cidr", model.RuleMatch{IPCIDR: []string{"1.0.0.0/8"}}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -111,8 +112,17 @@ func TestSubGeoIPLogicalForms(t *testing.T) {
 			in.Profiles = []Profile{profile(model.RuleProfile{ID: 2, Name: "p", GeoIPNoResolve: true, FinalTarget: "proxy",
 				Rules: []model.ProfileRule{{ID: 1, Enabled: true, Match: c.m, Target: "direct"}}})}
 			got := byKind(Run(in), KindSubGeoIPResolve)
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("want nothing, got %+v", got)
+				}
+				return
+			}
 			if len(got) != 1 || got[0].Severity != c.want {
 				t.Fatalf("want %s, got %+v", c.want, got)
+			}
+			if strings.Contains(got[0].Detail, "Quantumult") {
+				t.Fatalf("Quantumult X has no combined rules: %s", got[0].Detail)
 			}
 		})
 	}

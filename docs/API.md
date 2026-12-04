@@ -1512,8 +1512,9 @@ Kinds (severity):
   backups), `ext_target_collapsed` (info: external rules collapsed to the
   device's default node).
 - dns: `dns_sub_geoip_resolve` (profile: GEOIP before a proxy rule / final
-  without no-resolve → warn with setting action; with `geoipNoResolve` on,
-  info for Quantumult X only, still warn for an IP condition rendered as a
+  without no-resolve → warn with setting action; without it a
+  plain IP rule is an info for Quantumult X only; with `geoipNoResolve` on,
+  still warn for an IP condition rendered as a
   logical rule — next to a port / network / source condition, inverted, or
   inside AND / OR / NOT — which cannot carry no-resolve),
   `dns_gw_iponly_node` (warn; reported for devices / 其他设备 with their
@@ -2080,7 +2081,8 @@ in Clash and Shadowrocket, so clients never resolve a domain locally just to
 test GEOIP (the domain would otherwise go to the client's local DNS —
 doh.pub / alidns for Clash, the system resolver for Shadowrocket). Inside a
 logical rule (AND/OR/NOT) the option is dropped, as for IP-CIDR. Quantumult
-X output is unchanged (its `no-resolve` support could not be confirmed).
+X has no `no-resolve`; since v0.26 its config gets `HOST-KEYWORD,., <final>`
+after the domain rules instead, so a domain never reaches an IP rule.
 Trade-off: a domestic site no earlier domain rule recognises may take the
 proxy. Existing profiles stay off; the default profile created for the first
 subscriber (「默认（国内直连）」) and new profiles made in the UI start on.
@@ -2240,6 +2242,15 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   the config (rules + groups).
 - `GET /sub/{token}/rules/{geosite-<n>|user-<n>}.{clash|shadowrocket|quanx}`:
   converted rule sets (cached 24 h under `<data>/subscribe/rulesets`).
+  v0.26: `quanx-host` / `quanx-ip` are the domain and the IP entries of
+  `quanx`, and `rule-<hash>.quanx` holds lines written in the profile itself
+  that have to stand between two lists. Quantumult X configs order them as
+  domain lists (`inserted-resource=true`), domain lines, `HOST-KEYWORD,.`
+  (防 DNS 泄露), IP lines, IP lists, `final`; `[dns]` uses DoH, with `.lan`,
+  `.local`, `.internal`, `.home.arpa` and `captive.apple.com` left to the
+  system. The app's own setting 分流匹配优化 (on by default) still prefers
+  HOST to HOST-SUFFIX to HOST-KEYWORD; the preview warns where that changes
+  the outcome of lines written in the profile.
 - Headers: `subscription-userinfo` (period usage, quota, expiry),
   `profile-update-interval: 12`, `content-disposition`.
 - `Settings.subscriptionBaseUrl` (new, optional): the address put into the UI
