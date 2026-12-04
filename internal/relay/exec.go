@@ -33,6 +33,7 @@ const (
 	CodeSSHRefused        = "ssh_refused"
 	CodeSSHDNS            = "ssh_dns"
 	CodeSSHAuth           = "ssh_auth"
+	CodeSSHVia            = "ssh_via" // the server in between (Target.Via) cannot be used
 	CodeKeyInvalid        = "key_invalid"
 	CodeKeyEncrypted      = "key_encrypted"
 	CodeKeyPassphrase     = "key_passphrase"
@@ -62,6 +63,17 @@ type Target struct {
 	Port     int
 	User     string
 	AuthType model.RelayAuthType
+	// Via: log in through this server (nil = directly).
+	Via *Jump
+}
+
+// Jump is a server the login to another one goes through. It opens the TCP
+// connection and resolves the other one's host name.
+type Jump struct {
+	Name        string
+	Target      Target
+	Credentials Credentials
+	Fingerprint string // its trusted host key, required
 }
 
 // Executor runs commands on a connected relay.

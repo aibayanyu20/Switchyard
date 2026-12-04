@@ -384,6 +384,29 @@ func TestDeployUnreachablePort(t *testing.T) {
 	}
 }
 
+// A relay logged in to through another server is still dialled from home.
+func TestDeployUnreachableVia(t *testing.T) {
+	for _, nat := range []bool{false, true} {
+		ex := &fakeExec{priv: PrivRoot, handle: scripted(map[string]string{"installed": SingBoxSHA256["amd64"]})}
+		r := newRelay()
+		two := int64(2)
+		r.SSHViaID = &two
+		want := "安全组"
+		if nat {
+			r.NATPorts = []model.NATPort{{Public: 30001, Local: r.ListenPort}}
+			want = "端口映射"
+		}
+		j := runJob(t, NewJobStore(), KindDeploy, DeploySteps(), func(ctx context.Context, run *Run) error {
+			_, err := Deploy(ctx, run, DeployRequest{Relay: r, ListenPort: r.ListenPort, Owner: "abc:3",
+				Dialer: &fakeDialer{ex: ex, fp: testFP}, DialTCP: func(string, time.Duration) error { return errors.New("timeout") }})
+			return err
+		})
+		if j.Code != CodeUnreachablePort || !strings.Contains(j.Hint, "只用于登录和安装") || !strings.Contains(j.Hint, want) {
+			t.Fatalf("%v: %s %s", nat, j.Code, j.Hint)
+		}
+	}
+}
+
 func TestDeployCancel(t *testing.T) {
 	ex := &fakeExec{priv: PrivRoot, handle: scripted(map[string]string{"installed": SingBoxSHA256["amd64"]}), block: make(chan struct{})}
 	js := NewJobStore()

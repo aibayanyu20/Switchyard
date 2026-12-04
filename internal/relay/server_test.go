@@ -525,3 +525,40 @@ func TestDeployServer(t *testing.T) {
 		t.Fatalf("unreachable: %s %q", j.Code, j.Hint)
 	}
 }
+
+// Logged in to through another server, nodes through a relay: nothing is
+// dialled from here, the delays decide.
+func TestDeployServerChained(t *testing.T) {
+	two, one := int64(2), int64(1)
+	run := func(via *int64, delays map[string]int, skipped bool) (Job, []string) {
+		r := testServer([]model.InboundSpec{{Key: "ss2022", Protocol: "shadowsocks", Method: "2022-blake3-aes-128-gcm", Port: 21000}})
+		r.HostKeyFingerprint, r.SSHViaID, r.ViaRelayID = testFP, &two, via
+		var dialed []string
+		sec := model.ServerSecrets{}
+		ex := &fakeExec{priv: PrivRoot, handle: scriptedServer(nil)}
+		j := runJob(t, NewJobStore(), KindDeploy, DeploySteps(), func(ctx context.Context, run *Run) error {
+			_, err := Deploy(ctx, run, DeployRequest{Relay: r, Credentials: Credentials{Password: "pw"}, Owner: "abc:7",
+				Cache: seededCache(t), Dialer: &fakeDialer{ex: ex, fp: testFP}, Secrets: &sec, ViaRelayHost: "203.0.113.1",
+				DialTCP: func(a string, _ time.Duration) error { dialed = append(dialed, a); return fmt.Errorf("timeout") },
+				Hooks: ServerHooks{Delays: func(context.Context, DeployResult, map[string]int64) (map[string]int, map[string]string, int, bool) {
+					return delays, nil, -1, skipped
+				}}})
+			return err
+		})
+		return j, dialed
+	}
+	j, dialed := run(&one, map[string]int{"ss2022": 80}, false)
+	if j.Status != JobSucceeded || len(dialed) != 0 || !strings.Contains(string(j.Result), `"tcpOk":true`) || !strings.Contains(string(j.Result), `"tcpOk":null`) {
+		t.Fatalf("works through the relay: %s %s dialed %v %s", j.Status, j.Error, dialed, j.Result)
+	}
+	if j, _ = run(&one, nil, true); j.Status != JobSucceeded {
+		t.Fatalf("sing-box off: %s %s", j.Status, j.Error)
+	}
+	if j, _ = run(&one, map[string]int{"ss2022": -1}, false); j.Code != CodeChainUnreachable || strings.Contains(j.Error, "可以直连") || !strings.Contains(j.Hint, "203.0.113.1") {
+		t.Fatalf("relay cannot reach it: %s %q %q", j.Code, j.Error, j.Hint)
+	}
+	// nodes dialled directly: say what to change
+	if j, _ = run(nil, map[string]int{"ss2022": -1}, false); j.Code != CodeUnreachablePort || !strings.Contains(j.Hint, "经过哪台中转") {
+		t.Fatalf("direct nodes: %s %q", j.Code, j.Hint)
+	}
+}

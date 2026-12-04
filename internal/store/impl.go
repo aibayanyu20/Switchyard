@@ -207,6 +207,9 @@ var migrations = []string{
 	`ALTER TABLE relays ADD COLUMN nat_ports TEXT NOT NULL DEFAULT '[]';`,
 	// v0.25: 待处理请求 (requests.go).
 	migrationRequests,
+	// v0.27: the server an SSH login goes through (NULL = directly). Deleting
+	// a referenced server is refused (relayRefParts).
+	`ALTER TABLE relays ADD COLUMN ssh_via_id INTEGER;`,
 }
 
 const (

@@ -2,6 +2,7 @@
 import type { DeployResult, Relay, RelayBinarySource, RelayCredentials, RelayJob, RelayTestResponse } from '@/api/types'
 import { CheckCircleFilled } from '@antdv-next/icons'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ApiError, relaysApi } from '@/api'
 import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
@@ -11,6 +12,7 @@ import { isNat, natOpenPortsAlert } from '@/utils/natPorts'
 import { formatFingerprint, securityGroupNotice } from '@/utils/relay'
 import { hasRelayRole, inboundsOkText, securityGroupAlert, serverDeployUsable } from '@/utils/servers'
 import { askAgain } from '@/utils/sshCredentials'
+import { sshViaUnreachable } from '@/utils/sshVia'
 import CredentialsInline from './CredentialsInline.vue'
 import DeployProgress from './DeployProgress.vue'
 import RelayErrorAlert from './RelayErrorAlert.vue'
@@ -56,6 +58,7 @@ const emit = defineEmits<{
   removed: []
 }>()
 
+const route = useRoute()
 const relaysStore = useRelaysStore()
 const nodesStore = useNodesStore()
 const statusStore = useStatusStore()
@@ -211,6 +214,11 @@ const sgTitle = computed(() => {
     return natOpenPortsAlert(live || props.securityGroupText)
   return props.exit || props.securityGroupText ? securityGroupAlert(live || props.securityGroupText) : securityGroupNotice(port.value)
 })
+/** 连接方式 is another server: why home cannot reach this one ('' = the usual advice) */
+const viaAdvice = computed(() => {
+  const r = relaysStore.byId(props.relay.id) ?? props.relay
+  return code.value === 'unreachable_port' ? sshViaUnreachable(r, relaysStore.byId(r.sshViaId ?? 0)) : ''
+})
 const okText = computed(() => inboundsOkText(deployResult.value?.inbounds))
 
 // notify the parent once per finished job
@@ -261,7 +269,7 @@ defineExpose({ start, running })
 
 <template>
   <div class="grid gap-4">
-    <RelayErrorAlert v-if="startError" :code="startError.code" :error="startError.error" :hint="startError.hint">
+    <RelayErrorAlert v-if="startError" :code="startError.code" :error="startError.error" :hint="startError.hint" :via="!!relay.sshViaId" :self-id="relay.id">
       <div v-if="startError.code === 'untrusted'">
         请先在「编辑」里重新信任服务器指纹。
       </div>
@@ -275,7 +283,7 @@ defineExpose({ start, running })
     <DeployProgress v-if="job || expired" :job="job" :expired="expired" :canceling="canceling" @cancel="doCancel" />
 
     <template v-if="finished && failed">
-      <RelayErrorAlert v-if="!unreachableOnly" :code="code" :error="job?.error || (job?.status === 'canceled' ? '已取消' : '失败')" :hint="job?.hint" :retrusting="retrusting" @retrust="retrust" />
+      <RelayErrorAlert v-if="!unreachableOnly" :code="code" :error="job?.error || (job?.status === 'canceled' ? '已取消' : '失败')" :hint="job?.hint" :via="!!relay.sshViaId" :self-id="relay.id" :retrusting="retrusting" @retrust="retrust" />
       <a-alert v-if="newFp" type="info" show-icon>
         <template #title>
           服务器现在的指纹
@@ -324,14 +332,21 @@ defineExpose({ start, running })
         </template>
         <template #description>
           <div class="text-body-sm grid gap-2">
-            <span v-if="unreachableOnly && !retestOk">{{ code === 'chain_unreachable' ? `${sgTitle}${nat ? '' : ' 同时确认安全组允许中转机的 IP 访问。'}` : sgTitle }}</span>
+            <template v-if="viaAdvice && !retestOk">
+              <span>{{ viaAdvice }}</span>
+              <span v-if="!exit">如果家里本来能连上它：{{ sgTitle }}</span>
+            </template>
+            <span v-else-if="unreachableOnly && !retestOk">{{ code === 'chain_unreachable' ? `${sgTitle}${nat ? '' : ' 同时确认安全组允许中转机的 IP 访问。'}` : sgTitle }}</span>
             <span v-else-if="nat">带 UDP 的端口，TCP 和 UDP 的映射要分别检查。</span>
             <span v-else-if="exit">大多数云服务商默认只开放 SSH，这些端口需要你在控制台手动放行，否则连不上这台服务器。</span>
             <span v-else>大多数云服务商（阿里云、腾讯云、AWS、GCP、Oracle…）默认只开放 SSH，中转端口需要你在控制台手动放行，否则面板连不上中转机。</span>
             <div v-if="unreachableOnly && !retestOk" class="flex flex-wrap items-center gap-2">
               <a-button type="primary" size="small" :loading="retesting" @click="retestPort">
-                {{ nat ? '我已加好映射，重新测试' : '我已放行，重新测试' }}
+                {{ viaAdvice ? '重新测试' : nat ? '我已加好映射，重新测试' : '我已放行，重新测试' }}
               </a-button>
+              <router-link v-if="viaAdvice && exit && route.name !== 'server'" :to="{ name: 'server', params: { id: relay.id } }">
+                打开详情页
+              </router-link>
               <span v-if="retest && !retestOk" class="color-ant-error text-body-sm">仍然连不上：{{ retest.tcp.error || '连接失败' }}</span>
             </div>
           </div>

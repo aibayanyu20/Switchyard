@@ -6,16 +6,18 @@ import { ApiError, relaysApi } from '@/api'
 import { useRelaysStore } from '@/stores/relays'
 import { credentialsOf, emptySshForm, formatFingerprint, validateServerAddress, validateSshHost, validateSshPort, validateSshUser } from '@/utils/relay'
 import { askAgain } from '@/utils/sshCredentials'
+import { sshViaLost, sshViaUsers } from '@/utils/sshVia'
 import CredentialsInline from './CredentialsInline.vue'
 import RelayErrorAlert from './RelayErrorAlert.vue'
+import SshViaSelect from './SshViaSelect.vue'
 import WizardSshStep from './WizardSshStep.vue'
 
-/** 编辑中转机: SSH details, 入口地址, enabled, stored credentials, 重新信任指纹. */
+/** 编辑中转机: SSH details, 连接方式, 入口地址, enabled, stored credentials, 重新信任指纹. */
 const props = defineProps<{ relay: Relay | null }>()
 const open = defineModel<boolean>('open', { required: true })
 
 const relaysStore = useRelaysStore()
-const model = reactive({ name: '', host: '', sshPort: 22, sshUser: 'root', authType: 'password' as RelayAuthType, serverAddress: '', enabled: true, saveCredentials: false })
+const model = reactive({ name: '', host: '', sshPort: 22, sshUser: 'root', authType: 'password' as RelayAuthType, serverAddress: '', sshViaId: 0, enabled: true, saveCredentials: false })
 /** replacement credentials (only sent when filled) */
 const cred = ref<SshForm>(emptySshForm())
 const saving = ref(false)
@@ -23,6 +25,8 @@ const error = ref('')
 const retrusting = ref(false)
 const newFp = ref<string | null>(null)
 const probeErr = shallowRef<Extract<RelayProbeResponse, { ok: false }> | null>(null)
+/** the last probe went through another server */
+const probeVia = ref(false)
 // 重新信任指纹 inline credentials — declared before the immediate watch below (TDZ)
 const promptOpen = ref(false)
 const promptError = ref('')
@@ -39,7 +43,7 @@ watch(open, (v) => {
   promptCreds.value = null
   if (!v || !r)
     return
-  Object.assign(model, { name: r.name, host: r.host, sshPort: r.sshPort, sshUser: r.sshUser, authType: r.authType, serverAddress: r.serverAddress, enabled: r.enabled, saveCredentials: r.hasCredentials })
+  Object.assign(model, { name: r.name, host: r.host, sshPort: r.sshPort, sshUser: r.sshUser, authType: r.authType, serverAddress: r.serverAddress, sshViaId: r.sshViaId ?? 0, enabled: r.enabled, saveCredentials: r.hasCredentials })
   cred.value.authType = r.authType
   cred.value.sshUser = r.sshUser
 }, { immediate: true })
@@ -54,6 +58,11 @@ const problem = computed(() =>
 const newCreds = computed<RelayCredentials>(() => credentialsOf(cred.value))
 const hasNewCreds = computed(() => !!(newCreds.value.password || newCreds.value.privateKey))
 const needCreds = computed(() => model.saveCredentials && !props.relay?.hasCredentials && !hasNewCreds.value)
+/** servers connected through this one that this edit cuts off */
+const cutOff = computed(() => {
+  const r = props.relay
+  return r && sshViaLost(r, model, hasNewCreds.value) ? sshViaUsers(relaysStore.relays, r.id) : []
+})
 
 async function save() {
   const r = props.relay
@@ -68,6 +77,8 @@ async function save() {
     serverAddress: model.serverAddress.trim(),
     enabled: model.enabled,
   }
+  if (model.sshViaId !== (r.sshViaId ?? 0))
+    input.sshViaId = model.sshViaId || null
   if (!model.saveCredentials && r.hasCredentials)
     input.saveCredentials = false
   else if (model.saveCredentials && hasNewCreds.value) {
@@ -97,8 +108,9 @@ async function retrust(c: RelayCredentials | null = promptCreds.value) {
     return
   retrusting.value = true
   probeErr.value = null
+  probeVia.value = !!model.sshViaId
   try {
-    const res = await relaysApi.probe({ relayId: r.id, retrust: true, ...(c ? { credentials: c } : hasNewCreds.value ? { credentials: newCreds.value } : {}) })
+    const res = await relaysApi.probe({ relayId: r.id, retrust: true, sshViaId: model.sshViaId || null, ...(c ? { credentials: c } : hasNewCreds.value ? { credentials: newCreds.value } : {}) })
     promptOpen.value = false
     if (res.ok)
       newFp.value = res.fingerprint
@@ -172,6 +184,7 @@ async function confirmFp() {
           <a-input v-model:value="model.sshUser" class="mono" />
         </a-form-item>
       </div>
+      <SshViaSelect v-model:value="model.sshViaId" :self="{ id: relay.id, host: model.host, sshPort: model.sshPort }" />
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
         <a-form-item label="登录方式">
           <a-radio-group v-model:value="model.authType" option-type="button">
@@ -254,7 +267,15 @@ async function confirmFp() {
           </div>
         </template>
       </a-alert>
-      <RelayErrorAlert v-if="probeErr" class="mt-2" :code="probeErr.code" :error="probeErr.error" :hint="probeErr.hint" />
+      <RelayErrorAlert v-if="probeErr" class="mt-2" :code="probeErr.code" :error="probeErr.error" :hint="probeErr.hint" :via="probeVia" :self-id="relay.id" />
+      <a-alert
+        v-if="cutOff.length"
+        type="warning"
+        show-icon
+        class="mt-3"
+        :title="`「${cutOff.join('、')}」正经由这台服务器连接`"
+        description="这样保存后，这台服务器会没有可用的登录信息，它们就连不上了，直到在这里重新保存 SSH 凭据并信任指纹。"
+      />
       <a-alert v-if="error" type="error" show-icon :title="error" class="mt-3" />
     </a-form>
   </a-modal>

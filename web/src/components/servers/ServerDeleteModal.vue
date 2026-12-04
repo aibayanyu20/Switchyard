@@ -10,6 +10,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { nodesViaRelay } from '@/utils/relay'
+import { sshViaUsers } from '@/utils/sshVia'
 
 /** 删除服务器 (with exit protocols): its generated nodes go with it; optionally uninstall first. */
 const props = defineProps<{ server: Relay | null }>()
@@ -37,7 +38,9 @@ watch(open, (v) => {
 
 const generated = computed(() => (props.server ? nodesStore.nodes.filter(n => n.serverId === props.server!.id) : []))
 const chained = computed(() => (props.server ? nodesViaRelay(nodesStore.nodes, props.server.id).filter(n => n.serverId !== props.server!.id) : []))
-const canDelete = computed(() => !chained.value.length || detach.value)
+/** servers logged in to through this one: the panel refuses the delete */
+const sshUsers = computed(() => (props.server ? sshViaUsers(relaysStore.relays, props.server.id) : []))
+const canDelete = computed(() => !sshUsers.value.length && (!chained.value.length || detach.value))
 
 async function confirm() {
   const s = props.server
@@ -59,6 +62,8 @@ async function confirm() {
   }
   catch (e) {
     error.value = { code: e instanceof ApiError ? e.code : '', error: e instanceof Error ? e.message : String(e) }
+    if (e instanceof ApiError && e.code === 'relay_referenced')
+      void relaysStore.load().catch(() => {})
   }
   finally {
     deleting.value = false
@@ -75,6 +80,7 @@ function onRemoved() {
   <ResponsiveDialog v-model:open="open" :title="`删除服务器 · ${server?.name ?? ''}`" :width="600">
     <template v-if="server">
       <div v-if="!started" class="grid gap-3 text-body-sm">
+        <a-alert v-if="sshUsers.length" type="warning" show-icon :title="`「${sshUsers.join('、')}」正经由这台服务器连接`" description="请先在它们的「编辑登录信息」里修改「连接方式」，再删除这台。" />
         <div>
           删除后，这台服务器生成的
           <b>{{ generated.length }}</b> 个节点也会一起删除。如果有设备或规则正在用这些节点，需要先把它们改成别的出口。

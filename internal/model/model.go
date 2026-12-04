@@ -1259,8 +1259,12 @@ type Relay struct {
 	// gives a shared address and a few ports). Empty = a normal server.
 	// ListenPort and InboundSpec.Port are local ports; clients dial
 	// PublicPort of them. Always an array in JSON.
-	NATPorts      []NATPort `json:"natPorts"`
-	PendingDeploy bool      `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
+	NATPorts []NATPort `json:"natPorts"`
+	// SSHViaID (v0.27): the SSH login goes through this server, for a
+	// machine this host cannot reach or resolve (nil = directly). Where the
+	// traffic of its nodes goes is ViaRelayID.
+	SSHViaID      *int64 `json:"sshViaId"`
+	PendingDeploy bool   `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
 	// Info (v0.11) is the user's own bookkeeping (purchase, expiry,
 	// renewal). It never affects deploys or routing.
 	Info ServerInfo `json:"info"`

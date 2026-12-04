@@ -119,7 +119,7 @@ function startDeploy() {
         <a-spin size="small" /> 正在登录服务器查找旧的 Trojan 安装…
       </div>
 
-      <RelayErrorAlert v-if="error" :code="error.code" :error="error.error" :hint="error.hint" />
+      <RelayErrorAlert v-if="error" :code="error.code" :error="error.error" :hint="error.hint" :via="!!server?.sshViaId" />
 
       <template v-if="legacy && step !== 'detect'">
         <a-descriptions :column="1" size="small" bordered>

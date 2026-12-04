@@ -579,6 +579,9 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	host := spec.DialAddress()
 	anyTCP := false
+	// Logged in to through another server and its nodes go through a relay:
+	// nothing connects to it from here.
+	chained := spec.SSHViaID != nil && spec.ViaRelayID != nil
 	tcpRes := map[int]bool{}
 	tcpCheck := func(port int) bool {
 		if v, ok := tcpRes[port]; ok {
@@ -594,7 +597,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	for _, sp := range SortedInbounds(spec) {
 		ir := InboundResult{Key: sp.Key, Label: InboundLabel(sp), Port: spec.PublicPort(sp.Port), NodeID: nodeIDs[sp.Key], DelayMs: -1}
-		if L4Of(sp).TCP {
+		if L4Of(sp).TCP && !chained {
 			v := tcpCheck(sp.Port)
 			ir.TCPOk = &v
 		}
@@ -625,11 +628,18 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	if !spec.RoleRelay {
 		res.DelayMs = best
+		if chained {
+			res.TCPOk = okCount > 0 || skipped
+		}
 	}
 	total := len(res.Inbounds)
 	run.SetResult(res)
 	switch {
 	case skipped:
+		if chained {
+			run.End(StepVerify, StepWarn, "sing-box 未运行，跳过测速")
+			break
+		}
 		if !anyTCP && hasTCPInbound(spec) {
 			return res, unreachableErr(spec)
 		}
@@ -638,8 +648,12 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		run.End(StepVerify, StepDone, fmt.Sprintf("%d/%d 个协议可用，最快 %d ms", okCount, total, best))
 	case okCount > 0:
 		run.End(StepVerify, StepWarn, fmt.Sprintf("%d/%d 个协议可用（不可用的请看下方说明）", okCount, total))
-	case spec.ViaRelayID != nil && anyTCP:
-		return res, &Error{Code: CodeChainUnreachable, Msg: "本机可以直连这台出口服务器，但经过中转机就连不上",
+	case spec.ViaRelayID != nil && (anyTCP || chained):
+		msg := "本机可以直连这台出口服务器，但经过中转机就连不上"
+		if chained {
+			msg = "服务已在服务器上运行，但经过中转机连不上"
+		}
+		return res, &Error{Code: CodeChainUnreachable, Msg: msg,
 			Hint: fmt.Sprintf("中转机连不上这台出口服务器，请检查出口服务器的安全组是否允许中转机 IP（%s）访问：%s", req.ViaRelayHost, SecurityGroupText(spec))}
 	case !anyTCP:
 		return res, unreachableErr(spec)

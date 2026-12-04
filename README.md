@@ -277,6 +277,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 - 服务器上有 `sha256sum tar gzip useradd systemctl`（常见发行版默认都有），`/opt` 至少 200 MB 空闲；
 - **云服务商的「安全组 / 防火墙」必须放行面板上显示的端口（TCP 和 UDP）**。服务器系统里的 ufw / firewalld 会自动放行，但云控制台里的安全组 Switchyard 改不了；部署结束时如果提示「本机连不上」，几乎都是这个原因，放行后点「我已放行，重新测试」。
 - **NAT 机器**（v0.21，服务商只给一个域名和几个端口）：在「登录服务器」这一步打开「这是 NAT 机器」，填可用端口，例如 `30001-30010`；外网和内网端口不一样时写 `30001:443`。协议和中转只会用这些端口，不会随机。「端口与防火墙」这一步和服务器详情页会列出要添加的端口映射，并标出哪些要加 UDP。以后可以在服务器详情的「设置」里改，改完重新部署。
+- **国内连不上的机器**（v0.27）：有些机器的域名只在国外能解析，或者 IP 在国内不通。在「登录服务器」这一步把「连接方式」选成另一台你已有、能连上它的服务器（要保存了 SSH 凭据），登录、安装、升级和用量同步都从那台走。「上网流量也经由它中转」也要打开，不然生成的节点还是从家里直接连，用不了。中转只对经过 Switchyard 上网的设备有效：订阅和分享链接里的节点不带中转，手机在国内直接用可能连不上。
 - 两边时间误差要在 30 秒以内（shadowsocks-2022 的要求），连接检查会提示；服务器上执行 `timedatectl set-ntp true` 即可。
 
 **装了什么、在哪里**：sing-box（版本与本程序自带的相同，下载后用固定的 sha256 校验）装在 `/opt/switchyard-relay/`，配置在 `/etc/switchyard-relay/config.json`（只有 root 和 `sy-relay` 组可读），状态目录 `/var/lib/switchyard-relay`，以专用系统用户 `sy-relay` 运行的 systemd 服务 `switchyard-relay`（崩溃或重启后自动拉起）。协议是 shadowsocks-2022（`2022-blake3-aes-128-gcm`，随机密钥，支持 UDP），默认在 20000-60000 之间随机选一个端口。面板下载不了 GitHub 时：在「设置」里填「GitHub 下载加速前缀」（如 `https://ghfast.top/`），或在部署失败时点「让中转机自己下载」，或在「系统」页手动上传 `sing-box-1.14.6-linux-<arch>.tar.gz`。

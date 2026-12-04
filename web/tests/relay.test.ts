@@ -185,6 +185,16 @@ test('display helpers', () => {
   assert.equal(clockSkewText(1), '基本一致')
   assert.notEqual(relayErrorHelp('ssh_timeout'), '')
   assert.equal(relayErrorHelp('nope'), '')
+  // through another server the help must not send the user to choose one first
+  assert.match(relayErrorHelp('ssh_dns'), /拼错.*国外.*「连接方式」/)
+  assert.doesNotMatch(relayErrorHelp('ssh_dns'), /IP/)
+  assert.match(relayErrorHelp('ssh_dns', true), /换一台/)
+  assert.match(relayErrorHelp('ssh_timeout'), /「连接方式」/)
+  assert.doesNotMatch(relayErrorHelp('ssh_timeout', true), /「连接方式」/)
+  // the field is hidden while there is no other server
+  assert.doesNotMatch(relayErrorHelp('ssh_dns', false, false), /「连接方式」/)
+  assert.match(relayErrorHelp('ssh_timeout', false, false), /先添加一台/)
+  assert.match(relayErrorHelp('ssh_via'), /中间那台/)
   assert.equal(relayDisplayAddress({ host: '1.2.3.4', serverAddress: '', listenPort: 9 }), '1.2.3.4:9')
   assert.equal(relayDisplayAddress({ host: '1.2.3.4', serverAddress: '2001:db8::1', listenPort: 9 }), '[2001:db8::1]:9')
 })

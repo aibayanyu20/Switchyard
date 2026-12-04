@@ -8,6 +8,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { nodesViaRelay } from '@/utils/relay'
+import { sshViaUsers } from '@/utils/sshVia'
 import RelayJobPanel from './RelayJobPanel.vue'
 
 /** 删除中转机: detach chained nodes (explicit), optionally uninstall from the server first. */
@@ -36,7 +37,9 @@ watch(open, (v) => {
 
 const chained = computed(() => (props.relay ? nodesViaRelay(nodesStore.nodes, props.relay.id) : []))
 const count = computed(() => Math.max(chained.value.length, props.relay?.nodeCount ?? 0))
-const canDelete = computed(() => count.value === 0 || choice.value === 'detach')
+/** servers logged in to through this one: the panel refuses the delete */
+const sshUsers = computed(() => (props.relay ? sshViaUsers(relaysStore.relays, props.relay.id) : []))
+const canDelete = computed(() => !sshUsers.value.length && (count.value === 0 || choice.value === 'detach'))
 
 async function confirm() {
   const r = props.relay
@@ -61,6 +64,8 @@ async function confirm() {
     error.value = { code: e instanceof ApiError ? e.code : '', error: e instanceof Error ? e.message : String(e) }
     if (e instanceof ApiError && e.code === 'relay_in_use')
       void nodesStore.load()
+    if (e instanceof ApiError && e.code === 'relay_referenced')
+      void relaysStore.load().catch(() => {})
   }
   finally {
     deleting.value = false
@@ -72,6 +77,7 @@ async function confirm() {
   <ResponsiveDialog v-model:open="open" :title="`删除中转机 · ${relay?.name ?? ''}`" :width="600">
     <template v-if="relay">
       <div v-if="!started" class="grid gap-4">
+        <a-alert v-if="sshUsers.length" type="warning" show-icon :title="`「${sshUsers.join('、')}」正经由这台服务器连接`" description="请先在它们的「编辑登录信息」里修改「连接方式」，再删除这台。" />
         <template v-if="count > 0">
           <div class="text-body-sm">
             还有 <b>{{ count }}</b> 个节点经由这台中转机：
@@ -100,7 +106,7 @@ async function confirm() {
         <div v-else-if="relay.deployedAt" class="text-body-sm color-ant-warning -mt-2">
           不卸载的话，中转服务会继续在服务器上运行。
         </div>
-        <a-alert v-if="error" type="error" show-icon :title="error.error">
+        <a-alert v-if="error && !sshUsers.length" type="error" show-icon :title="error.error">
           <template v-if="error.code === 'relay_referenced'" #description>
             有设备、规则或设置直接把这台中转机当作出口，请先改掉它们，例如
             <router-link :to="{ name: 'rules' }" @click="open = false">

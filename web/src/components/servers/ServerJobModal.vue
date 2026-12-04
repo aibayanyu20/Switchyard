@@ -55,7 +55,7 @@ function onSucceeded(_j: RelayJob) {
         </a-alert>
         <div v-else class="grid gap-2 text-body-sm color-ant-text-secondary">
           <div>
-            面板会登录 <span class="mono">{{ server.sshUser }}@{{ server.host }}:{{ server.sshPort }}</span>，安装 sing-box 并启动服务。
+            面板会登录 <span class="mono">{{ server.sshUser }}@{{ server.host }}:{{ server.sshPort }}</span>{{ server.sshViaName ? `（经由 ${server.sshViaName} 连接）` : '' }}，安装 sing-box 并启动服务。
           </div>
           <div v-if="protocols">
             出口协议：{{ protocols }}。已有的密钥和节点保持不变，新协议会自动生成节点。

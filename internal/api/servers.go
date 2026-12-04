@@ -99,6 +99,12 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 			v.ViaRelayName = via.Name
 		}
 	}
+	if r.SSHViaID != nil {
+		v.SSHViaName = "#" + strconv.FormatInt(*r.SSHViaID, 10)
+		if via, err := s.st.GetRelay(context.Background(), *r.SSHViaID); err == nil {
+			v.SSHViaName = via.Name
+		}
+	}
 	var sec model.ServerSecrets
 	if len(r.InboundSecrets) > 0 {
 		sec, _ = s.sealer.OpenSecrets(r.ID, r.InboundSecrets)
@@ -502,7 +508,7 @@ func (s *Server) handleRealityCheck(w http.ResponseWriter, r *http.Request) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	t := relay.Target{Host: rl.Host, Port: rl.SSHPort, User: rl.SSHUser, AuthType: rl.AuthType}
-	res, err := relay.RealityCheck(pctx, s.dialer, t, creds, rl.HostKeyFingerprint, b.Targets)
+	res, err := relay.RealityCheck(pctx, s.dialerFor(ctx, rl), t, creds, rl.HostKeyFingerprint, b.Targets)
 	if err != nil {
 		body := relayErrBody(err, "")
 		body["error"] = relay.Redact(body["error"].(string), creds.Secrets()...)

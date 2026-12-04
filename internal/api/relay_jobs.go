@@ -225,7 +225,7 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 	}
 	req := relay.DeployRequest{Relay: rl, Credentials: creds, ListenPort: port, PortExplicit: explicit,
 		BinarySource: source, Mirror: st.GithubMirror, Owner: owner,
-		Cache: s.bin, Dialer: s.dialer, Now: s.now, Secrets: sec, Legacy: legacy}
+		Cache: s.bin, Dialer: s.dialerFor(ctx, rl), Now: s.now, Secrets: sec, Legacy: legacy}
 	if rl.ViaRelayID != nil {
 		if via, err := s.st.GetRelay(ctx, *rl.ViaRelayID); err == nil {
 			req.ViaRelayHost = via.DialAddress()
@@ -448,7 +448,7 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
-	req := relay.UninstallRequest{Relay: rl, Credentials: creds, Dialer: s.dialer, Owner: owner}
+	req := relay.UninstallRequest{Relay: rl, Credentials: creds, Dialer: s.dialerFor(ctx, rl), Owner: owner}
 	if err := s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: model.RelayDeploying}); err != nil {
 		s.writeStoreErr(w, err)
 		return

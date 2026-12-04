@@ -1,0 +1,42 @@
+<script setup lang="ts">
+import type { Relay } from '@/api/types'
+import { relayStatusMeta } from '@/utils/relay'
+import { hasRelayRole } from '@/utils/servers'
+
+/**
+ * 直接当出口 with a server in 「连接方式」: home cannot dial the new machine, so its nodes should go
+ * through that server as well (needs its relay role).
+ */
+defineProps<{
+  /** the server chosen in 连接方式 */
+  jump: Relay
+  /** 同时开启中转功能 is on */
+  alsoRelay?: boolean
+}>()
+const on = defineModel<boolean>({ required: true })
+</script>
+
+<template>
+  <div class="grid gap-1 text-caption">
+    <template v-if="hasRelayRole(jump)">
+      <a-checkbox v-model:checked="on">
+        上网流量也经由它中转（推荐）
+      </a-checkbox>
+      <div v-if="!on" class="text-sy-warn">
+        生成的节点会从家里直接连这台服务器，家里连不上它就用不了。
+      </div>
+      <div v-else-if="jump.status !== 'ready'" class="text-sy-warn">
+        「{{ jump.name }}」的中转现在是「{{ relayStatusMeta(jump.status).label }}」，等它正常运行后，这里的节点才能用。
+      </div>
+      <div v-else class="text-sy-faint">
+        生成的节点先连「{{ jump.name }}」，再由它连到这台服务器。订阅和分享链接里的节点不带中转，手机在国内直接用可能连不上。
+      </div>
+    </template>
+    <div v-else class="text-sy-warn">
+      「{{ jump.name }}」没有开启中转功能，生成的节点会从家里直接连这台服务器，可能用不了。请先到「{{ jump.name }}」的页面打开「中转功能」并重新部署，再回来添加。
+    </div>
+    <div v-if="alsoRelay" class="text-sy-warn">
+      你还选了「同时开启中转功能」：别的节点经由这台服务器时，仍然从家里直接连它，家里连不上就用不了。
+    </div>
+  </div>
+</template>

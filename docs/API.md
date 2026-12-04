@@ -1139,7 +1139,7 @@ kept 1 hour, at most 100), polled by the UI.
   touches the running config.
 
 Error codes (`code` of probe bodies, job `code`): `ssh_timeout`,
-`ssh_refused`, `ssh_dns`, `ssh_auth`, `key_invalid`, `key_encrypted`,
+`ssh_refused`, `ssh_dns`, `ssh_auth`, `ssh_via` (v0.27: the server in between, `sshViaId`, cannot be used), `key_invalid`, `key_encrypted`,
 `key_passphrase`, `host_key_mismatch`, `no_root`, `sudo_password`,
 `sudo_wrong`, `requiretty`, `no_systemd`, `unsupported_arch`,
 `unsupported_os`, `missing_tools`, `disk_full`, `port_busy`,
@@ -1869,6 +1869,8 @@ record may have both roles (`ss-in` stays the first inbound, byte-identical).
 | `inbounds` | InboundView[] | exit protocols (below) |
 | `viaRelayId` | int\|null | generated nodes dial through this relay record |
 | `viaRelayName` | string | its name |
+| `sshViaId` | int\|null | v0.27 连接方式: the SSH login (probe, deploy, uninstall, usage export, 下载订阅经由) goes through this server; see "Login through another server (v0.27)" |
+| `sshViaName` | string | its name |
 | `firewallAuto` | bool | open the ports in ufw/firewalld on deploy (default true) |
 | `exitAllowPrivate` | bool | default false: exit inbounds may not reach private/LAN IPs (server rule `{"inbound":["sy-*"],"ip_is_private":true,"action":"reject"}`) |
 | `exitDns` | string | v0.13 出口 DNS: resolver the exit uses for destinations. `""` (default) = the server's system resolver (`/etc/resolv.conf`); otherwise `1.1.1.1` (= udp), `udp://` `tcp://` `tls://` `quic://` `https://…/dns-query` `h3://…`, optional `:port`. A server addressed by name is bootstrapped by the system resolver. Rendered as sing-box `dns.servers` `exit-dns` + `dns.final` + `route.default_domain_resolver`; the private guard keeps resolving and rejecting private answers. Ignored on relay-only records; a change marks `pendingDeploy`. Invalid → 400 |
@@ -1987,6 +1989,19 @@ generated nodes and applies. `verify` dials every TCP port and runs a Clash
 delay test on each generated node (and `relay-N`). Result
 `DeployResult.inbounds:[{key,label,port,nodeId,tcpOk,delayMs,error}]`.
 Partial success = done/warn 「2/3 个协议可用」.
+
+**Login through another server (v0.27)** `sshViaId` is for a machine this host
+cannot reach, or whose name only resolves elsewhere. The panel logs in to that
+server with its saved login and opens the connection to `host:sshPort` from
+there, so that server resolves the name. Accepted by probe, POST and PUT
+(absent = keep, `null`/`0` = directly; changing it alone keeps the saved
+credentials and the trusted host key, which are always those of the machine
+itself). The server in between needs saved credentials and a confirmed host
+key, and is itself logged in to directly (one hop); otherwise 400. Deleting it
+is refused (409 `relay_referenced`). There is no fallback to a direct login.
+`sshViaId` does not change where the nodes' traffic goes: that is
+`viaRelayId`, usually the same server. With both set a deploy does not test
+the ports from this host, only the nodes through the relay.
 
 **NAT machines (v0.21)** `natPorts` non-empty: ports are never random and never
 a preset 443. A protocol or relay without a port gets an unused listed one (a
@@ -2777,6 +2792,11 @@ v0.21: `relays` gains `nat_ports TEXT NOT NULL DEFAULT '[]'` (`Relay.natPorts`,
 
 v0.25: new tables `request_log` and `request_ignored`; kv key `request_log`
 (settings). Backups carry the settings and the ignored sites, never the log.
+
+### Migration (user_version 20)
+
+v0.27: `relays` gains `ssh_via_id INTEGER` (`Relay.sshViaId`, NULL = log in
+directly). Backups carry it; older backups migrate with none.
 
 ## 待处理请求 (v0.25)
 

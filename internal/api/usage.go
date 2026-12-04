@@ -91,7 +91,7 @@ func (s *Server) pullUsage(ctx context.Context) []pullResult {
 			since = c.Cursor - 2*3600 // re-read the last hours: they were still growing
 		}
 		pctx, cancel := context.WithTimeout(ctx, usagePullTimeout)
-		lines, err := relay.PullUsage(pctx, s.dialer, r, creds, since)
+		lines, err := relay.PullUsage(pctx, s.dialerFor(ctx, r), r, creds, since)
 		cancel()
 		if err != nil {
 			var re *relay.Error

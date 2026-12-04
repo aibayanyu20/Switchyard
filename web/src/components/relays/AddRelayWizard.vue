@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import type { Relay, RelayCredentials, RelayProbeFail, RelayProbeOk } from '@/api/types'
+import type { Relay, RelayCredentials, RelayProbeOk } from '@/api/types'
 import type { SshForm } from '@/utils/relay'
+import type { ProbeFailure } from '@/utils/sshVia'
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { ApiError, relaysApi } from '@/api'
 import { useRelaysStore } from '@/stores/relays'
@@ -9,6 +10,7 @@ import NatMappings from '@/components/servers/NatMappings.vue'
 import WizardShell from '@/components/ui/WizardShell.vue'
 import { assignNatPorts, natPublic, natRelayProblem } from '@/utils/natPorts'
 import { credentialsOf, emptySshForm, natPortsOf, sshFormProblem } from '@/utils/relay'
+import { SSH_VIA_RELAY_NOTE, sshViaOffer } from '@/utils/sshVia'
 import RelayErrorAlert from './RelayErrorAlert.vue'
 import RelayJobPanel from './RelayJobPanel.vue'
 import WizardCheckStep from './WizardCheckStep.vue'
@@ -33,7 +35,7 @@ const STEP_NODES = 3
 const step = ref(STEP_SSH)
 const form = ref<SshForm>(emptySshForm())
 const probe = shallowRef<RelayProbeOk | null>(null)
-const probeError = shallowRef<RelayProbeFail | null>(null)
+const probeError = shallowRef<ProbeFailure | null>(null)
 const formProblem = ref('')
 const probing = ref(false)
 const relay = shallowRef<Relay | null>(null)
@@ -95,8 +97,9 @@ async function runProbe(retrust = false) {
     return
   probing.value = true
   probeError.value = null
+  const f = form.value
+  const via = f.sshViaId
   try {
-    const f = form.value
     const res = await relaysApi.probe({
       host: f.host.trim(),
       sshPort: f.sshPort,
@@ -104,6 +107,7 @@ async function runProbe(retrust = false) {
       authType: f.authType,
       credentials: credentialsOf(f),
       hostKeyFingerprint: '',
+      sshViaId: via || null,
       listenPort: natPort.value || (f.listenPort ?? relay.value?.listenPort ?? 0),
       ...(retrust ? { retrust: true } : {}),
     })
@@ -112,17 +116,24 @@ async function runProbe(retrust = false) {
       step.value = STEP_CHECK
     }
     else {
-      probeError.value = res
+      probeError.value = { ...res, via }
     }
   }
   catch (e) {
-    probeError.value = { ok: false, code: e instanceof ApiError ? e.code : '', error: e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e) }
+    probeError.value = { ok: false, code: e instanceof ApiError ? e.code : '', error: e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e), via }
   }
   finally {
     probing.value = false
   }
   if (probeError.value)
     void revealProbeError()
+}
+
+// 连不上 directly: offer one of 我的服务器 to connect through
+const viaOffer = computed(() => sshViaOffer(probeError.value, relaysStore.relays, { ...form.value, id: relay.value?.id }))
+function connectVia(id: number) {
+  form.value.sshViaId = id
+  void runProbe()
 }
 
 const blocked = computed(() => !!probe.value?.blockers.length)
@@ -145,6 +156,7 @@ async function trustAndDeploy() {
       hostKeyFingerprint: p.fingerprint,
       serverAddress: f.serverAddress.trim(),
       natPorts: natPorts.value,
+      sshViaId: f.sshViaId || null,
       enabled: true,
       saveCredentials: f.saveCredentials,
       ...(f.saveCredentials ? { credentials: c } : {}),
@@ -185,7 +197,13 @@ const title = computed(() => relay.value ? `添加中转机 · ${relay.value.nam
       <div class="text-body-sm text-sy-muted mb-4">
         填上你的 VPS 的 SSH 登录信息，面板会自动登录并装好中转服务。支持带 systemd 的 Linux（x86_64 / arm64）。
       </div>
-      <WizardSshStep v-model="form" :error-code="probeError?.code" @submit="runProbe()" />
+      <WizardSshStep v-model="form" :self-id="relay?.id" :error-code="probeError?.code" @submit="runProbe()">
+        <template v-if="form.sshViaId" #via>
+          <div class="text-caption text-sy-warn -mt-2 mb-5">
+            {{ SSH_VIA_RELAY_NOTE }}
+          </div>
+        </template>
+      </WizardSshStep>
       <a-alert v-if="formProblem" type="warning" show-icon :title="formProblem" class="mt-2" />
       <RelayErrorAlert
         v-if="probeError"
@@ -197,12 +215,25 @@ const title = computed(() => relay.value ? `添加中转机 · ${relay.value.nam
         :fingerprint="probeError.fingerprint"
         :expected-fingerprint="probeError.expectedFingerprint"
         :retrusting="probing"
+        :via="!!probeError.via"
         @retrust="runProbe(true)"
-      />
+      >
+        <template v-if="viaOffer" #default>
+          <div>
+            <a-button size="small" type="primary" :loading="probing" @click="connectVia(viaOffer.id)">
+              改为经由 {{ viaOffer.name }} 连接
+            </a-button>
+          </div>
+        </template>
+      </RelayErrorAlert>
     </template>
 
     <template v-else-if="step === STEP_CHECK && probe">
       <WizardCheckStep :probe="probe" />
+      <!-- again here: 「改为经由 X 连接」 comes straight to this step -->
+      <div v-if="form.sshViaId" class="text-caption text-sy-warn mt-4">
+        {{ SSH_VIA_RELAY_NOTE }}
+      </div>
       <div v-if="mappings.length" class="grid gap-2 mt-4">
         <div class="text-body font-500">
           先在服务商后台添加这个端口映射

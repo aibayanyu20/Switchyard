@@ -232,6 +232,13 @@ func natPortsText(r model.Relay) string {
 
 // OpenPortsHint tells the user what to open when r cannot be reached.
 func OpenPortsHint(r model.Relay) string {
+	if r.SSHViaID != nil && r.ViaRelayID == nil && r.IsExit() {
+		return "这台服务器是经由另一台连接的，本机多半直接连不上它：请在它的详情页「经过哪台中转」里选一台中转机"
+	}
+	if r.SSHViaID != nil && !r.IsExit() {
+		r.SSHViaID = nil
+		return "经由别的服务器只用于登录和安装，上网时仍然从家里直接连这台中转机：家里连不上它，它就不能当中转机。如果家里本来能连上它，" + OpenPortsHint(r)
+	}
 	if r.IsNAT() {
 		return "请到服务商后台的「端口映射 / NAT 转发」里确认这些映射都已添加：" + natPortsText(r)
 	}

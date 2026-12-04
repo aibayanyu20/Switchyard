@@ -49,6 +49,7 @@ type relayView struct {
 	Inbounds           []inboundView `json:"inbounds"`
 	PublicListenPort   int           `json:"publicListenPort"` // v0.21: the port clients dial for listenPort
 	ViaRelayName       string        `json:"viaRelayName"`
+	SSHViaName         string        `json:"sshViaName"` // v0.27: name of sshViaId
 	SecurityGroupPorts string        `json:"securityGroupPorts"`
 	GeneratedNodeCount int           `json:"generatedNodeCount"`
 }
@@ -158,6 +159,7 @@ type relayConnFields struct {
 	SSHUser  *string              `json:"sshUser"`
 	AuthType *model.RelayAuthType `json:"authType"`
 	Creds    *relay.Credentials   `json:"credentials"`
+	SSHVia   json.RawMessage      `json:"sshViaId"` // applySSHVia
 }
 
 // applyConn validates the present fields of f and copies them into r.
@@ -360,6 +362,17 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
 		writeProblems(w, "连接参数无效", p)
 		return
 	}
+	if b.SSHVia != nil {
+		all, err := s.st.ListRelays(ctx)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		if p := applySSHVia(b.SSHVia, &rl, all); p != nil {
+			writeProblems(w, "连接参数无效", p)
+			return
+		}
+	}
 	if b.RelayID > 0 && (b.Retrust || !sameEndpoint(rl, stored)) {
 		// Saved credentials are bound to the endpoint (and host key) they
 		// were saved for: never send them to a different or not-yet-trusted
@@ -417,8 +430,9 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	t := relay.Target{Host: rl.Host, Port: rl.SSHPort, User: rl.SSHUser, AuthType: rl.AuthType}
+	d := s.dialerFor(ctx, rl)
 	if server {
-		pr, rr, gotFP, err := relay.ProbeServerTarget(pctx, s.dialer, t, creds, fp, port, b.Ports, b.RealityTargets, owner, s.now())
+		pr, rr, gotFP, err := relay.ProbeServerTarget(pctx, d, t, creds, fp, port, b.Ports, b.RealityTargets, owner, s.now())
 		if err != nil {
 			body := relayErrBody(err, gotFP)
 			body["error"] = relay.Redact(body["error"].(string), creds.Secrets()...)
@@ -436,7 +450,7 @@ func (s *Server) handleProbeRelay(w http.ResponseWriter, r *http.Request) {
 			"system": pr, "blockers": pr.Blockers, "warnings": pr.Warnings, "ports": ports, "reality": rr})
 		return
 	}
-	pr, gotFP, err := relay.ProbeTarget(pctx, s.dialer, t, creds, fp, port, owner, s.now())
+	pr, gotFP, err := relay.ProbeTarget(pctx, d, t, creds, fp, port, owner, s.now())
 	if err != nil {
 		body := relayErrBody(err, gotFP)
 		body["error"] = relay.Redact(body["error"].(string), creds.Secrets()...)
@@ -549,6 +563,10 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 	in, err := s.snapshot(ctx)
 	if err != nil {
 		s.writeStoreErr(w, err)
+		return
+	}
+	if p := applySSHVia(b.SSHVia, &rl, in.Relays); p != nil {
+		writeProblems(w, "中转机参数无效", p)
 		return
 	}
 	if p := s.applyServerFields(b.serverFields, &rl, nil, in.Relays); p != nil {
@@ -675,6 +693,10 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	if p := applySSHVia(b.SSHVia, &rl, in.Relays); p != nil {
+		writeProblems(w, "中转机参数无效", p)
+		return
+	}
 	for i := range in.Relays {
 		if in.Relays[i].ID == id {
 			in.Relays[i] = rl
@@ -770,6 +792,11 @@ func relayDeleteConflict(w http.ResponseWriter, in snapshotLike, id int64, detac
 	if names := viaRelayUsers(in.relays, id); len(names) > 0 {
 		writeCode(w, http.StatusConflict, "relay_referenced",
 			fmt.Sprintf("中转机 %d 仍被引用：服务器 %s 经过它中转，请先修改「经过哪台中转」", id, strings.Join(names, ", ")), nil)
+		return true
+	}
+	if names := sshViaUsers(in.relays, id); len(names) > 0 {
+		writeCode(w, http.StatusConflict, "relay_referenced",
+			fmt.Sprintf("服务器 %d 仍被引用：服务器 %s 经由它连接，请先修改它们的「连接方式」", id, strings.Join(names, ", ")), nil)
 		return true
 	}
 	if via := nodesViaRelay(in.nodes, id); len(via) > 0 && !detach {

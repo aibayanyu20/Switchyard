@@ -98,6 +98,11 @@ func (s *Server) sshServerTunnel(ctx context.Context, rl model.Relay) (dialFunc,
 		return nil, nil, errors.New("保存的 SSH 凭据无法解密：" + err.Error())
 	}
 	t := relay.Target{Host: rl.Host, Port: rl.SSHPort, User: rl.SSHUser, AuthType: rl.AuthType}
+	if rl.SSHViaID != nil {
+		if t.Via, err = s.sshJump(ctx, *rl.SSHViaID); err != nil {
+			return nil, nil, err
+		}
+	}
 	tun, err := relay.DialTunnel(ctx, t, creds, rl.HostKeyFingerprint)
 	if err != nil {
 		return nil, nil, err

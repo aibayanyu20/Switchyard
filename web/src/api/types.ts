@@ -879,6 +879,11 @@ export interface Relay {
   natPorts?: NatPort[]
   /** the port clients dial for listenPort (the same one unless NAT) */
   publicListenPort?: number
+  // ---- v0.27 连接方式 ----
+  /** the SSH login goes through this server; null = directly (node traffic: viaRelayId) */
+  sshViaId?: number | null
+  /** '' = direct */
+  sshViaName?: string
 }
 
 /** One forwarded port of a NAT machine: clients dial `public`, the server listens on `local`. */
@@ -933,6 +938,8 @@ export interface RelayProbeRequest {
   ports?: ServerPortL4[]
   /** v0.9: Reality / ShadowTLS handshake sites to check from the server */
   realityTargets?: string[]
+  /** v0.27: absent = the stored choice, null = directly */
+  sshViaId?: number | null
 }
 
 export interface RelayProbeOk {
@@ -972,6 +979,8 @@ export interface RelayCreateInput {
   credentials?: RelayCredentials
   /** v0.21 NAT machine: forwarded ports ([] = normal) */
   natPorts?: NatPort[]
+  /** v0.27: log in through this server; null = directly */
+  sshViaId?: number | null
 }
 
 /** PUT /api/relays/{id}: every field optional (absent = keep); listenPort is not accepted */
@@ -988,6 +997,8 @@ export interface RelayUpdateInput {
   credentials?: RelayCredentials
   /** v0.21 NAT machine: forwarded ports ([] = normal) */
   natPorts?: NatPort[]
+  /** v0.27: log in through this server; null = directly */
+  sshViaId?: number | null
 }
 
 export type RelayBinarySource = 'auto' | 'local' | 'remote'

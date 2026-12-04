@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -21,6 +22,7 @@ import (
 const (
 	dialTimeout      = 10 * time.Second
 	handshakeTimeout = 20 * time.Second
+	viaDialTimeout   = 15 * time.Second
 	keepaliveEvery   = 15 * time.Second
 	privCheckTimeout = 30 * time.Second
 )
@@ -76,6 +78,80 @@ func mapDialErr(err error, t Target) *Error {
 		return newErr(CodeSSHRefused, "连接被拒绝：%s 上没有 SSH 服务", hp)
 	}
 	return newErr(CodeSSHTimeout, "连接超时：无法连到 %s（检查地址、SSH 端口和服务器防火墙）", hp)
+}
+
+// dialTarget opens the TCP connection to t, through t.Via when set.
+func dialTarget(ctx context.Context, t Target) (net.Conn, error) {
+	if t.Via == nil {
+		d := net.Dialer{Timeout: dialTimeout}
+		conn, err := d.DialContext(ctx, "tcp", hostPort(t))
+		if err != nil {
+			return nil, mapDialErr(err, t)
+		}
+		return conn, nil
+	}
+	tun, err := DialTunnel(ctx, t.Via.Target, t.Via.Credentials, t.Via.Fingerprint)
+	if err != nil {
+		return nil, viaErr(err, t.Via.Name)
+	}
+	dctx, cancel := context.WithTimeout(ctx, viaDialTimeout)
+	defer cancel()
+	conn, err := tun.DialContext(dctx, "tcp", hostPort(t))
+	if err != nil {
+		tun.Close()
+		return nil, mapViaDialErr(err, t)
+	}
+	return &viaConn{Conn: conn, tun: tun}, nil
+}
+
+// viaConn closes the tunnel it runs through with it.
+type viaConn struct {
+	net.Conn
+	tun *Tunnel
+}
+
+func (c *viaConn) Close() error {
+	err := c.Conn.Close()
+	c.tun.Close()
+	return err
+}
+
+// viaErr is a failed login to the server in between. It has its own code:
+// the others are about the login (or host key) of the server asked for.
+func viaErr(err error, name string) *Error {
+	var e *Error
+	if !errors.As(err, &e) {
+		return newErr(CodeSSHVia, "登录不了「%s」：%s", name, truncate(err.Error(), 200))
+	}
+	switch e.Code {
+	case CodeCanceled:
+		return e
+	case CodeHostKeyMismatch:
+		return newErr(CodeSSHVia, "登录不了「%s」：它的主机指纹变了，请先到它的「编辑」里重新信任", name)
+	}
+	return newErr(CodeSSHVia, "登录不了「%s」：%s", name, e.Msg)
+}
+
+// mapViaDialErr maps a TCP dial the server in between made. OpenSSH sends
+// the resolver's or the system's error text.
+func mapViaDialErr(err error, t Target) *Error {
+	name, hp := t.Via.Name, hostPort(t)
+	var oe *ssh.OpenChannelError
+	if errors.As(err, &oe) {
+		low := strings.ToLower(oe.Message)
+		has := func(subs ...string) bool {
+			return slices.ContainsFunc(subs, func(s string) bool { return strings.Contains(low, s) })
+		}
+		switch {
+		case oe.Reason == ssh.Prohibited:
+			return newErr(CodeSSHVia, "「%s」不允许经由它连接别的服务器：请在它的 /etc/ssh/sshd_config 里把 AllowTcpForwarding 设为 yes，再重启 SSH 服务", name)
+		case has("refused"):
+			return newErr(CodeSSHRefused, "「%s」连接 %s 被拒绝：那里没有 SSH 服务", name, hp)
+		case has("not known", "name resolution", "no address", "unknown host", "no such host", "name does not resolve", "non-recoverable"):
+			return newErr(CodeSSHDNS, "「%s」也解析不了主机名 %s", name, t.Host)
+		}
+	}
+	return newErr(CodeSSHTimeout, "「%s」连不上 %s（检查地址、SSH 端口和服务器防火墙）", name, hp)
 }
 
 func mismatchErr(got, want string) *Error {
@@ -169,20 +245,22 @@ func sshConnect(ctx context.Context, t Target, c Credentials, wantFP string) (*s
 		},
 	}
 	addr := hostPort(t)
-	d := net.Dialer{Timeout: dialTimeout}
-	dctx, cancel := context.WithTimeout(ctx, dialTimeout)
-	conn, err := d.DialContext(dctx, "tcp", addr)
-	cancel()
+	conn, err := dialTarget(ctx, t)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, "", newErr(CodeCanceled, "已取消")
 		}
-		return nil, "", mapDialErr(err, t)
+		return nil, "", err
 	}
-	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	// Not a conn deadline: a connection through another server has none.
+	hctx, hcancel := context.WithTimeout(ctx, handshakeTimeout)
+	stop := context.AfterFunc(hctx, func() { conn.Close() })
 	cc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
-	stop()
+	if !stop() && err == nil {
+		err = hctx.Err()
+	}
+	timedOut := errors.Is(hctx.Err(), context.DeadlineExceeded)
+	hcancel()
 	if err != nil {
 		conn.Close()
 		switch {
@@ -192,12 +270,11 @@ func sshConnect(ctx context.Context, t Target, c Credentials, wantFP string) (*s
 			return nil, seen, newErr(CodeCanceled, "已取消")
 		case strings.Contains(err.Error(), "unable to authenticate"), strings.Contains(err.Error(), "no supported methods remain"):
 			return nil, seen, newErr(CodeSSHAuth, "登录失败：用户名或密码/私钥不正确")
-		case isTimeout(err):
+		case timedOut, isTimeout(err):
 			return nil, seen, newErr(CodeSSHTimeout, "连接超时：无法连到 %s（检查地址、SSH 端口和服务器防火墙）", addr)
 		}
 		return nil, seen, newErr(CodeSSHTimeout, "SSH 握手失败：%s（检查地址和 SSH 端口）", truncate(err.Error(), 200))
 	}
-	_ = conn.SetDeadline(time.Time{})
 	return ssh.NewClient(cc, chans, reqs), seen, nil
 }
 

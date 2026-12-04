@@ -5,11 +5,12 @@ import NatPortsField from '@/components/servers/NatPortsField.vue'
 import AdvancedSection from '@/components/ui/AdvancedSection.vue'
 import { feedback } from '@/utils/feedback'
 import { validateListenPort, validateServerAddress, validateSshHost, validateSshPort, validateSshUser } from '@/utils/relay'
+import SshViaSelect from './SshViaSelect.vue'
 
 /**
  * Step 1 of 添加中转机: SSH login details (v0.8 order: 名称 → 服务器地址 | SSH 端口 → 用户名 →
  * 登录方式 → secret; sudo 密码 / 入口地址 / 中转端口 under 高级). Credentials live only in the
- * parent's component state.
+ * parent's component state. Slot `via`: below 「连接方式」.
  */
 const props = withDefaults(defineProps<{
   /** last probe error code: key_encrypted focuses 私钥密码, sudo_* opens 高级 and focuses sudo */
@@ -18,6 +19,8 @@ const props = withDefaults(defineProps<{
   credentialsOnly?: boolean
   /** show the 保存凭据 checkbox */
   showSave?: boolean
+  /** the record of this machine, when it exists already (left out of 连接方式) */
+  selfId?: number
 }>(), { errorCode: '', credentialsOnly: false, showSave: true })
 const model = defineModel<SshForm>({ required: true })
 const emit = defineEmits<{ submit: [] }>()
@@ -127,6 +130,8 @@ const sudoInvalid = computed(() => props.errorCode === 'sudo_password' || props.
           <a-input-number v-model:value="model.sshPort" :min="1" :max="65535" :precision="0" class="w-full!" />
         </a-form-item>
       </div>
+      <SshViaSelect v-model:value="model.sshViaId" :self="{ id: selfId, host: model.host, sshPort: model.sshPort }" />
+      <slot name="via" />
       <NatPortsField v-model:nat="model.nat" v-model:text="model.natText" :ssh-port="model.sshPort" :touched="touched.host" class="mb-5" />
       <a-form-item label="用户名" :validate-status="userErr ? 'error' : undefined" :help="userErr || undefined">
         <a-input v-model:value="model.sshUser" class="mono" placeholder="root" />

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useRelaysStore } from '@/stores/relays'
 import { formatFingerprint, relayErrorHelp } from '@/utils/relay'
 import { serverErrorHelp } from '@/utils/servers'
 
@@ -11,10 +12,16 @@ const props = defineProps<{
   fingerprint?: string
   expectedFingerprint?: string
   retrusting?: boolean
+  /** the login went through another server (连接方式) */
+  via?: boolean
+  /** the record of the machine, when it exists already */
+  selfId?: number
 }>()
 const emit = defineEmits<{ retrust: [] }>()
 
-const help = computed(() => relayErrorHelp(props.code) || serverErrorHelp(props.code))
+const relays = useRelaysStore()
+const canVia = computed(() => relays.relays.some(r => r.id !== props.selfId))
+const help = computed(() => relayErrorHelp(props.code, props.via, canVia.value) || serverErrorHelp(props.code))
 const mismatch = computed(() => props.code === 'host_key_mismatch')
 </script>
 

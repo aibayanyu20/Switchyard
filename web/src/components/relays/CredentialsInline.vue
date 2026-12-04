@@ -46,7 +46,7 @@ function submit() {
     </div>
     <div class="text-body-sm text-sy-muted mb-3">
       {{ intro }}<template v-if="relay">
-        登录 <span class="mono break-all">{{ relay.sshUser }}@{{ relay.host }}:{{ relay.sshPort }}</span>
+        登录 <span class="mono break-all">{{ relay.sshUser }}@{{ relay.host }}:{{ relay.sshPort }}</span>{{ relay.sshViaName ? `（经由 ${relay.sshViaName} 连接）` : '' }}
       </template>
     </div>
     <a-alert v-if="error" type="error" show-icon :title="error" class="mb-3" />

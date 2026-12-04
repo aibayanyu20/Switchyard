@@ -26,6 +26,8 @@
 #   8.   中转 + 出口: CTRL leaves the abroad network, RELAY is deployed in the
 #        same run, EXIT gets viaRelayId=RELAY: nodes detour relay-N and still
 #        reach WEB from EXIT; the topology shows the chain
+#   8b.  连接方式: FAR (10.233.2.22, abroad only, name only known there) is
+#        probed, deployed, used and uninstalled through RELAY (sshViaId)
 #   9.   no secret (uuids, passwords, reality private key, cert key, ss keys)
 #        in the panel log or any job JSON
 #   10.  uninstall + removeRecord refused while a device uses a node; after
@@ -54,6 +56,7 @@ CTRL_ABROAD_IP="10.233.2.30"
 EXIT_IP="10.233.2.20"
 RELAY_HOME_IP="10.233.1.21"
 RELAY_ABROAD_IP="10.233.2.21"
+FAR_IP="10.233.2.22"
 WEB_IP="10.233.2.40"
 REALITY_IP="10.233.2.41"
 PANEL_HOST_PORT="${E2E_PANEL_PORT:-56891}"
@@ -80,7 +83,7 @@ WORK=""
 cleanup() {
 	local rc=$?
 	if [ "${E2E_KEEP:-0}" != 1 ]; then
-		docker rm -f "${NAME}-ctrl" "${NAME}-exit" "${NAME}-relay" "${NAME}-web" "${NAME}-reality" >/dev/null 2>&1 || true
+		docker rm -f "${NAME}-ctrl" "${NAME}-far" "${NAME}-exit" "${NAME}-relay" "${NAME}-web" "${NAME}-reality" >/dev/null 2>&1 || true
 		for n in "$NET_HOME" "$NET_ABROAD" "$NET_PUB"; do docker network rm "$n" >/dev/null 2>&1 || true; done
 		[ -n "$WORK" ] && rm -rf -- "$WORK"
 	else
@@ -260,6 +263,8 @@ docker run -d --name "${NAME}-reality" --network "$NET_ABROAD" --ip "$REALITY_IP
 	-v "$WORK:/e2e:ro" "$TOOL_IMAGE" sing-box run -c /e2e/tls.json >/dev/null
 docker run -d --name "${NAME}-exit" --network "$NET_ABROAD" --ip "$EXIT_IP" \
 	--privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock "$EXIT_IMAGE" >/dev/null
+docker run -d --name "${NAME}-far" --network "$NET_ABROAD" --ip "$FAR_IP" --network-alias far.e2e.test \
+	--privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock "$TARGET_IMAGE" >/dev/null
 docker create --name "${NAME}-relay" --network "$NET_HOME" --ip "$RELAY_HOME_IP" \
 	--privileged --cgroupns=host --tmpfs /run --tmpfs /run/lock "$TARGET_IMAGE" >/dev/null
 docker network connect --ip "$RELAY_ABROAD_IP" "$NET_ABROAD" "${NAME}-relay"
@@ -333,7 +338,7 @@ for _ in $(seq 1 60); do
 done
 docker exec "${NAME}-ctrl" curl -fsS -m 2 "http://127.0.0.1:8880/api/auth/state" >/dev/null 2>&1 ||
 	{ docker logs "${NAME}-ctrl" | tail -20; die "panel did not come up"; }
-for c in exit relay; do
+for c in exit relay far; do
 	for _ in $(seq 1 60); do
 		on "$c" 'systemctl is-active --quiet ssh' 2>/dev/null && break
 		sleep 0.5
@@ -618,6 +623,57 @@ topo="$(api GET /topology)"
 check "topology: relay lists the chained generated node" [ "$(printf '%s' "$topo" | jqr "[.relays[] | select(.id==${RELAY_ID}) | .nodeIds | index($(node_of vless-reality)) != null] | .[0]")" = true ]
 [ "$(printf '%s' "$topo" | jqr "[.relays[] | select(.id==${RELAY_ID}) | .nodeIds | index($(node_of vless-reality)) != null] | .[0]")" = true ] ||
 	printf '%s' "$topo" | jqr -c '.relays' | head -c 1500
+
+# ---- 8b. 连接方式 ----------------------------------------------------------------------------------
+info "8b. 连接方式: FAR only resolves and answers at RELAY"
+NATP='[{"public":30443,"local":30443},{"public":30444,"local":30444}]'
+far_probe() { api POST /servers/probe "{\"host\":\"far.e2e.test\",\"credentials\":{\"password\":\"${1}\"},\"roleRelay\":false,\"ports\":[{\"port\":30443,\"tcp\":true,\"udp\":true}]${2:-}}"; }
+# the containers share the host keys of the image
+on far 'rm -f /etc/ssh/ssh_host_*key* && ssh-keygen -A >/dev/null && systemctl restart ssh'
+check "FAR directly: ssh_dns" [ "$(far_probe "$SSH_PW" | jqr .code)" = ssh_dns ]
+got="$(api POST /servers/probe "{\"host\":\"far.e2e.test\",\"credentials\":{\"password\":\"x\"},\"sshViaId\":${RELAY_ID}}" | jqr '.problems | join(",")')"
+check "RELAY without saved credentials is refused (${got})" grep -q '没有保存 SSH 凭据' <<<"$got"
+api PUT "/servers/${RELAY_ID}" "{\"saveCredentials\":true,\"credentials\":{\"password\":\"${SSH_PW}\"}}" >/dev/null
+VIA=",\"sshViaId\":${RELAY_ID}"
+pr="$(far_probe "$SSH_PW" "$VIA")"
+FFP="$(printf '%s' "$pr" | jqr .fingerprint)"
+check "FAR through RELAY: probe ok" [ "$(printf '%s' "$pr" | jqr .ok)" = true ]
+[ "$(printf '%s' "$pr" | jqr .ok)" = true ] || printf '%s\n' "$pr"
+fps() { on "$1" 'for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done' | awk '{print $2}'; }
+check "the fingerprint is FAR's own" grep -qxF -- "$FFP" <<<"$(fps far)"
+check "and none of RELAY's" [ -z "$(fps relay | grep -xF -- "$FFP")" ]
+check "wrong password for FAR: ssh_auth" [ "$(far_probe nope "$VIA" | jqr .code)" = ssh_auth ]
+for x in "far.e2e.test:2222 ssh_refused" "nowhere.e2e.test:22 ssh_dns" "10.233.2.199:22 ssh_timeout"; do
+	hp="${x% *}"
+	pj="$(api POST /servers/probe "{\"host\":\"${hp%:*}\",\"sshPort\":${hp#*:},\"credentials\":{\"password\":\"x\"}${VIA}}")"
+	check "${hp} through RELAY: ${x#* } ($(printf '%s' "$pj" | jqr .error))" [ "$(printf '%s' "$pj" | jqr .code)" = "${x#* }" ]
+done
+on relay "echo 'AllowTcpForwarding no' >/etc/ssh/sshd_config.d/00-e2e.conf && systemctl restart ssh"
+pj="$(far_probe "$SSH_PW" "$VIA")"
+check "RELAY forbids forwarding: ssh_via ($(printf '%s' "$pj" | jqr .error))" [ "$(printf '%s' "$pj" | jqr .code)" = ssh_via ]
+on relay "rm /etc/ssh/sshd_config.d/00-e2e.conf && systemctl restart ssh"
+cr="$(api POST /servers "{\"name\":\"NAT\",\"host\":\"far.e2e.test\",\"hostKeyFingerprint\":\"${FFP}\",\"roleRelay\":false,\"exitAllowPrivate\":true,\"natPorts\":${NATP},\"viaRelayId\":${RELAY_ID}${VIA},\"inbounds\":[{\"catalogId\":\"vless-reality\",\"realityTarget\":\"reality.e2e.test\"},{\"catalogId\":\"hysteria2\"}]}")"
+FAR_ID="$(printf '%s' "$cr" | jqr .server.id)"
+[ "$FAR_ID" != null ] || printf '%s\n' "$cr"
+job="$(deploy "$FAR_ID")" || true
+check "FAR deployed through RELAY" [ "$(printf '%s' "$job" | jqr .job.status)" = succeeded ]
+[ "$(printf '%s' "$job" | jqr '[.job.status, (.job.steps[] | select(.id=="verify") | .status)] | join(",")')" = succeeded,done ] || show_job "$job"
+for id in $(api GET "/servers/${FAR_ID}" | jqr '.server.inbounds[].nodeId'); do
+	set_device "node:${id}"
+	got="$(through http://web/)"
+	check "node ${id} of FAR exits at FAR (${got:-nothing})" [ "$got" = "$FAR_IP" ]
+done
+set_device direct
+code="$(api_code DELETE "/servers/${RELAY_ID}?detach=1")"
+check "RELAY cannot be deleted while FAR needs it (${code})" [ "$code" = 409 ]
+uj="$(api POST "/servers/${FAR_ID}/uninstall" "{\"credentials\":{\"password\":\"${SSH_PW}\"},\"removeRecord\":true}")"
+check "FAR uninstalled through RELAY" [ "$(wait_job "$(printf '%s' "$uj" | jqr .job.id)" 120 | jqr .job.status)" = succeeded ]
+for _ in $(seq 1 10); do
+	left="$(on relay "ss -Htn state established '( sport = :22 )' | wc -l" | tr -d ' ')"
+	[ "$left" = 0 ] && break
+	sleep 1
+done
+check "no SSH connection to RELAY stays open (${left})" [ "$left" = 0 ]
 docker network connect --ip "$CTRL_ABROAD_IP" "$NET_ABROAD" "${NAME}-ctrl"
 
 # ---- 9. secrets ----------------------------------------------------------------------------------

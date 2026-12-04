@@ -368,7 +368,7 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	l, err := relay.DetectLegacy(ctx, s.dialer, rl, creds)
+	l, err := relay.DetectLegacy(ctx, s.dialerFor(ctx, rl), rl, creds)
 	if err != nil {
 		writeRelayErr(w, err)
 		return

@@ -2,6 +2,7 @@
 import type { InboundInput, Relay, RelayCredentials, RelayJob, RelayProbeFail, RelayProbeOk, DeployResult, ServerInfo } from '@/api/types'
 import type { ServerMode } from '@/utils/servers'
 import type { SshForm } from '@/utils/relay'
+import type { ProbeFailure } from '@/utils/sshVia'
 import type { RealityCheckFn } from './types'
 import { CheckCircleFilled } from '@antdv-next/icons'
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from 'vue'
@@ -35,6 +36,7 @@ import {
   specFromEntry,
   specProblems,
 } from '@/utils/servers'
+import { sameMachine, SSH_VIA_RELAY_NOTE, sshViaOffer, sshViaUnreachable } from '@/utils/sshVia'
 import GeneratedNodesList from './GeneratedNodesList.vue'
 import NatMappings from './NatMappings.vue'
 import PortFirewallStep from './PortFirewallStep.vue'
@@ -42,6 +44,7 @@ import ProtocolPicker from './ProtocolPicker.vue'
 import ServerInfoForm from './ServerInfoForm.vue'
 import DefaultExitPanel from './DefaultExitPanel.vue'
 import ShareNodePanel from './ShareNodePanel.vue'
+import ViaTrafficField from './ViaTrafficField.vue'
 
 /**
  * 添加我的服务器 (v0.9): 用途 → 登录服务器 → 检查服务器 → 选择协议 → 端口与防火墙
@@ -84,20 +87,24 @@ const form = ref<SshForm>(emptySshForm())
 const infoForm = ref<ServerInfo>(emptyServerInfo())
 const formProblem = ref('')
 const probe = shallowRef<RelayProbeOk | null>(null)
-const probeError = shallowRef<RelayProbeFail | null>(null)
+const probeError = shallowRef<ProbeFailure | null>(null)
 const probing = ref(false)
 const specs = ref<Record<string, InboundInput>>({})
 const firewallAuto = ref(true)
 const exitAllowPrivate = ref(false)
 const lastProbedPorts = ref('')
+/** mode exit with a server in 连接方式: the nodes go through it too */
+const trafficVia = ref(true)
 
 // ---- 中转入口 (mode chain) ----
 const entryKind = ref<'existing' | 'new'>('existing')
 const viaRelayId = ref<number | undefined>()
+/** the entry preselected from 连接方式 (a different viaRelayId = picked by the user) */
+const autoEntry = ref<number | undefined>()
 const relayForm = ref<SshForm>(emptySshForm())
 const relayFormProblem = ref('')
 const relayProbe = shallowRef<RelayProbeOk | null>(null)
-const relayProbeError = shallowRef<RelayProbeFail | null>(null)
+const relayProbeError = shallowRef<ProbeFailure | null>(null)
 const relayProbing = ref(false)
 
 // ---- records / deploy ----
@@ -136,8 +143,10 @@ function reset() {
   firewallAuto.value = true
   exitAllowPrivate.value = false
   lastProbedPorts.value = ''
+  trafficVia.value = true
   entryKind.value = 'existing'
   viaRelayId.value = undefined
+  autoEntry.value = undefined
   relayForm.value = { ...emptySshForm(), saveCredentials: true }
   relayFormProblem.value = ''
   relayProbe.value = null
@@ -242,9 +251,22 @@ watch(relayChoices, (list) => {
     entryKind.value = 'new'
 }, { immediate: true })
 
+// ---- 连接方式: the server the exit is logged in to through ----
+const jump = computed(() => relaysStore.byId(form.value.sshViaId))
+/** mode exit: the relay the generated nodes go through (home cannot dial this machine itself) */
+const jumpRelayId = computed(() => (jump.value && hasRelayRole(jump.value) && trafficVia.value ? jump.value.id : null))
+/** mode chain: that server is also the likely entry, unless the user picked one */
+function preselectEntry() {
+  if (viaRelayId.value !== autoEntry.value)
+    return
+  const id = relayChoices.value.find(r => r.id === form.value.sshViaId)?.id
+  if (id && id !== autoEntry.value && !relayForm.value.host.trim())
+    entryKind.value = 'existing'
+  viaRelayId.value = autoEntry.value = id
+}
+
 // ---- same host as an existing record of this panel (one switchyard-relay service per host) ----
-const sameHost = (r: Pick<Relay, 'host' | 'sshPort'>, f: SshForm) => r.host.trim().toLowerCase() === f.host.trim().toLowerCase() && r.sshPort === f.sshPort
-const existing = computed(() => relaysStore.relays.find(r => r.id !== exitServer.value?.id && sameHost(r, form.value)) ?? null)
+const existing = computed(() => relaysStore.relays.find(r => r.id !== exitServer.value?.id && sameMachine(r, form.value)) ?? null)
 const existingRole = computed(() => (existing.value && isExitServer(existing.value) ? '出口服务器' : '中转机'))
 watch(() => `${form.value.host}|${form.value.sshPort}`, () => {
   overrideExisting.value = false
@@ -299,6 +321,7 @@ function sshBody(f: SshForm) {
     authType: f.authType,
     credentials: credentialsOf(f),
     hostKeyFingerprint: '',
+    sshViaId: f.sshViaId || null,
   }
 }
 function portsKey() {
@@ -332,6 +355,7 @@ async function runProbe(retrust = false, quiet = false): Promise<boolean> {
   if (!quiet)
     probeError.value = null
   let ok = false
+  const via = form.value.sshViaId
   try {
     const res = await serversApi.probe({
       ...sshBody(form.value),
@@ -347,12 +371,12 @@ async function runProbe(retrust = false, quiet = false): Promise<boolean> {
       ok = true
     }
     else if (!quiet) {
-      probeError.value = res
+      probeError.value = { ...res, via }
     }
   }
   catch (e) {
     if (!quiet)
-      probeError.value = toFail(e)
+      probeError.value = { ...toFail(e), via }
   }
   finally {
     probing.value = false
@@ -365,6 +389,13 @@ async function runProbe(retrust = false, quiet = false): Promise<boolean> {
 async function submitSsh(retrust = false) {
   if (await runProbe(retrust))
     stepKey.value = 'check'
+}
+
+// 连不上 directly: offer one of 我的服务器 to connect through
+const viaOffer = computed(() => sshViaOffer(probeError.value, relaysStore.relays, { ...form.value, id: exitServer.value?.id }))
+function connectVia(id: number) {
+  form.value.sshViaId = id
+  void submitSsh()
 }
 
 const checkReality: RealityCheckFn = async (host) => {
@@ -392,18 +423,25 @@ async function runRelayProbe(retrust = false) {
   relayProbing.value = true
   relayProbeError.value = null
   relayProbe.value = null
+  const via = relayForm.value.sshViaId
   try {
     const res = await relaysApi.probe({ ...sshBody(relayForm.value), listenPort: entryPort.value, ...(retrust ? { retrust: true } : {}) })
     if (res.ok)
       relayProbe.value = res
-    else relayProbeError.value = res
+    else relayProbeError.value = { ...res, via }
   }
   catch (e) {
-    relayProbeError.value = toFail(e)
+    relayProbeError.value = { ...toFail(e), via }
   }
   finally {
     relayProbing.value = false
   }
+}
+
+const relayViaOffer = computed(() => sshViaOffer(relayProbeError.value, relaysStore.relays, { ...relayForm.value, id: savedEntry.value?.id }))
+function connectRelayVia(id: number) {
+  relayForm.value.sshViaId = id
+  void runRelayProbe()
 }
 
 // ---- step gates ----
@@ -426,6 +464,8 @@ const entryReady = computed(() => entryKind.value === 'existing' ? !!viaRelayId.
 watch(stepKey, (k) => {
   if (k === 'ports')
     fillNatPorts()
+  if (k === 'entry')
+    preselectEntry()
   // entering 端口与防火墙: re-check the chosen ports when they changed since the last probe
   if (k === 'ports' && probe.value && portsKey() !== lastProbedPorts.value)
     void runProbe(false, true)
@@ -455,7 +495,7 @@ async function createAndDeploy() {
   saveError.value = null
   try {
     // 1. the new entry relay (mode chain)
-    let via: number | null = null
+    let via = mode.value === 'exit' ? jumpRelayId.value : null
     if (mode.value === 'chain') {
       if (entryKind.value === 'new') {
         const rp = relayProbe.value!
@@ -472,6 +512,7 @@ async function createAndDeploy() {
           hostKeyFingerprint: rp.fingerprint,
           serverAddress: rf.serverAddress.trim(),
           natPorts: natPortsOf(rf),
+          sshViaId: rf.sshViaId || null,
           enabled: true,
           saveCredentials: rf.saveCredentials,
           ...(rf.saveCredentials ? { credentials: rc } : {}),
@@ -498,6 +539,7 @@ async function createAndDeploy() {
       hostKeyFingerprint: p.fingerprint,
       serverAddress: f.serverAddress.trim(),
       natPorts: natPorts.value,
+      sshViaId: f.sshViaId || null,
       enabled: true,
       saveCredentials: f.saveCredentials,
       ...(f.saveCredentials ? { credentials: c } : {}),
@@ -590,6 +632,8 @@ async function retestExit() {
 
 // ---- 完成 ----
 // v0.18: share and 设为默认出口 are shown inline on this step (no modal on top of the wizard)
+/** 连接方式 is another server: why home cannot reach this one ('' = the usual advice) */
+const viaAdvice = computed(() => (liveExit.value ? sshViaUnreachable(liveExit.value, relaysStore.byId(liveExit.value.sshViaId ?? 0)) : ''))
 const generatedIds = computed(() => (liveExit.value?.inbounds ?? []).map(i => i.nodeId).filter((x): x is number => !!x))
 const shareChoices = computed(() => (liveExit.value?.inbounds ?? []).filter(i => !!i.nodeId).map(i => ({
   value: i.nodeId!,
@@ -655,7 +699,11 @@ const WIDTH = 820
       <div class="text-body-sm text-sy-muted mb-4">
         填你买的 VPS 的 IP 和 root 密码（或密钥）。只用于安装和管理服务，默认不保存；勾选「保存凭据」后加密保存在本机。支持带 systemd 的 Linux（x86_64 / arm64）。
       </div>
-      <WizardSshStep ref="sshStep" v-model="form" :error-code="probeError?.code" @submit="submitSsh()" />
+      <WizardSshStep ref="sshStep" v-model="form" :self-id="exitServer?.id" :error-code="probeError?.code" @submit="submitSsh()">
+        <template v-if="jump && mode === 'exit'" #via>
+          <ViaTrafficField v-model="trafficVia" :jump="jump" :also-relay="alsoRelay" class="-mt-2 mb-5" />
+        </template>
+      </WizardSshStep>
       <AdvancedSection storage-key="server-info" title="购买与到期（可选）" class="mt-3">
         <div class="text-caption text-sy-muted mb-3">
           记下服务商、费用、到期日期和续费网址，到期前会提醒你。以后也可以在服务器详情里改。
@@ -673,8 +721,17 @@ const WIDTH = 820
         :fingerprint="probeError.fingerprint"
         :expected-fingerprint="probeError.expectedFingerprint"
         :retrusting="probing"
+        :via="!!probeError.via"
         @retrust="submitSsh(true)"
-      />
+      >
+        <template v-if="viaOffer" #default>
+          <div>
+            <a-button size="small" type="primary" :loading="probing" @click="connectVia(viaOffer.id)">
+              改为经由 {{ viaOffer.name }} 连接
+            </a-button>
+          </div>
+        </template>
+      </RelayErrorAlert>
     </template>
 
     <!-- 3. 检查服务器 -->
@@ -708,6 +765,8 @@ const WIDTH = 820
           </div>
         </div>
       </WizardCheckStep>
+      <!-- again here: 「改为经由 X 连接」 comes straight to this step -->
+      <ViaTrafficField v-if="jump && mode === 'exit'" v-model="trafficVia" :jump="jump" :also-relay="alsoRelay" class="mt-4" />
     </template>
 
     <!-- 4. 选择协议 -->
@@ -784,7 +843,13 @@ const WIDTH = 820
           </a-radio>
           <div v-if="entryKind === 'new'" class="mt-3">
             <template v-if="!relayProbe">
-              <WizardSshStep ref="relaySshStep" v-model="relayForm" :error-code="relayProbeError?.code" @submit="runRelayProbe()" />
+              <WizardSshStep ref="relaySshStep" v-model="relayForm" :self-id="savedEntry?.id" :error-code="relayProbeError?.code" @submit="runRelayProbe()">
+                <template v-if="relayForm.sshViaId" #via>
+                  <div class="text-caption text-sy-warn -mt-2 mb-5">
+                    {{ SSH_VIA_RELAY_NOTE }}
+                  </div>
+                </template>
+              </WizardSshStep>
               <a-alert v-if="relayFormProblem" type="warning" show-icon :title="relayFormProblem" class="mt-2" />
               <RelayErrorAlert
                 v-if="relayProbeError"
@@ -795,8 +860,17 @@ const WIDTH = 820
                 :fingerprint="relayProbeError.fingerprint"
                 :expected-fingerprint="relayProbeError.expectedFingerprint"
                 :retrusting="relayProbing"
+                :via="!!relayProbeError.via"
                 @retrust="runRelayProbe(true)"
-              />
+              >
+                <template v-if="relayViaOffer" #default>
+                  <div>
+                    <a-button size="small" type="primary" :loading="relayProbing" @click="connectRelayVia(relayViaOffer.id)">
+                      改为经由 {{ relayViaOffer.name }} 连接
+                    </a-button>
+                  </div>
+                </template>
+              </RelayErrorAlert>
               <div class="flex justify-end mt-2">
                 <a-button type="primary" :loading="relayProbing" @click="runRelayProbe()">
                   连接中转机
@@ -805,6 +879,9 @@ const WIDTH = 820
             </template>
             <template v-else>
               <WizardCheckStep :probe="relayProbe" />
+              <div v-if="relayForm.sshViaId" class="text-caption text-sy-warn mt-3">
+                {{ SSH_VIA_RELAY_NOTE }}
+              </div>
               <div v-if="relayMappings.length" class="grid gap-2 mt-3">
                 <div class="text-body font-500">
                   在服务商后台添加这个端口映射
@@ -851,6 +928,8 @@ const WIDTH = 820
             :relay="liveRelay"
             :credentials="relayCreds"
             auto-start
+            show-back
+            @back="stepKey = 'entry'"
             @ready="relayReady = true"
           />
         </section>
@@ -887,7 +966,8 @@ const WIDTH = 820
           </template>
           <template #description>
             <div class="grid gap-2 text-body-sm">
-              <template v-if="liveExit.natPorts?.length">
+              <span v-if="viaAdvice">{{ viaAdvice }}</span>
+              <template v-else-if="liveExit.natPorts?.length">
                 <span>{{ natOpenPortsAlert('') }}</span>
                 <NatMappings :rows="serverNatMappings(liveExit)" />
                 <span>加好后点「重新检测」。</span>
@@ -897,6 +977,9 @@ const WIDTH = 820
                 <a-button type="primary" size="small" :loading="retesting" @click="retestExit">
                   重新检测
                 </a-button>
+                <router-link v-if="viaAdvice" :to="{ name: 'server', params: { id: liveExit.id } }">
+                  打开详情页
+                </router-link>
                 <span v-if="retestError" class="text-sy-bad">仍然连不上：{{ retestError }}</span>
               </div>
             </div>

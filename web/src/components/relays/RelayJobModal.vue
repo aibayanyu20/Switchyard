@@ -55,7 +55,7 @@ const listenPort = computed(() => (changePort.value ? (port.value ?? 0) : undefi
         <template v-else>
           <div class="grid gap-3 text-body-sm">
             <div class="color-ant-text-secondary">
-              面板会重新登录 <span class="mono">{{ relay.sshUser }}@{{ relay.host }}:{{ relay.sshPort }}</span>，安装 sing-box {{ relay.upgradeAvailable ? '新版本' : '' }} 并重启中转服务。密钥不变，经由它的节点不需要改。
+              面板会重新登录 <span class="mono">{{ relay.sshUser }}@{{ relay.host }}:{{ relay.sshPort }}</span>{{ relay.sshViaName ? `（经由 ${relay.sshViaName} 连接）` : '' }}，安装 sing-box {{ relay.upgradeAvailable ? '新版本' : '' }} 并重启中转服务。密钥不变，经由它的节点不需要改。
             </div>
             <a-checkbox v-model:checked="changePort">
               同时更换中转端口（当前 <span class="mono">{{ relay.listenPort }}</span>）

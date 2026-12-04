@@ -548,7 +548,7 @@ async function cancelProtocols() {
               </a-descriptions-item>
               <a-descriptions-item label="SSH">
                 <span class="mono sy-break">{{ s.sshUser }}@{{ s.host }}:{{ s.sshPort }}</span>
-                <span class="text-sy-faint">{{ s.hasCredentials ? '（已保存凭据）' : '（未保存凭据）' }}</span>
+                <span class="text-sy-faint">（{{ s.hasCredentials ? '已保存凭据' : '未保存凭据' }}{{ s.sshViaName ? `，经由 ${s.sshViaName} 连接` : '' }}）</span>
               </a-descriptions-item>
               <a-descriptions-item label="指纹">
                 <span class="mono sy-break text-caption">{{ formatFingerprint(s.hostKeyFingerprint) }}</span>

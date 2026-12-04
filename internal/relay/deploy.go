@@ -382,12 +382,16 @@ func target(r model.Relay) Target {
 // Connect dials the relay and reports the step.
 func connect(ctx context.Context, run *Run, d Dialer, r model.Relay, c Credentials) (Executor, error) {
 	t := target(r)
-	run.Begin(StepConnect, fmt.Sprintf("正在连接 %s@%s", t.User, hostPort(t)))
+	through := ""
+	if v, ok := d.(interface{ Through() string }); ok {
+		through = "经由「" + v.Through() + "」"
+	}
+	run.Begin(StepConnect, fmt.Sprintf("正在%s连接 %s@%s", through, t.User, hostPort(t)))
 	ex, _, err := d.Dial(ctx, t, c, r.HostKeyFingerprint)
 	if err != nil {
 		return nil, err
 	}
-	msg := fmt.Sprintf("已登录 %s@%s", t.User, hostPort(t))
+	msg := fmt.Sprintf("已%s登录 %s@%s", through, t.User, hostPort(t))
 	switch privilegeOf(ex) {
 	case PrivSudoNoPasswd:
 		msg += "（sudo 免密）"
@@ -601,7 +605,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	if err := dialTCP(addr, tcpVerifyWait); err != nil {
 		run.SetResult(res)
-		if r.IsNAT() {
+		if r.IsNAT() || r.SSHViaID != nil {
 			return res, &Error{Code: CodeUnreachablePort, Msg: "服务已在中转机上运行，但本机连不上 " + addr + "。" + OpenPortsHint(res.Spec),
 				Hint: OpenPortsHint(res.Spec)}
 		}

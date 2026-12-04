@@ -321,15 +321,27 @@ export function clockSkewText(sec: number): string {
   return a <= 1 ? '基本一致' : `相差 ${a} 秒`
 }
 
-/** Extra Chinese help for an error code from probe / deploy (shown under the error). */
-export function relayErrorHelp(code: string | null | undefined): string {
+const SSH_VIA_TIP = '有些机器只有在国外才连得上，可以在登录信息的「连接方式」里选一台能连上它的服务器。'
+/** no other server yet: 连接方式 is not shown */
+const SSH_VIA_NONE_TIP = '有些机器只有在国外才连得上：先添加一台能连上它的服务器，再经由那台连接。'
+
+/**
+ * Extra Chinese help for an error code from probe / deploy (shown under the error).
+ * via = the login went through another server (连接方式); canVia = there is one to choose.
+ */
+export function relayErrorHelp(code: string | null | undefined, via = false, canVia = true): string {
+  const tip = canVia ? SSH_VIA_TIP : SSH_VIA_NONE_TIP
   switch (code) {
     case 'ssh_timeout':
-      return '请检查服务器地址和 SSH 端口是否正确，以及云服务商的安全组是否放行了 SSH 端口。'
+      return `请检查服务器地址和 SSH 端口是否正确，以及云服务商的安全组是否放行了 SSH 端口。${via ? '' : tip}`
     case 'ssh_refused':
       return '请确认 SSH 端口填对了（默认 22），并且服务器上的 SSH 服务正在运行。'
     case 'ssh_dns':
-      return '域名解析失败，可以直接填服务器的 IP 地址。'
+      return via
+        ? '请检查域名有没有拼错，或者在登录信息的「连接方式」里换一台服务器。'
+        : `这里解析不了这个域名，请检查有没有拼错。${tip}`
+    case 'ssh_via':
+      return '问题出在中间那台服务器上：先处理好它再重试，或者在登录信息的「连接方式」里换一台。'
     case 'ssh_auth':
       return '请重新输入用户名和密码（或私钥）。'
     case 'key_encrypted':
@@ -372,6 +384,8 @@ export interface SshForm {
   /** v0.21 NAT machine: only the ports in natText (30001-30010, 30001:443) work */
   nat: boolean
   natText: string
+  /** v0.27 连接方式: log in through this server (0 = direct) */
+  sshViaId: number
 }
 
 export function emptySshForm(): SshForm {
@@ -390,6 +404,7 @@ export function emptySshForm(): SshForm {
     listenPort: null,
     nat: false,
     natText: '',
+    sshViaId: 0,
   }
 }
 
