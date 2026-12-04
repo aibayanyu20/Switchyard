@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { withProfileSentence } from '../src/components/onboarding/onboarding.ts'
-import { profileDeviceHint } from '../src/utils/deviceProfile.ts'
+import { profileDeviceHint, profileRouteSentence } from '../src/utils/deviceProfile.ts'
 import { failoverBadge, failoverKey } from '../src/utils/failover.ts'
 import { layerHitText } from '../src/utils/layers.ts'
 import { topoLayers } from '../src/utils/topology.ts'
@@ -20,6 +20,12 @@ test('profileDeviceHint: only what differs on the device', () => {
 test('the route sentence of a device with a 规则方案 never says 全部', () => {
   assert.equal(withProfileSentence('全部直连', '家用'), '规则方案「家用」 · 其他直连')
   assert.equal(withProfileSentence('全部直连', undefined), '全部直连')
+})
+
+test('上网方式 of a device with a 规则方案', () => {
+  assert.equal(profileRouteSentence('日常', 'node:1', label), '按规则方案「日常」分流，其他走 <node:1>')
+  assert.equal(profileRouteSentence('日常', 'direct', label), '按规则方案「日常」分流，其他直连')
+  assert.equal(profileRouteSentence('日常', 'block', label), '按规则方案「日常」分流，其他拦截')
 })
 
 test('profile layer wording and topology', () => {

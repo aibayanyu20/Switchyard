@@ -457,7 +457,7 @@ watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === '
 
       <!-- 上网方式 -->
       <div v-else-if="tab === 'route'" class="sy-stack">
-        <RouteSummary :device="device" :saving="routeSaving" @apply="applyRoute" />
+        <RouteSummary :device="device" :profile="device.ruleProfileId ? subs.profileName(device.ruleProfileId) : undefined" :saving="routeSaving" @apply="applyRoute" />
         <SectionCard title="分流规则" variant="plain">
           <div class="sy-dd-rules-sum text-body-sm">
             <template v-if="ruleCount">

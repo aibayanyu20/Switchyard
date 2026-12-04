@@ -14,23 +14,29 @@ import ChoiceCardGroup from '@/components/ui/ChoiceCardGroup.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useFailoverStatus } from '@/composables/useFailoverStatus'
 import { useNodesStore } from '@/stores/nodes'
+import { profileRouteSentence } from '@/utils/deviceProfile'
 import { isExitRef, sanitizeBackups } from '@/utils/failover'
 import { addPack, getPack, MODES, RULE_PACKS } from '@/utils/presets'
 
 /**
  * 设备详情 → 上网方式: the preset (four ChoiceCards) and the one exit. Changes are emitted as a
  * whole {rules, defaultOutbound}; the page applies them instantly with an undo toast.
+ *
+ * With a 规则方案 the presets are not offered: they would put rules of the device in front of
+ * the profile's. Only the default exit (and its 备用节点) is left to choose, as for 自定义规则.
  */
-const props = defineProps<{ device: Device, saving?: boolean }>()
+const props = defineProps<{ device: Device, saving?: boolean, /** name of the device's 规则方案 */ profile?: string }>()
 const emit = defineEmits<{ apply: [next: { rules: Rule[], defaultOutbound: OutboundRef, backupOutbounds?: OutboundRef[] }, label: string] }>()
 
 const nodesStore = useNodesStore()
 const rules = computed(() => props.device.rules ?? [])
-const mode = computed<RouteMode>(() => detectMode(rules.value, props.device.defaultOutbound))
+const mode = computed<RouteMode>(() => props.profile ? 'custom' : detectMode(rules.value, props.device.defaultOutbound))
 const exit = computed(() => routeExit(rules.value, props.device.defaultOutbound))
 const packs = computed(() => proxyPackKeys(rules.value))
 const exitLabel = computed(() => exit.value ? nodesStore.label(exit.value) : '')
-const sentence = computed(() => routeSentence(mode.value, exitLabel.value, packs.value))
+const sentence = computed(() => props.profile
+  ? profileRouteSentence(props.profile, props.device.defaultOutbound, r => nodesStore.label(r))
+  : routeSentence(mode.value, exitLabel.value, packs.value))
 
 // v0.16 备用节点 of the exit shown here: the device's own list (default outbound), or in
 // only-sites the exit rules'. An older server sends no backupOutbounds: no editor then.
@@ -96,12 +102,24 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
 <template>
   <SectionCard title="上网方式" :description="sentence" :loading="saving">
     <div class="sy-stack">
-      <a-alert v-if="mode === 'custom'" type="info" show-icon>
+      <a-alert v-if="profile" type="info" show-icon>
+        <template #title>
+          哪些网站直连、走代理或拦截，由规则方案「{{ profile }}」决定<template v-if="rules.some(r => r.enabled)">，这台设备自己的规则排在它前面</template>。
+          <RouterLink v-if="device.ruleProfileId" :to="{ name: 'rule-profile', params: { id: device.ruleProfileId } }">
+            编辑方案
+          </RouterLink>
+          ·
+          <RouterLink :to="{ query: { ...$route.query, tab: 'rules' } }">
+            换方案或不用方案
+          </RouterLink>
+        </template>
+      </a-alert>
+      <a-alert v-else-if="mode === 'custom'" type="info" show-icon>
         <template #title>
           这台设备用的是自定义规则。选一种方式会替换掉预设的那几条规则，你自己加的例外会保留。
         </template>
       </a-alert>
-      <ChoiceCardGroup :model-value="mode" aria-label="怎么上网" :columns="2" :disabled="saving" @change="onMode">
+      <ChoiceCardGroup v-if="!profile" :model-value="mode" aria-label="怎么上网" :columns="2" :disabled="saving" @change="onMode">
         <ChoiceCard
           v-for="m in shownModes"
           :key="m.key"
@@ -113,7 +131,7 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
           disabled-reason="需要先导入节点"
         />
       </ChoiceCardGroup>
-      <a-button v-if="!more && mode !== 'direct-all'" type="link" size="small" class="sy-rs-link" @click="more = true">
+      <a-button v-if="!profile && !more && mode !== 'direct-all'" type="link" size="small" class="sy-rs-link" @click="more = true">
         更多方式
       </a-button>
 
@@ -136,7 +154,7 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
 
       <div v-if="mode !== 'direct-all'" class="sy-rs-exit">
         <div class="sy-rs-label-row">
-          <label class="sy-rs-label" for="sy-rs-exit">{{ mode === 'custom' ? '没命中规则时走' : '走哪个节点' }}</label>
+          <label class="sy-rs-label" for="sy-rs-exit">{{ profile ? '方案里没写到的网站走' : mode === 'custom' ? '没命中规则时走' : '走哪个节点' }}</label>
           <FailoverTags v-if="backupsSupported" :primary="backupPrimary" :backups="backups" active-only />
         </div>
         <OutboundSelect
@@ -147,6 +165,9 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
           class="w-full"
           @update:value="onExit"
         />
+        <div v-if="profile" class="text-caption sy-rs-muted">
+          方案里走「节点选择」「自动选择」的规则也走它；指定了服务器的规则仍走那台服务器
+        </div>
         <div v-if="noNodes && mode !== 'custom'" class="text-caption sy-rs-muted">
           没有可用的节点了，导入新节点后在这里选。
         </div>

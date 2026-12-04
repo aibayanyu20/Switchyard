@@ -7,6 +7,12 @@ function kindOf(t: string): 'direct' | 'block' | 'proxy' {
   return t === 'direct' ? 'direct' : t === 'block' || t === 'drop' ? 'block' : 'proxy'
 }
 
+/** 上网方式 of a device that uses a 规则方案: the profile decides, the default exit takes the rest */
+export function profileRouteSentence(name: string, def: OutboundRef, labelOf: (r: OutboundRef) => string): string {
+  const rest = { direct: '其他直连', block: '其他拦截', proxy: `其他走 ${labelOf(def)}` }[kindOf(def)]
+  return `按规则方案「${name}」分流，${rest}`
+}
+
 /**
  * What differs on this device from the subscription, '' when nothing does:
  * 节点选择 / 自动选择 mean the device's default exit, and the profile's 兜底 is not used.
