@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   keepDirectHint,
+  subPortsRecheckNote,
   subForwardRows,
   catalogIdOf,
   defaultSelection,
@@ -273,4 +274,15 @@ test('保留直连节点: the text under the switch', () => {
   assert.match(keepDirectHint({}), /名字后面带「直连」.*手动选它.*自动选择仍然只用经由中转的节点/)
   assert.match(keepDirectHint({ keepDirect: true }), /不用重新部署/)
   assert.match(keepDirectHint({ keepDirect: false }), /只有经由中转的节点.*打开后/)
+})
+
+test('订阅中转 / 转发端口: opened ports are confirmed without a redeploy', () => {
+  const rows = [{ port: 30001 }]
+  assert.match(subPortsRecheckNote({ natPorts: [] }, rows), /放行后一分钟内会自动确认.*不用重新部署/)
+  assert.doesNotMatch(subPortsRecheckNote({}, rows), /点「重新部署」/)
+  assert.match(subPortsRecheckNote({ natPorts: [{ public: 40000, local: 30000 }] }, rows), /^上面这些端口.*加好映射后一分钟内/)
+  // a forward without a port asks for a 重新部署 in its row: no contradicting note
+  assert.equal(subPortsRecheckNote({}, [{ port: 30001 }, { port: 0 }]), '')
+  assert.equal(subPortsRecheckNote({}, [{ port: 0 }]), '')
+  assert.equal(subPortsRecheckNote({}, []), '')
 })

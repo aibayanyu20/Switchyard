@@ -2186,7 +2186,8 @@ subscription port.
   deploy, kept while nobody needs it, and changed when it is taken; a NAT
   machine without a free port ≥ 1024 is deployed without it. The deploy job's
   result has `subBlocked`; alert `sub_relay_blocked` (ref `server:<id>`, also for
-  a missing NAT port) stays until a deploy reaches the port. A relay is redeployed by itself like an exit
+  a missing NAT port) stays until the port is reached (dialled again in
+  the background, see 转发端口 below; a missing port only goes with a deploy). A relay is redeployed by itself like an exit
   when its subscribers or the exits behind it change (also one an exit no longer
   goes through, and once after an upgrade to v0.28), not for edits of the relay
   itself. When an exit gets a new port or address, the relay lets the old one
@@ -2219,7 +2220,23 @@ subscription port.
   订阅中转 does; subscriber key changes do not touch the forwards. The deploy
   job's result has `fwdBlocked` (local ports not reachable over TCP); alert
   `sub_fwd_blocked` (ref `server:<id>`) names the ports to open (TCP+UDP) or
-  the NAT ports missing, until a deploy reaches them.
+  the NAT ports missing, until they are reached.
+- Closed ports re-checked: the panel dials the 订阅中转 / 转发端口 of an
+  open `sub_relay_blocked` / `sub_fwd_blocked` alert again by itself, the way
+  the deploy does (address and public port, TCP, 5 s, at most 8 at a time):
+  every minute during the first hour after the alert was raised or a deploy
+  judged the ports, then every 10 minutes. All reachable clears the alert;
+  otherwise its message is updated to name only the ports still closed. Only
+  what the last deploy put on the server is dialled: nothing while a job of
+  that server runs (the deploy decides), when it is not deployed / its last
+  deploy failed / it moved to another `host`, or for a forward or 订阅中转
+  that had no free port (another deploy with more ports is what helps there).
+  The alert of a deleted server is cleared. The messages say that it is
+  confirmed by itself and no 重新部署 is needed ("一分钟内", "十分钟内" from
+  the first check of the slow phase on; after a restart the hour counts from
+  the later of the alert's creation and the server's `deployedAt`). An alert
+  that is not dialled (last deploy failed or cancelled, moved, no free port)
+  has that sentence replaced by "放行后点「重新部署」，这条提醒就会消失。".
 - `pendingDeploy` also becomes true when the subscriber set or the statistics
   switch changed. After subscriber changes Switchyard redeploys by itself every
   server that is enabled and has saved SSH credentials, a trusted host key and

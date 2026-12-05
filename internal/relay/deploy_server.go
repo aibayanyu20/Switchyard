@@ -674,8 +674,8 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	if spec.RoleRelay {
 		res.TCPOk = tcpCheck(spec.ListenPort)
 	}
-	if spec.SubPort > 0 {
-		res.SubBlocked = dialTCP(net.JoinHostPort(host, strconv.Itoa(spec.PublicPort(spec.SubPort))), tcpVerifyWait) != nil
+	if sp, ok := SubProbe(spec); ok {
+		res.SubBlocked = dialTCP(sp.Addr, tcpVerifyWait) != nil
 	}
 	res.FwdBlocked = fwdBlocked(spec, dialTCP)
 	for _, sp := range SortedInbounds(spec) {

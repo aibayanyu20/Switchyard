@@ -138,6 +138,12 @@ type Server struct {
 	pushEvery time.Duration
 	pushRetry time.Duration
 
+	// RunPortRecheck (portrecheck.go): its state, interval and the TCP
+	// dialer of its probes (nil = net.DialTimeout; tests replace both).
+	recheck      *portRecheck
+	recheckEvery time.Duration
+	portDial     func(addr string, timeout time.Duration) error
+
 	// 检查版本 / 一键升级: release API, its client, the files that tell how
 	// this install upgrades (tests point them elsewhere), the cached check
 	// and the RunUpgradeCheck interval.
@@ -235,6 +241,8 @@ func New(opts Options) *Server {
 		usageEvery:    usagePullInterval,
 		pushEvery:     pushTickInterval,
 		pushRetry:     pushRetryFirst,
+		recheck:       newPortRecheck(),
+		recheckEvery:  portRecheckEvery,
 		upAPI:         upgrade.DefaultAPIURL,
 		upHTTP:        &http.Client{Timeout: versionCheckTimeout},
 		upPaths:       upgrade.DefaultPaths,

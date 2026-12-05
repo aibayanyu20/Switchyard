@@ -530,6 +530,18 @@ export function subForwardRows(
   })
 }
 
+/**
+ * 订阅中转 / 转发端口 that cannot be reached: Switchyard dials them again by itself
+ * (internal/api/portrecheck.go, the alert text is relay.AutoRecheckNote), so opening them is enough.
+ * Empty when a forward has no port: that row asks for a 重新部署, and the panel does not dial those.
+ */
+export function subPortsRecheckNote(r: Pick<Relay, 'natPorts'>, rows: Pick<SubForwardRow, 'port'>[]): string {
+  if (!rows.length || rows.some(f => !f.port))
+    return ''
+  const nat = (r.natPorts?.length ?? 0) > 0
+  return `上面这些端口连不上时，「流量与用量」页会提醒；${nat ? '加好映射后' : '放行后'}一分钟内会自动确认，提醒会自己消失，不用重新部署。`
+}
+
 /** the text under 「订阅里同时保留直连节点」 (保留直连节点, v0.29) of an exit behind a relay */
 export function keepDirectHint(s: Pick<Relay, 'keepDirect'>): string {
   if (s.keepDirect ?? true)

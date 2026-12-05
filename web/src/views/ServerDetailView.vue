@@ -38,7 +38,7 @@ import { formatTime } from '@/utils/format'
 import { formatFingerprint, nodesViaRelay, relayCardState, relayDisplayAddress } from '@/utils/relay'
 import { sectionFromQuery, serverDeployLabel, serverTestMessage } from '@/utils/serverDetail'
 import { emptyServerInfo, expiryBadge } from '@/utils/serverInfo'
-import { hasRelayRole, isExitServer, keepDirectHint, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips, subForwardRows } from '@/utils/servers'
+import { hasRelayRole, isExitServer, keepDirectHint, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips, subForwardRows, subPortsRecheckNote } from '@/utils/servers'
 import { quotaFormOf, quotaFormProblem } from '@/utils/traffic'
 
 /**
@@ -551,6 +551,9 @@ async function cancelProtocols() {
                       <span class="mono">{{ f.publicPort }}</span> → {{ f.label }}
                     </template>
                     <span v-else class="text-sy-warn">{{ f.label }}：没有空闲端口，{{ hasPortRange(s) ? '请把「放行的端口区间」放大' : '请在「NAT 端口」里多填一个' }}后重新部署</span>
+                  </div>
+                  <div v-if="subPortsRecheckNote(s, forwards)" class="text-sy-faint">
+                    {{ subPortsRecheckNote(s, forwards) }}
                   </div>
                 </div>
                 <div v-if="portRangeSummary(s)" class="text-body-sm text-sy-muted">

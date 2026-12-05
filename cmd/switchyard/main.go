@@ -230,6 +230,8 @@ Flags:
 	go srv.RunUsagePuller(ctx)
 	// Subscriber changes a server did not get yet (busy / failed deploys).
 	go srv.RunServerPush(ctx)
+	// Closed 订阅中转 / 转发端口: dialled again until they are opened.
+	go srv.RunPortRecheck(ctx)
 	// 服务器实时状态: SSH sessions only while the 服务器 page is open.
 	go srv.RunServerStatus(ctx)
 	go srv.RunExternalRefresh(ctx)

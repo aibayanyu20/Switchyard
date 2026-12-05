@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"switchyard/internal/model"
@@ -367,17 +368,130 @@ func fwdPorts(r model.Relay) []PortL4 {
 	return out
 }
 
+// PortProbe is a port the deploy dials from the control plane to see
+// whether the security group / NAT mapping lets it through: Port is local
+// (what the hints name), Addr what is dialled (address and public port).
+type PortProbe struct {
+	Port int
+	Addr string
+}
+
+func probeOf(r model.Relay, port int) PortProbe {
+	return PortProbe{Port: port, Addr: net.JoinHostPort(r.DialAddress(), strconv.Itoa(r.PublicPort(port)))}
+}
+
+// SubProbe is the 订阅中转 port of r as the deploy dials it (false = none).
+func SubProbe(r model.Relay) (PortProbe, bool) {
+	if r.SubPort <= 0 {
+		return PortProbe{}, false
+	}
+	return probeOf(r, r.SubPort), true
+}
+
+// FwdProbes are the 转发端口 of r as the deploy dials them (forwards without
+// a port left out). A forward listens for TCP whatever the exit speaks, so a
+// TCP connect shows whether it is let through.
+func FwdProbes(r model.Relay) []PortProbe {
+	var out []PortProbe
+	for _, p := range fwdPorts(r) {
+		out = append(out, probeOf(r, p.Port))
+	}
+	return out
+}
+
+// ProbeWait is how long a probe waits for the TCP connect (the deploy's).
+const ProbeWait = tcpVerifyWait
+
+// ProbeAll dials ps with at most parallel connects at a time (< 1 = one),
+// each waiting ProbeWait, and reports which of them dial could not reach.
+func ProbeAll(ps []PortProbe, dial func(string, time.Duration) error, parallel int) []bool {
+	bad := make([]bool, len(ps))
+	sem := make(chan struct{}, max(parallel, 1))
+	var wg sync.WaitGroup
+	for i, p := range ps {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			bad[i] = dial(p.Addr, ProbeWait) != nil
+		}()
+	}
+	wg.Wait()
+	return bad
+}
+
+// ProbeBlocked is ProbeAll as the local ports that could not be reached, in
+// the order of ps.
+func ProbeBlocked(ps []PortProbe, dial func(string, time.Duration) error, parallel int) []int {
+	var out []int
+	for i, b := range ProbeAll(ps, dial, parallel) {
+		if b {
+			out = append(out, ps[i].Port)
+		}
+	}
+	return out
+}
+
 // fwdBlocked lists the forwards of r (local ports) that dial cannot reach.
-// A forward listens for TCP whatever the exit speaks, so a TCP connect shows
-// whether the security group / NAT mapping lets it through.
 func fwdBlocked(r model.Relay, dial func(string, time.Duration) error) []int {
 	var out []int
-	for _, p := range fwdPorts(r) {
-		if dial(net.JoinHostPort(r.DialAddress(), strconv.Itoa(r.PublicPort(p.Port))), tcpVerifyWait) != nil {
+	for _, p := range FwdProbes(r) {
+		if dial(p.Addr, tcpVerifyWait) != nil {
 			out = append(out, p.Port)
 		}
 	}
 	return out
+}
+
+// AutoRecheckNote ends a reminder of a closed 订阅中转 / 转发端口: the panel
+// dials them again by itself (api.RunPortRecheck), every minute at first and
+// every 10 minutes once slow (the reminder is older than an hour).
+func AutoRecheckNote(r model.Relay, slow bool) string { return autoRecheckNote(r.IsNAT(), slow) }
+
+func autoRecheckNote(nat, slow bool) string {
+	what, when := "放行后", "一分钟内"
+	if nat {
+		what = "加好映射后"
+	}
+	if slow {
+		when = "十分钟内"
+	}
+	return what + when + "会自动确认，这条提醒会自己消失，不用重新部署。"
+}
+
+// AutoRecheckStepNote is AutoRecheckNote for the 验证 step of a deploy: the
+// step text stays as it is, the reminder is on the 「流量与用量」 page.
+func AutoRecheckStepNote(r model.Relay) string {
+	what := "放行后"
+	if r.IsNAT() {
+		what = "加好映射后"
+	}
+	return what + "一分钟内面板会自动确认，「流量与用量」页的提醒会自己消失，不用重新部署。"
+}
+
+// RedeployNote ends a reminder of a closed 订阅中转 / 转发端口 that the panel
+// does not dial again (the last deploy failed or was cancelled, the address
+// changed): only a deploy judges it now.
+func RedeployNote(r model.Relay) string {
+	what := "放行后"
+	if r.IsNAT() {
+		what = "加好映射后"
+	}
+	return what + "点「重新部署」，这条提醒就会消失。"
+}
+
+// WithRedeployNote replaces the AutoRecheckNote at the end of reminder msg
+// by RedeployNote(r); false when msg does not end with one.
+func WithRedeployNote(msg string, r model.Relay) (string, bool) {
+	for _, nat := range []bool{false, true} {
+		for _, slow := range []bool{false, true} {
+			if base, ok := strings.CutSuffix(msg, autoRecheckNote(nat, slow)); ok {
+				return base + RedeployNote(r), true
+			}
+		}
+	}
+	return msg, false
 }
 
 // FwdBlockedHint is what to do when the forward ports (local) cannot be

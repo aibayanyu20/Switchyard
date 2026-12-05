@@ -381,6 +381,7 @@ const alertSubBlocked = "sub_relay_blocked"
 // nothing but the phones would notice. The same goes for a NAT machine that
 // has no port for it.
 func (s *Server) subReachable(ctx context.Context, req relay.DeployRequest, res relay.DeployResult) {
+	s.recheck.deployed(req.Relay.ID, s.now())
 	s.fwdReachable(ctx, req, res)
 	if len(req.Options.Hop) > 0 && res.Spec.SubPort == 0 {
 		msg := relay.NoSubPortMsg
@@ -394,8 +395,18 @@ func (s *Server) subReachable(ctx context.Context, req relay.DeployRequest, res 
 		_ = s.st.ClearAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID))
 		return
 	}
-	_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn,
-		fmt.Sprintf("「%s」的%s。在此之前，订阅里经由它的节点用不了。放行后点「重新部署」，这条提醒就会消失。", req.Relay.Name, relay.SubBlockedHint(res.Spec)))
+	_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn, subBlockedMsg(req.Relay.Name, res.Spec, false))
+}
+
+// subBlockedMsg is the alert of a closed 订阅中转 port of spec (deploy and
+// RunPortRecheck).
+func subBlockedMsg(name string, spec model.Relay, slow bool) string {
+	return fmt.Sprintf("「%s」的%s。在此之前，订阅里经由它的节点用不了。%s", name, relay.SubBlockedHint(spec), relay.AutoRecheckNote(spec, slow))
+}
+
+// fwdBlockedMsg is the alert of the closed 转发端口 (local) of spec.
+func fwdBlockedMsg(name string, spec model.Relay, ports []int, slow bool) string {
+	return fmt.Sprintf("「%s」的%s。在此之前，Quantumult X、Shadowrocket 和分享链接里经由它的节点用不了。%s", name, relay.FwdBlockedHint(spec, ports), relay.AutoRecheckNote(spec, slow))
 }
 
 const alertFwdBlocked = "sub_fwd_blocked"
@@ -417,8 +428,7 @@ func (s *Server) fwdReachable(ctx context.Context, req relay.DeployRequest, res 
 		}
 		_ = s.st.RaiseAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, msg))
 	case len(res.FwdBlocked) > 0:
-		_ = s.st.RaiseAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID), model.AlertWarn,
-			fmt.Sprintf("「%s」的%s。在此之前，Quantumult X、Shadowrocket 和分享链接里经由它的节点用不了。放行后点「重新部署」，这条提醒就会消失。", req.Relay.Name, relay.FwdBlockedHint(res.Spec, res.FwdBlocked)))
+		_ = s.st.RaiseAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID), model.AlertWarn, fwdBlockedMsg(req.Relay.Name, res.Spec, res.FwdBlocked, false))
 	default:
 		_ = s.st.ClearAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID))
 	}

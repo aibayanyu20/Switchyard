@@ -29,7 +29,7 @@ const on = defineModel<boolean>({ required: true })
         「{{ jump.name }}」的中转现在是「{{ relayStatusMeta(jump.status).label }}」，等它正常运行后，这里的节点才能用。
       </div>
       <div v-else class="text-sy-faint">
-        生成的节点先连「{{ jump.name }}」，再由它连到这台服务器。订阅也一样：Clash 和 sing-box 会自动经由中转，为此「{{ jump.name }}」会自动重新部署一次，多用一个端口。Shadowrocket、Quantumult X 和分享链接带不了中转，它们连「{{ jump.name }}」的「转发端口」，由它转到这台服务器：每个协议再多用一个端口。这些端口有安全组的要放行（TCP 和 UDP），NAT 机器要多留几个映射。订阅里还会保留一个直接连这台服务器、名字后面带「直连」的节点，在不需要中转的地方可以手动选它（可以在服务器页面关掉）。
+        生成的节点先连「{{ jump.name }}」，再由它连到这台服务器。订阅也一样：Clash 和 sing-box 会自动经由中转，为此「{{ jump.name }}」会自动重新部署一次，多用一个端口。Shadowrocket、Quantumult X 和分享链接带不了中转，它们连「{{ jump.name }}」的「转发端口」，由它转到这台服务器：每个协议再多用一个端口。这些端口有安全组的要放行（TCP 和 UDP），NAT 机器要多留几个映射；放行或加好映射后一分钟内会自动确认，不用再重新部署。订阅里还会保留一个直接连这台服务器、名字后面带「直连」的节点，在不需要中转的地方可以手动选它（可以在服务器页面关掉）。
       </div>
     </template>
     <div v-else class="text-sy-warn">

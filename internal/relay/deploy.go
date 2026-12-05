@@ -657,8 +657,8 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	// the 订阅中转 port is checked even when the main one is closed, so that
 	// its alert is right in both cases
-	if sp := r.SubPort; sp > 0 {
-		res.SubBlocked = dialTCP(net.JoinHostPort(r.DialAddress(), strconv.Itoa(r.PublicPort(sp))), tcpVerifyWait) != nil
+	if sp, ok := SubProbe(r); ok {
+		res.SubBlocked = dialTCP(sp.Addr, tcpVerifyWait) != nil
 	}
 	res.FwdBlocked = fwdBlocked(r, dialTCP)
 	if err := dialTCP(addr, tcpVerifyWait); err != nil {
@@ -686,6 +686,9 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	if len(res.FwdBlocked) > 0 {
 		st, msg = StepWarn, msg+"；"+FwdBlockedHint(res.Spec, res.FwdBlocked)
+	}
+	if res.SubBlocked || len(res.FwdBlocked) > 0 {
+		msg += "。" + AutoRecheckStepNote(res.Spec)
 	}
 	run.End(StepVerify, st, msg)
 	run.SetResult(res)
