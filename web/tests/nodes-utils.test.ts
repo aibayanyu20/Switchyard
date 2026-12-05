@@ -1,7 +1,7 @@
 import type { Node } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { defaultImportSource, detectImportInput, fastestNode, formatBytes, groupNodesBySource, importErrorKind, importKindLabel, isHttpProxyLink, preferredNodeRef, protocolCounts, sourceLabel, urlHost, usageSummary } from '../src/components/nodes/nodeUtils.ts'
+import { defaultImportSource, detectImportInput, fastestNode, formatBytes, groupNodesBySource, importErrorKind, importKindLabel, isHttpProxyLink, nodeRouteChip, orderTwins, preferredNodeRef, protocolCounts, sourceLabel, urlHost, usageSummary } from '../src/components/nodes/nodeUtils.ts'
 
 function n(id: number, latencyMs: number | null, enabled = true, protocol = 'vless'): Node {
   return { id, name: `n${id}`, source: '', protocol, server: 'x', port: 1, transport: '', security: '', outbound: {}, shareLink: '', enabled, latencyMs, latencyAt: null, createdAt: '', updatedAt: '' }
@@ -112,4 +112,23 @@ test('groupNodesBySource', () => {
     ['B', [1, 3], 50],
     ['手动添加', [2], 90],
   ])
+})
+
+test('orderTwins: each 直连 twin right after its node behind the relay', () => {
+  const g = (id: number, key: string, twin = false, serverId: number | null = 7) => ({ id, serverId, serverInbound: key, directTwin: twin })
+  // twins are created after the nodes (higher ids); a node added later sits between
+  const list = [g(1, 'a'), g(2, 'b'), g(3, 'a', true), g(4, 'c'), g(5, 'b', true), g(9, '', false, null), g(6, 'c', true)]
+  assert.deepEqual(orderTwins(list).map(x => x.id), [1, 3, 2, 5, 4, 6, 9])
+  // filtered out node: its twin stays where it is; other servers never mix
+  assert.deepEqual(orderTwins([g(3, 'a', true), g(2, 'b'), g(10, 'a', false, 8)]).map(x => x.id), [3, 2, 10])
+  assert.deepEqual(orderTwins([]), [])
+})
+
+test('nodeRouteChip: 经 X / 直连 with a one-line explanation, nothing for plain nodes', () => {
+  assert.equal(nodeRouteChip({ relayId: null, serverId: 7 }), null)
+  assert.equal(nodeRouteChip({ relayId: null }), null)
+  assert.deepEqual(nodeRouteChip({ relayId: 3, serverId: 7 }, '台湾节点'), { kind: 'via', text: '经 台湾节点', title: '经 台湾节点：先连 台湾节点，再由它转到这台服务器' })
+  assert.equal(nodeRouteChip({ relayId: 3 }, '台湾节点')?.title, '经 台湾节点：先连 台湾节点，再由它连到这个节点')
+  assert.equal(nodeRouteChip({ relayId: 3, serverId: 7 })?.text, '经 #3')
+  assert.deepEqual(nodeRouteChip({ relayId: null, serverId: 7, directTwin: true }), { kind: 'direct', text: '直连', title: '直连：从这里直接连这台服务器，不经过中转' })
 })

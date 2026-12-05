@@ -746,6 +746,15 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 		s.writeServerStoreErr(w, err)
 		return
 	}
+	kept := []string{}
+	if renames := nodeRenames(prev, saved); saved.Name != prev.Name || len(renames) > 0 {
+		// v0.30: the generated nodes (and their direct twins) follow a new
+		// server or protocol name, unless renamed by hand (keptNodeNames)
+		if _, kept, err = s.st.RenameServerNodes(ctx, id, saved.Name, renames); err != nil {
+			s.writeServerStoreErr(w, err)
+			return
+		}
+	}
 	if moved && saved.IsExit() {
 		// Another machine (an SSH port change alone is the same box): never install the old box's keys (UUIDs,
 		// passwords, Reality / certificate private keys) there — the old
@@ -761,7 +770,7 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	s.pushHops(ctx, "服务器 "+saved.Name+" 有改动", id)
 	nodes, _ := s.st.ListNodes(ctx)
 	v := s.viewRelay(saved, nodes)
-	writeJSON(w, http.StatusOK, map[string]any{"relay": v, "server": v, "apply": apply})
+	writeJSON(w, http.StatusOK, map[string]any{"relay": v, "server": v, "apply": apply, "keptNodeNames": kept})
 }
 
 // ---------------------------------------------------------------------------

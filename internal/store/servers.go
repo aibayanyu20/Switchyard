@@ -117,12 +117,17 @@ func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("%w: 服务器 %d", ErrNotFound, id)
 		}
-		// Generated nodes follow the server's relay (中转 + 出口).
+		// Generated nodes follow the server's relay (中转 + 出口); their
+		// direct twins (v0.30) never go through it, and come and go with
+		// ViaRelayID / KeepDirect.
 		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=?1,
 			latency_ms=CASE WHEN relay_id IS ?1 THEN latency_ms ELSE NULL END,
 			latency_at=CASE WHEN relay_id IS ?1 THEN latency_at ELSE NULL END
-			WHERE server_id=?2`, relayArg(c.ViaRelayID), id); err != nil {
+			WHERE server_id=?2 AND direct_twin=0`, relayArg(c.ViaRelayID), id); err != nil {
 			return mapRelayFK(err, c.ViaRelayID)
+		}
+		if _, _, err := syncDirectTwinsTx(ctx, tx, id); err != nil {
+			return err
 		}
 		result, err = getRelayQ(ctx, tx, id)
 		return err
@@ -151,12 +156,19 @@ func (s *Store) setDeployedHash(ctx context.Context, id int64, hash string) erro
 }
 
 // GeneratedNode is one node a server deploy produces (UpsertServerNodes).
+// The direct twins (model.Node.DirectTwin) are not listed: the store
+// derives them.
 type GeneratedNode struct {
 	InboundKey string
-	Name       string // used on create only (a stored name is kept)
-	Outbound   json.RawMessage
-	Wrapper    json.RawMessage // nil = none
-	RelayID    *int64          // = the server's ViaRelayID
+	// Name is the automatic name: used on create, and (v0.30) on an
+	// existing node whose name is one of AutoNames (an automatic name
+	// under another transport / security, e.g. after ws → grpc); any other
+	// stored name was given by hand and is kept.
+	Name      string
+	AutoNames []string
+	Outbound  json.RawMessage
+	Wrapper   json.RawMessage // nil = none
+	RelayID   *int64          // = the server's ViaRelayID
 }
 
 // nodeRefParts lists the references to node:id (devices, node rules, global
@@ -297,7 +309,8 @@ func (s *Store) upsertServerNodes(ctx context.Context, serverID int64, gen []Gen
 		for i, g := range gen {
 			n := prepared[i]
 			var id int64
-			err := tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE server_id=? AND server_inbound=?`, serverID, g.InboundKey).Scan(&id)
+			var name string
+			err := tx.QueryRowContext(ctx, `SELECT id, name FROM nodes WHERE server_id=? AND server_inbound=? AND direct_twin=0`, serverID, g.InboundKey).Scan(&id, &name)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				res, err := tx.ExecContext(ctx, `INSERT INTO nodes
@@ -317,12 +330,15 @@ func (s *Store) upsertServerNodes(ctx context.Context, serverID int64, gen []Gen
 			case err != nil:
 				return err
 			default:
-				if _, err := tx.ExecContext(ctx, `UPDATE nodes SET source=?, protocol=?, server=?, port=?, transport=?,
+				if name != g.Name && slices.Contains(g.AutoNames, name) {
+					name = g.Name
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name=?, source=?, protocol=?, server=?, port=?, transport=?,
 					security=?, outbound=?, wrapper=?,
 					latency_ms=CASE WHEN relay_id IS ? AND outbound=? THEN latency_ms ELSE NULL END,
 					latency_at=CASE WHEN relay_id IS ? AND outbound=? THEN latency_at ELSE NULL END,
 					relay_id=?, updated_at=? WHERE id=?`,
-					srv.Name, n.Protocol, n.Server, n.Port, n.Transport, n.Security, string(n.Outbound), string(g.Wrapper),
+					name, srv.Name, n.Protocol, n.Server, n.Port, n.Transport, n.Security, string(n.Outbound), string(g.Wrapper),
 					relayArg(g.RelayID), string(n.Outbound), relayArg(g.RelayID), string(n.Outbound),
 					relayArg(g.RelayID), t, id); err != nil {
 					return mapRelayFK(err, g.RelayID)
@@ -330,6 +346,12 @@ func (s *Store) upsertServerNodes(ctx context.Context, serverID int64, gen []Gen
 				updated = append(updated, id)
 			}
 		}
+		// v0.30: the direct twins follow (保留直连节点)
+		tc, tr, err := syncDirectTwinsTx(ctx, tx, serverID)
+		if err != nil {
+			return err
+		}
+		created, removed = append(created, tc...), append(removed, tr...)
 		return nil
 	})
 	if err != nil {

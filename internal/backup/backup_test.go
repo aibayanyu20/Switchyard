@@ -599,13 +599,15 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
 					`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
 					`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`, `ALTER TABLE relays DROP COLUMN ssh_via_id`, `ALTER TABLE relays DROP COLUMN sub_port`, `ALTER TABLE relays DROP COLUMN sub_key`, `ALTER TABLE relays DROP COLUMN sub_hash`, `ALTER TABLE relays DROP COLUMN sub_dests`, `ALTER TABLE relays DROP COLUMN sub_fwd`, `ALTER TABLE relays DROP COLUMN port_range`, `ALTER TABLE relays DROP COLUMN keep_direct`, `ALTER TABLE subscribers DROP COLUMN ipv6_proxy`, `DROP TABLE request_log`, `DROP TABLE request_ignored`,
-					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-13)} {
+					`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
+					`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-14)} {
 					if _, err := db.Exec(q); err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
 				}
 				db.Close()
-				snap.Manifest.Schema = store.SchemaVersion() - 11
+				snap.Manifest.Schema = store.SchemaVersion() - 12
 			}
 			var buf bytes.Buffer
 			if err := snap.WriteTo(&buf, testPW); err != nil {

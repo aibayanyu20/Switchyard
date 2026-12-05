@@ -240,7 +240,7 @@ func (s *Server) handleNodesBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		case "delete":
 			if n.ServerID != nil {
-				out.fail(id, fmt.Sprintf("此节点由服务器「%s」自动生成，请到「我的服务器」里移除对应协议", n.ServerName))
+				out.fail(id, serverManagedDeleteMsg(n))
 				continue
 			}
 			if n.ExtSubID != nil {

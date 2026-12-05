@@ -37,7 +37,7 @@ export const serversApi = {
   /** v0.11: purchase / expiry / renewal notes; never marks the server as changed */
   saveInfo: (id: number, info: ServerInfo) => http.put<{ server: Server }>(`/servers/${id}/info`, info, { silent: true }),
   update: (id: number, input: ServerUpdateInput) =>
-    http.put<{ server: Server, apply: ApplyResult }>(`/servers/${id}`, input, { silent: true }),
+    http.put<{ server: Server, apply: ApplyResult, keptNodeNames?: string[] }>(`/servers/${id}`, input, { silent: true }),
   remove: (id: number, detach = false) =>
     http.del<{ apply: ApplyResult, detached: number[] }>(`/servers/${id}${detach ? '?detach=1' : ''}`, { silent: true }),
   deploy: (id: number, input: RelayDeployInput = {}) => http.post<{ job: RelayJob }>(`/servers/${id}/deploy`, input, { silent: true }),

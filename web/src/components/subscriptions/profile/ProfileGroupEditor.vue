@@ -105,7 +105,7 @@ const liveServer = (id: number) => {
   const r = relays.byId(id)
   return !!r && r.enabled && !!r.deployedAt && isExitServer(r)
 }
-const pool = computed(() => previewPool(nodes.nodes, id => subs.externals.find(e => e.id === id)?.enabled ?? false, liveServer))
+const pool = computed(() => previewPool(nodes.nodes, id => subs.externals.find(e => e.id === id)?.enabled ?? false, liveServer, kind.value === 'select'))
 const matched = computed(() => keywordMatches(pool.value, include.value, exclude.value))
 const previewText = computed(() => keywordPreviewText(matched.value.map(n => n.name)))
 

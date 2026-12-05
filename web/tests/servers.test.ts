@@ -274,6 +274,8 @@ test('保留直连节点: the text under the switch', () => {
   assert.match(keepDirectHint({}), /名字后面带「直连」.*手动选它.*自动选择仍然只用经由中转的节点/)
   assert.match(keepDirectHint({ keepDirect: true }), /不用重新部署/)
   assert.match(keepDirectHint({ keepDirect: false }), /只有经由中转的节点.*打开后/)
+  // v0.30: the 节点 page has them too, applied at once
+  assert.match(keepDirectHint({}), /「节点」页和订阅里.*改了立即生效/)
 })
 
 test('订阅中转 / 转发端口: opened ports are confirmed without a redeploy', () => {

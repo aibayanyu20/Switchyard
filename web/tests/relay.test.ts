@@ -11,6 +11,7 @@ import {
   formatFingerprint,
   isHostOrIp,
   jobProgress,
+  keptNodesNotice,
   matchRelayFilter,
   nodesViaRelay,
   privilegeLabel,
@@ -222,4 +223,9 @@ test('relayGainText', () => {
   assert.equal(relayGainText({ direct: ok(100), viaRelay: ok(120) }), '')
   assert.equal(relayGainText({ direct: fail, viaRelay: ok(90) }), '经中转更快 90 ms')
   assert.equal(relayGainText({ direct: ok(90), viaRelay: fail }), '')
+})
+
+test('v0.30: keptNodesNotice names the nodes a server rename left alone', () => {
+  assert.equal(keptNodesNotice(['家宽 VLESS']), '这些节点的名字是单独改过的，没有跟着服务器改名：家宽 VLESS。要改请到「节点」页编辑它们')
+  assert.match(keptNodesNotice(['a', 'b', 'c'], 2), /：a、b 等 3 个。/)
 })

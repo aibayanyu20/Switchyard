@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -319,6 +320,24 @@ func InboundLabel(sp model.InboundSpec) string {
 		}
 	}
 	return l
+}
+
+// InboundLabels lists every InboundLabel an inbound of protocol p can
+// have, whatever its transport, security or method: a node named
+// "<server> · <one of these>" still has its automatic name (v0.30: it
+// follows a transport change at the next deploy).
+func InboundLabels(p string) []string {
+	var out []string
+	for _, tr := range []string{"", "tcp", "ws", "grpc", "httpupgrade", "http"} {
+		for _, sec := range []string{"", "none", "tls", "reality"} {
+			for _, m := range []string{"", "2022-blake3-aes-128-gcm"} {
+				if l := InboundLabel(model.InboundSpec{Protocol: p, Transport: tr, Security: sec, Method: m}); !slices.Contains(out, l) {
+					out = append(out, l)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // randomAlnum returns n random [a-z0-9] chars.

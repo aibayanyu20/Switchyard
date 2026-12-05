@@ -12,6 +12,7 @@ import { formatTime, hostPort } from '@/utils/format'
 import { relayStatusMeta } from '@/utils/relay'
 import { latencyTone } from '@/utils/status'
 import { NODE_LIVE_KEY, nodeRef } from '@/utils/traffic'
+import { nodeRouteChip } from './nodeUtils'
 
 /**
  * One node as a compact tile (Clash Verge style): name + latency on the
@@ -67,19 +68,23 @@ const lat = computed(() => {
     return { tone: 'neutral', text: '测速' }
   return { tone: latencyTone(ms), text: String(ms) }
 })
-// relay chip: tone and tip follow the relay's health (like RelayBadge)
+// route chip (v0.30): 「经 X」 behind a relay (tone and tip follow the relay's health, like
+// RelayBadge), 「直连」 on the direct twin of such a node, nothing on the other nodes
 const relayChip = computed(() => {
   const id = props.node.relayId
-  if (!id)
+  const r = id ? relays.byId(id) : undefined
+  const chip = nodeRouteChip(props.node, r?.name)
+  if (!chip)
     return null
-  const r = relays.byId(id)
+  if (chip.kind === 'direct')
+    return { text: chip.text, cls: 'nt-chip-ok', tip: chip.title }
   if (!r)
-    return { name: `#${id}`, cls: relays.loaded ? 'nt-chip-bad' : 'nt-chip-accent', tip: relays.loaded ? `中转机 #${id} 已不存在：经由它的连接会失败，不会改走直连` : '' }
+    return { text: chip.text, cls: relays.loaded ? 'nt-chip-bad' : 'nt-chip-accent', tip: relays.loaded ? `中转机 #${id} 已不存在：经由它的连接会失败，不会改走直连` : chip.title }
   if (!r.enabled)
-    return { name: r.name, cls: '', tip: `中转机「${r.name}」已停用：经由它的连接会失败，不会改走直连` }
+    return { text: chip.text, cls: '', tip: `中转机「${r.name}」已停用：经由它的连接会失败，不会改走直连` }
   if (r.status !== 'ready')
-    return { name: r.name, cls: 'nt-chip-warn', tip: `中转机${relayStatusMeta(r.status).label}：经由它的连接会失败，不会改走直连` }
-  return { name: r.name, cls: 'nt-chip-accent', tip: `流量先到中转机「${r.name}」，再由它连到这个节点` }
+    return { text: chip.text, cls: 'nt-chip-warn', tip: `中转机${relayStatusMeta(r.status).label}：经由它的连接会失败，不会改走直连` }
+  return { text: chip.text, cls: 'nt-chip-accent', tip: chip.title }
 })
 
 // the tile: a click anywhere opens the editor, except on its own controls
@@ -105,17 +110,19 @@ const menuItems = computed(() => [
   { key: 'info', label: `${hostPort(props.node.server, props.node.port)} · ${props.usedBy.length ? `${props.usedBy.length} 台在用：${props.usedBy.join('、')}` : '还没有设备用它'}`, disabled: true },
   ...(sourceLabel.value ? [{ key: 'source', label: `${sourceLabel.value} ›` }] : []),
   { type: 'divider' as const },
-  { key: 'edit', label: managed.value || external.value ? '改名' : '编辑' },
+  { key: 'edit', label: props.node.directTwin ? '查看' : managed.value || external.value ? '改名' : '编辑' },
   { key: 'test', label: '测速', disabled: props.testing || !props.node.enabled },
   managed.value ? { key: 'share', label: '分享链接 / 二维码' } : { key: 'copy', label: '复制链接', disabled: !props.node.shareLink },
   ...(props.showRules ? [{ key: 'rules', label: ruleCount.value ? `本节点专属规则（${ruleCount.value} 条）` : '本节点专属规则（高级）' }] : []),
   { key: 'toggle', label: props.node.enabled ? '停用' : '启用' },
   { type: 'divider' as const },
-  managed.value
-    ? { key: 'remove', label: '删除（请到「我的服务器」移除协议）', disabled: true }
-    : external.value
-      ? { key: 'remove', label: '删除（由外部订阅管理）', disabled: true }
-      : { key: 'remove', label: '删除', danger: true },
+  props.node.directTwin
+    ? { key: 'remove', label: '删除（到服务器详情关掉「同时保留直连节点」）', disabled: true }
+    : managed.value
+      ? { key: 'remove', label: '删除（请到「我的服务器」移除协议）', disabled: true }
+      : external.value
+        ? { key: 'remove', label: '删除（由外部订阅管理）', disabled: true }
+        : { key: 'remove', label: '删除', danger: true },
 ])
 
 async function onMenu({ key }: { key: string | number }) {
@@ -190,7 +197,7 @@ async function onMenu({ key }: { key: string | number }) {
       <span class="nt-chips">
         <span v-if="node.extRemoved" class="nt-chip nt-chip-warn" title="订阅里已经没有这个节点，但还有设备或规则在用，所以先停用保留。改掉引用后可以在外部订阅里刷新或删除。">已从订阅移除</span>
         <span v-else-if="!node.enabled" class="nt-chip nt-chip-strong">已停用</span>
-        <span v-if="relayChip" class="nt-chip" :class="relayChip.cls" :title="relayChip.tip">经 {{ relayChip.name }}</span>
+        <span v-if="relayChip" class="nt-chip" :class="relayChip.cls" :title="relayChip.tip">{{ relayChip.text }}</span>
         <span class="nt-chip" :class="`nt-chip-${protocolTone(node.protocol || '')}`">{{ node.protocol || '?' }}</span>
         <span v-if="node.transport" class="nt-chip">{{ node.transport }}</span>
         <span v-if="security" class="nt-chip" :class="node.security === 'reality' ? 'nt-chip-signal' : ''">{{ security }}</span>

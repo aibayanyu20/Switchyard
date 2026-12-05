@@ -327,7 +327,8 @@ func (s *Store) ClashSecret(ctx context.Context) (string, error) {
 // SetServerConfig writes the desired exit configuration of server id (role,
 // inbounds, via relay, firewall/private switches, optionally the sealed
 // secrets and listen port) and re-points the generated nodes' relay_id to
-// ViaRelayID, in one transaction.
+// ViaRelayID, in one transaction; the direct twins (v0.30) come and go with
+// ViaRelayID / KeepDirect (a used one blocks it: *InboundInUseError).
 func (s *Store) SetServerConfig(ctx context.Context, id int64, c ServerConfig) (model.Relay, error) {
 	return s.setServerConfig(ctx, id, c)
 }
@@ -346,7 +347,8 @@ func (s *Store) SetDeployedHash(ctx context.Context, id int64, hash string) erro
 // InboundKey) in one transaction: existing nodes keep id, name, enabled and
 // rules (outbound, wrapper, summary, source and relay_id are overwritten),
 // missing ones are created enabled, and nodes whose key is gone are deleted
-// unless referenced (*InboundInUseError).
+// unless referenced (*InboundInUseError). The direct twins (v0.30) are
+// synced too (their ids are in created / removed).
 func (s *Store) UpsertServerNodes(ctx context.Context, serverID int64, gen []GeneratedNode) (created, updated, removed []int64, err error) {
 	return s.upsertServerNodes(ctx, serverID, gen)
 }

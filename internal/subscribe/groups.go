@@ -291,6 +291,10 @@ func (r *resolved) customGroups(cs []namedCustom) []customOut {
 						add(x.Name, 0)
 						break
 					}
+					if x.TwinNodeID == id && x.Twin != "" { // v0.30: the gateway's direct twin
+						add(x.Twin, 0)
+						break
+					}
 				}
 			} else if id, ok := GroupID(m); ok {
 				if n, ok := r.customs[id]; ok {

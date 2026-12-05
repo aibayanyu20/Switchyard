@@ -4,7 +4,8 @@ import type { SshForm } from '@/utils/relay'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { ApiError, relaysApi } from '@/api'
 import { useRelaysStore } from '@/stores/relays'
-import { credentialsOf, emptySshForm, formatFingerprint, validateServerAddress, validateSshHost, validateSshPort, validateSshUser } from '@/utils/relay'
+import { feedback } from '@/utils/feedback'
+import { credentialsOf, emptySshForm, formatFingerprint, keptNodesNotice, validateServerAddress, validateSshHost, validateSshPort, validateSshUser } from '@/utils/relay'
 import { askAgain } from '@/utils/sshCredentials'
 import { sshViaLost, sshViaUsers } from '@/utils/sshVia'
 import CredentialsInline from './CredentialsInline.vue'
@@ -91,6 +92,8 @@ async function save() {
     const res = await relaysApi.update(r.id, input)
     relaysStore.upsert(res.relay)
     open.value = false
+    if (res.keptNodeNames?.length)
+      feedback.message.warning(keptNodesNotice(res.keptNodeNames), 8)
   }
   catch (e) {
     error.value = e instanceof ApiError && e.problems.length ? e.problems.join('；') : e instanceof Error ? e.message : String(e)

@@ -13,7 +13,7 @@ import AddNodeDialog from '@/components/nodes/AddNodeDialog.vue'
 import NodeCardGrid from '@/components/nodes/NodeCardGrid.vue'
 import NodeFilters from '@/components/nodes/NodeFilters.vue'
 import NodeTable from '@/components/nodes/NodeTable.vue'
-import { groupNodesBySource } from '@/components/nodes/nodeUtils'
+import { groupNodesBySource, orderTwins } from '@/components/nodes/nodeUtils'
 import RelaySelect from '@/components/relays/RelaySelect.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
@@ -188,8 +188,10 @@ const filtered = computed(() => {
   const today = new Map(list.map(n => [n.id, todayTotal(trafficSnapshot.value?.[nodeRef(n.id)])]))
   return [...list].sort((a, b) => (today.get(b.id) ?? 0) - (today.get(a.id) ?? 0))
 })
-const visibleIds = computed(() => filtered.value.map(n => n.id))
-const groups = computed(() => groupNodesBySource(filtered.value))
+// v0.30: in the default order each 直连 twin sits right after its node behind the relay
+const ordered = computed(() => (sortBy.value === 'default' ? orderTwins(filtered.value) : filtered.value))
+const visibleIds = computed(() => ordered.value.map(n => n.id))
+const groups = computed(() => groupNodesBySource(ordered.value))
 // 按分组勾选: per-group checkbox state (a group only holds visible nodes)
 const groupSel = computed(() => new Map(groups.value.map(g => [g.source, selectAllState(g.nodes.map(n => n.id), selected.value)])))
 function selectGroup(list: Node[], on: boolean) {
@@ -474,7 +476,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
     <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
       <NodeTable
         v-model:selected="selected"
-        :nodes="filtered"
+        :nodes="ordered"
         :groups="groups"
         :loading="loading"
         :busy-id="busyId"

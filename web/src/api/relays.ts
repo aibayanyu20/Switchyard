@@ -21,7 +21,8 @@ export const relaysApi = {
   /** SSH + system check; 200 even when ok=false (errors are rendered inline) */
   probe: (req: RelayProbeRequest) => http.post<RelayProbeResponse>('/relays/probe', req, { silent: true }),
   create: (input: RelayCreateInput) => http.post<{ relay: Relay, apply: ApplyResult }>('/relays', input, { silent: true }),
-  update: (id: number, input: RelayUpdateInput) => http.put<{ relay: Relay, apply: ApplyResult }>(`/relays/${id}`, input),
+  /** keptNodeNames (v0.30): generated nodes a server rename left alone (named by hand) */
+  update: (id: number, input: RelayUpdateInput) => http.put<{ relay: Relay, apply: ApplyResult, keptNodeNames?: string[] }>(`/relays/${id}`, input),
   /** detach = clear relayId on the nodes going through it first */
   remove: (id: number, detach = false) =>
     http.del<{ apply: ApplyResult, detached: number[] }>(`/relays/${id}${detach ? '?detach=1' : ''}`, { silent: true }),

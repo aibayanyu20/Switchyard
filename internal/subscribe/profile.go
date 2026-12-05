@@ -122,6 +122,10 @@ type Proxy struct {
 	KeepDirect bool
 	// Twin is the name of that twin (set by resolve; "" = none).
 	Twin string
+	// TwinNodeID (v0.30) is the model.Node id of the gateway's direct twin
+	// of this node (0 = none): a custom group member "node:<TwinNodeID>"
+	// is Twin.
+	TwinNodeID int64
 }
 
 // ExtSource is one external subscription merged into the profile.
@@ -323,7 +327,7 @@ func (p *Profile) nameTwins(groupNames []string) map[string]string {
 		if !x.KeepDirect || x.Via == nil || x.ExtID != 0 {
 			continue
 		}
-		base := x.Name + " · 直连"
+		base := x.Name + model.DirectTwinSuffix // the gateway's twins are named the same (model.DirectTwinName)
 		n := base
 		for j := 2; taken[n] || ReservedGroupName(n); j++ {
 			n = fmt.Sprintf("%s %d", base, j)

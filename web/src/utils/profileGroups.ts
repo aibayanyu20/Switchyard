@@ -88,6 +88,8 @@ export interface PoolNode {
   serverName?: string
   extSubId?: number | null
   extRemoved?: boolean
+  /** v0.30: the gateway's 直连 twin of a node behind a relay (subscriptions have their own twins) */
+  directTwin?: boolean
 }
 
 export interface GroupLookup {
@@ -192,11 +194,14 @@ export function matchesKeywords(name: string, include: readonly string[], exclud
 
 /**
  * Nodes the preview counts on: the nodes of 我的服务器 that subscriptions
- * deliver (v0.17 `liveServer`: enabled, deployed exit servers) plus enabled
+ * deliver (v0.17 `liveServer`: enabled, deployed exit servers; the 直连
+ * twins only with `twins`, for 手动选择 groups) plus enabled
  * nodes of enabled external subscriptions (own first, then external, in list order).
  */
-export function previewPool<N extends PoolNode>(nodes: readonly N[], enabledExt?: (id: number) => boolean, liveServer?: (id: number) => boolean): N[] {
-  const own = nodes.filter(n => !!n.serverId && (liveServer ? liveServer(n.serverId!) : true))
+export function previewPool<N extends PoolNode>(nodes: readonly N[], enabledExt?: (id: number) => boolean, liveServer?: (id: number) => boolean, twins = false): N[] {
+  // 直连 twins join by name only groups chosen by hand (`twins`: select), in subscriptions
+  // (their own twins, named the same) and on the gateway alike; automatic groups never get them
+  const own = nodes.filter(n => !!n.serverId && (twins || !n.directTwin) && (liveServer ? liveServer(n.serverId!) : true))
   const ext = nodes.filter(n => !n.serverId && !!n.extSubId && n.enabled !== false && !n.extRemoved && (enabledExt ? enabledExt(n.extSubId!) : true))
   return [...own, ...ext]
 }
@@ -521,9 +526,11 @@ export function memberPickerTree(ctx: {
   if (ctx.servers.length) {
     out.push(section('服务器', 'server', ctx.servers.map((s) => {
       const nodes = ctx.nodes.filter(n => n.serverId === s.id)
-      const n = leaf(`${s.name}（整台，${nodes.length} 个节点）`, `server:${s.id}`)
+      // 整台 is its nodes behind the relay: the 直连 twins only count when picked one by one
+      const whole = nodes.filter(n => !n.directTwin).length
+      const n = leaf(`${s.name}（整台，${whole} 个节点）`, `server:${s.id}`)
       if (nodes.length)
-        n.children = nodes.map(x => leaf(x.name, `node:${x.id}`))
+        n.children = nodes.map(x => leaf(x.directTwin ? `${x.name}（不经中转，「整台」不含它）` : x.name, `node:${x.id}`))
       return n
     })))
   }

@@ -235,6 +235,16 @@ type Node struct {
 	ServerID      *int64 `json:"serverId"`
 	ServerInbound string `json:"serverInbound"`
 	ServerName    string `json:"serverName,omitempty"`
+	// DirectTwin (v0.30, 保留直连节点 on the gateway): a generated node that
+	// is the direct twin of the generated node with the same ServerID /
+	// ServerInbound (its "source"): the same outbound — the exit's own
+	// address and public port — but never through the server's relay
+	// (RelayID nil). It exists while the server has a ViaRelayID and
+	// KeepDirect; the store keeps it in sync (outbound, credentials and
+	// name follow the source, see DirectTwinName); enabled and rules are
+	// its own. Automatic choices (a whole server, url-test groups) leave it
+	// out unless it is picked by hand.
+	DirectTwin bool `json:"directTwin"`
 	// Wrapper (v0.9) is an optional second outbound (without tag/detour) the
 	// node is dialled through, e.g. the shadowtls client of a ShadowTLS v3
 	// node. The compiler emits it as "node-<id>-stls". Server-side only.

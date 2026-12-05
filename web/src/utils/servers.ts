@@ -542,9 +542,9 @@ export function subPortsRecheckNote(r: Pick<Relay, 'natPorts'>, rows: Pick<SubFo
   return `上面这些端口连不上时，「流量与用量」页会提醒；${nat ? '加好映射后' : '放行后'}一分钟内会自动确认，提醒会自己消失，不用重新部署。`
 }
 
-/** the text under 「订阅里同时保留直连节点」 (保留直连节点, v0.29) of an exit behind a relay */
+/** the text under 「同时保留直连节点」 (保留直连节点: subscriptions v0.29, 节点 page v0.30) of an exit behind a relay */
 export function keepDirectHint(s: Pick<Relay, 'keepDirect'>): string {
   if (s.keepDirect ?? true)
-    return '除了经由中转的节点，订阅里再给一个直接连这台服务器的节点，名字后面带「直连」。在不需要中转的地方可以手动选它；自动选择仍然只用经由中转的节点。改了之后让订阅用户更新订阅即可，不用重新部署。'
-  return '订阅里只有经由中转的节点。打开后，会再给一个直接连这台服务器的节点（名字后面带「直连」），在不需要中转的地方可以手动选它。'
+    return '除了经由中转的节点，「节点」页和订阅里都再给一个直接连这台服务器的节点，名字后面带「直连」。在不需要中转的地方可以手动选它；自动选择仍然只用经由中转的节点。改了立即生效，不用重新部署（订阅用户更新订阅即可）。'
+  return '只有经由中转的节点。打开后，「节点」页和订阅里会再给一个直接连这台服务器的节点（名字后面带「直连」），在不需要中转的地方可以手动选它。'
 }

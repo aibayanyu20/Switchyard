@@ -505,13 +505,13 @@ async function cancelProtocols() {
                 <div v-if="s.viaRelayId" class="sy-row justify-between gap-3 mt-2">
                   <div class="min-w-0">
                     <div class="text-body font-500">
-                      订阅里同时保留直连节点
+                      同时保留直连节点
                     </div>
                     <div class="text-caption text-sy-muted">
                       {{ keepDirectHint(s) }}
                     </div>
                   </div>
-                  <a-switch :checked="s.keepDirect ?? true" :loading="busy === 'direct'" aria-label="订阅里同时保留直连节点" @change="(v: any) => patch('direct', { keepDirect: !!v })" />
+                  <a-switch :checked="s.keepDirect ?? true" :loading="busy === 'direct'" aria-label="同时保留直连节点" @change="(v: any) => patch('direct', { keepDirect: !!v })" />
                 </div>
               </div>
             </div>

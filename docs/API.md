@@ -1873,7 +1873,7 @@ record may have both roles (`ss-in` stays the first inbound, byte-identical).
 | `sshViaName` | string | its name |
 | `firewallAuto` | bool | open the ports in ufw/firewalld on deploy (default true) |
 | `exitAllowPrivate` | bool | default false: exit inbounds may not reach private/LAN IPs (server rule `{"inbound":["sy-*"],"ip_is_private":true,"action":"reject"}`) |
-| `keepDirect` | bool | v0.29 保留直连节点 (default true, also for exits that existed before): with `viaRelayId`, subscriptions also get every node of this exit as it is — the exit's own address and public port — named `"<node> · 直连"` (unique within the profile; the node behind the relay keeps its name). It is right after that node in the groups chosen by hand (节点选择, the server group, custom `select` groups, Clash `GLOBAL`; in a custom group the twins follow its `include` / `exclude` keywords: an `exclude` match keeps a twin out, an `include` match brings it in even without its node, so `include: ["直连"]` is a group of only direct nodes), never in automatic ones (自动选择, `url-test` / `fallback` / `load-balance`); rule targets keep pointing at the relayed node. Quantumult X, Shadowrocket and links list it right after the node at the 转发端口. No twin where that node itself stays direct (relay or 转发端口 not ready). No deploy needed |
+| `keepDirect` | bool | v0.29 保留直连节点 (default true, also for exits that existed before): with `viaRelayId`, subscriptions also get every node of this exit as it is — the exit's own address and public port — named `"<node> · 直连"` (unique within the profile; the node behind the relay keeps its name). It is right after that node in the groups chosen by hand (节点选择, the server group, custom `select` groups, Clash `GLOBAL`; in a custom group the twins follow its `include` / `exclude` keywords: an `exclude` match keeps a twin out, an `include` match brings it in even without its node, so `include: ["直连"]` is a group of only direct nodes), never in automatic ones (自动选择, `url-test` / `fallback` / `load-balance`); rule targets keep pointing at the relayed node. Quantumult X, Shadowrocket and links list it right after the node at the 转发端口. No twin where that node itself stays direct (relay or 转发端口 not ready). v0.30: the gateway gets the same twins as nodes of their own (`Node.directTwin`, see 「Direct twins」; turning it off while one is used → 409 `direct_twin_in_use`). No deploy needed: applied at once |
 | `exitDns` | string | v0.13 出口 DNS: resolver the exit uses for destinations. `""` (default) = the server's system resolver (`/etc/resolv.conf`); otherwise `1.1.1.1` (= udp), `udp://` `tcp://` `tls://` `quic://` `https://…/dns-query` `h3://…`, optional `:port`. A server addressed by name is bootstrapped by the system resolver. Rendered as sing-box `dns.servers` `exit-dns` + `dns.final` + `route.default_domain_resolver`; the private guard keeps resolving and rejecting private answers. Ignored on relay-only records; a change marks `pendingDeploy`. Invalid → 400 |
 | `pendingDeploy` | bool | the desired spec differs from what was last deployed (also true before the first deploy and after an uninstall) |
 | `securityGroupPorts` | string | e.g. `TCP/UDP 443、TCP/UDP 31234` — what to open in the cloud security group |
@@ -1921,12 +1921,74 @@ listen-wait set): vless vmess trojan anytls shadowtls http snell → TCP;
 socks mixed → TCP+UDP (listen TCP); hysteria2 hysteria tuic → UDP;
 shadowsocks naive → TCP+UDP.
 
-Nodes gain `serverId`, `serverInbound`, `serverName` (generated nodes).
+Nodes gain `serverId`, `serverInbound`, `serverName` (generated nodes;
+v0.30 also `directTwin`, see below).
 Generated nodes are upserted in place on every deploy (id, name, enabled and
 rules are kept; outbound, summary, source and `relayId = viaRelayId` are
 overwritten). PUT `/api/nodes/{id}` on one may change only `name`/`enabled`
 (another outbound or relayId → 409 `server_managed`); DELETE and batch
-delete / setRelay are refused the same way. The ShadowTLS node is an ss2022
+delete / setRelay are refused the same way.
+
+**Names of generated nodes (v0.30).** A new generated node is named
+`"<server name> · <protocol label>"` (or the protocol's own `name`). A PUT of
+the server (`/api/servers/{id}` or `/api/relays/{id}`) that renames it (or a
+protocol's `name`) renames its nodes at once, no deploy needed: a node whose
+name is still the automatic one under the old names gets the new one, and
+on a server rename a node (of a protocol without its own `name`) whose name
+starts with `"<old server name> · "` gets `"<new server name> · "` instead
+(the rest kept: names from an older label wording or an earlier version
+follow too). The label stays the one the node has: a PUT that only changes
+a protocol's transport / security / method renames nothing; the next deploy
+renames a node whose name is `"<server name> · <any label of that
+protocol>"` to the label it now has. Any other name was given by hand
+(PUT `/api/nodes/{id}` `name`) and is kept: the PUT response lists them in
+`keptNodeNames` (`[]` when none; the UI shows them after 编辑登录信息).
+There is no separate flag: a name of the automatic form counts as automatic.
+`source` (the group on the 节点 page) becomes the new server name on every
+generated node. Ids never change, so devices, rules, groups and backups that
+pick a node keep working; subscriptions use the node names, so subscribers
+see the new names after updating.
+
+**Direct twins (v0.30, 保留直连节点 on the gateway).** While an exit has
+`viaRelayId` and `keepDirect`, each of its generated nodes has a direct twin:
+another generated node (`directTwin: true`, same `serverId` /
+`serverInbound`, `relayId: null`) with the same outbound — the exit's own
+address and public port (the NAT mapped port) — named
+`"<node> · 直连"` (the node's name cut to fit 128 characters, never the
+suffix). It is compiled as a plain `node-<id>` outbound without `detour`
+(the node itself keeps `detour: relay-<via>`), so it can be speed-tested,
+picked as a device's exit, in rules, as 备用节点 and in 规则方案 groups like
+any node. The twin keeps its id across deploys and edits; outbound,
+wrapper, summary, `source` and name follow its node (the name too after a
+hand rename of the node); `enabled` (copied when it is created) and rules
+are its own. PUT `/api/nodes/{id}` of a twin may change `enabled` only (a
+different `name` → 400 「直连节点的名字跟着…」); DELETE → 409
+`server_managed` 「…请到服务器详情里关掉「同时保留直连节点」」. Twins are
+created and removed with the server: by a PUT that sets `viaRelayId` or
+turns `keepDirect` on (applied to the gateway at once, no deploy), by a
+deploy that adds a protocol; removed when `viaRelayId` is cleared,
+`keepDirect` is turned off, the protocol or the server goes. A twin still
+used (device, node or global rules, settings, and — for clearing
+`viaRelayId` / turning `keepDirect` off — a 规则方案 rule target, final
+target or custom group member `node:<twin id>`) blocks that: PUT → 409
+`direct_twin_in_use` `{refs}` (nothing is saved; when `viaRelayId` is
+cleared the message says to point them at the node itself, which is direct
+then), deploy / delete → 409 `inbound_in_use` like the other generated
+nodes. A removed twin never comes back with the same id. Automatic choices
+leave twins out unless they are the device's own pick: on a device with a
+规则方案, a `server:<id>` target resolves to the nodes behind the relay (a
+twin only when it is the device's default exit), url-test / fallback /
+load-balance groups never add twins by name, and a `select` group adds them
+by name only when its keywords match no other node, enabled or not (e.g.
+`include: ["直连"]`): a disabled node behind the relay is never replaced by
+its twin. In subscriptions the
+twin row is not a node of its own (they build their own twin, see
+`keepDirect`); a custom group member `node:<twin id>` stands for that
+subscription twin. The server view (`inbounds[].nodeId`), deploy delays and
+the health check use the node behind the relay; `generatedNodeCount`
+counts twins too.
+
+The ShadowTLS node is an ss2022
 outbound (`udp_over_tcp`) plus a wrapper compiled as `node-<id>-stls`
 (`detour` chain node → wrapper → relay); activity attributes `-stls` to the
 node.
@@ -2130,6 +2192,7 @@ equivalent outbound (test).
 | `inbound_in_use` | 409 | a generated node to be removed is still referenced (`refs`) |
 | `relay_in_use` | 409 | relay role off / delete while nodes or servers go through it |
 | `server_managed` | 409 | edit / delete / setRelay of a generated node |
+| `direct_twin_in_use` | 409 | v0.30: clearing `viaRelayId` / turning `keepDirect` off would remove a direct twin that is still referenced, 规则方案 included (`refs`) |
 | `not_relay` | 409 | batch setRelay to a record without the relay role |
 | `secrets_lost` | 409 (deploy) / job | stored keys cannot be opened; deploy with `regenerate:true` |
 | `unreachable_port` | job | service runs, nothing reachable; hint lists the security-group ports |
@@ -3032,6 +3095,16 @@ v0.29: `subscribers` gains `ipv6_proxy INTEGER NOT NULL DEFAULT 0`
 (`Subscriber.ipv6Proxy`, 我的网络有 IPv6). Backups carry it; older backups
 and existing subscribers migrate with it off (the subscriptions stay as
 before).
+
+### Migration (user_version 26)
+
+v0.30: `nodes` gains `direct_twin INTEGER NOT NULL DEFAULT 0`
+(`Node.directTwin`) and the unique index `nodes_server_inbound` becomes
+`(server_id, server_inbound, direct_twin)`. The migration creates the direct
+twins of every exit that has `viaRelayId` and `keepDirect` (so after the
+upgrade the 节点 page shows a 「· 直连」 node next to each node behind a
+relay; the gateway config changes once). Backups carry the column; older
+backups migrate the same way.
 
 ## 待处理请求 (v0.25)
 

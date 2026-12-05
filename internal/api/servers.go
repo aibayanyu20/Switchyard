@@ -110,7 +110,7 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 	for _, sp := range r.Inbounds {
 		iv := inboundView{InboundSpec: sp, PublicPort: r.PublicPort(sp.Port), Label: relay.InboundLabel(sp), L4: l4Names(relay.L4Of(sp))}
 		for _, n := range nodes {
-			if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key {
+			if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key && !n.DirectTwin {
 				id := n.ID
 				iv.NodeID, iv.NodeName, iv.LastDelayMs = &id, n.Name, n.LatencyMs
 			}
@@ -303,6 +303,92 @@ func generatedNodeRefs(in snapshotLike, server int64, keep map[string]bool) []st
 	return refs
 }
 
+// wantsDirectTwins reports whether the gateway has direct twins of the
+// generated nodes of r (保留直连节点, v0.30): r goes through a relay and
+// keeps them.
+func wantsDirectTwins(r model.Relay) bool { return r.ViaRelayID != nil && r.KeepDirect }
+
+// directTwinRefs lists refs to the direct twins of server: devices, rules
+// and settings (nodeRefMessage) and 规则方案 (rule targets, custom group
+// members; model.ProfileRefersToNode). A twin that goes never comes back
+// with the same id, so a 规则方案 pointing at it would block that traffic
+// on the devices that use it.
+func directTwinRefs(in snapshotLike, profiles []model.RuleProfile, server int64) []string {
+	var refs []string
+	for _, n := range in.nodes {
+		if !n.DirectTwin || n.ServerID == nil || *n.ServerID != server {
+			continue
+		}
+		var parts []string
+		if msg := nodeRefMessage(n.ID, in.devices, in.nodes, in.global, in.settings); msg != "" {
+			parts = append(parts, strings.TrimSuffix(strings.TrimPrefix(msg, "被"), " 使用，无法删除"))
+		}
+		for _, p := range profiles {
+			if model.ProfileRefersToNode(p, n.ID) {
+				parts = append(parts, "规则方案「"+p.Name+"」")
+			}
+		}
+		if len(parts) > 0 {
+			refs = append(refs, "节点「"+n.Name+"」被"+strings.Join(parts, "、")+" 使用")
+		}
+	}
+	return refs
+}
+
+// autoNodeName is the name a deploy gives the node of inbound sp of r
+// (generatedNodes).
+func autoNodeName(r model.Relay, sp model.InboundSpec) string {
+	name := sp.Name
+	if name == "" {
+		name = r.Name + " · " + relay.InboundLabel(sp)
+	}
+	return truncRunes(name, maxNodeName)
+}
+
+// autoNodeNames are the names that still count as automatic for the node
+// of inbound sp of r at a deploy: r's name with any label of the protocol
+// (the node follows a transport / security change then, not before).
+func autoNodeNames(r model.Relay, sp model.InboundSpec) []string {
+	if sp.Name != "" {
+		return nil
+	}
+	var out []string
+	for _, l := range relay.InboundLabels(sp.Protocol) {
+		out = append(out, truncRunes(r.Name+" · "+l, maxNodeName))
+	}
+	return out
+}
+
+// nodeRenames maps the inbound keys of next whose node follows a renamed
+// server or protocol name (PUT, applied at once). The label (transport,
+// security) stays the one of prev: the node's outbound changes only at the
+// next deploy, which renames it then (autoNodeNames).
+func nodeRenames(prev, next model.Relay) map[string]store.NodeRename {
+	old := map[string]model.InboundSpec{}
+	for _, sp := range prev.Inbounds {
+		old[sp.Key] = sp
+	}
+	out := map[string]store.NodeRename{}
+	for _, sp := range next.Inbounds {
+		o, ok := old[sp.Key]
+		if !ok || (prev.Name == next.Name && o.Name == sp.Name) {
+			continue
+		}
+		same := o
+		same.Name = sp.Name
+		nr := store.NodeRename{Old: autoNodeName(prev, o), New: autoNodeName(next, same)}
+		if o.Name == "" && sp.Name == "" && prev.Name != next.Name {
+			// also names from an older label or an earlier server name
+			// that are still "<server> · …"
+			nr.OldPrefix, nr.NewPrefix = prev.Name+" · ", next.Name+" · "
+		}
+		if nr.Old != nr.New {
+			out[sp.Key] = nr
+		}
+	}
+	return out
+}
+
 // viaRelayUsers names the servers whose generated nodes go through id.
 func viaRelayUsers(relays []model.Relay, id int64) []string {
 	var out []string
@@ -331,6 +417,24 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 		writeCode(w, http.StatusConflict, "inbound_in_use",
 			"要移除的协议生成的节点还在被使用："+strings.Join(refs, "；"), map[string]any{"refs": refs})
 		return true
+	}
+	if wantsDirectTwins(prev) && !wantsDirectTwins(next) {
+		profiles, err := s.st.ListRuleProfiles(ctx)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return true
+		}
+		if refs := directTwinRefs(snap, profiles, prev.ID); len(refs) > 0 {
+			msg := "直连节点还在被使用：" + strings.Join(refs, "；") + "。请先改掉这些出口，或者保留直连节点"
+			if next.ViaRelayID == nil {
+				// 保留直连节点 is still on: the twins go because the nodes
+				// themselves connect directly now
+				msg = "去掉中转后直连节点会消失（原来的节点本身就变成直连，用的是同一个地址和端口）：" + strings.Join(refs, "；") +
+					"。请先把这些出口改成对应的原节点（名字去掉「" + strings.TrimPrefix(model.DirectTwinSuffix, " ") + "」的那个），再去掉中转"
+			}
+			writeCode(w, http.StatusConflict, "direct_twin_in_use", msg, map[string]any{"refs": refs})
+			return true
+		}
 	}
 	if prev.HasRelayRole() && !next.HasRelayRole() {
 		var parts []string
@@ -563,11 +667,7 @@ func generatedNodes(spec model.Relay, sec model.ServerSecrets) ([]store.Generate
 		if err != nil {
 			return nil, err
 		}
-		name := sp.Name
-		if name == "" {
-			name = spec.Name + " · " + relay.InboundLabel(sp)
-		}
-		out = append(out, store.GeneratedNode{InboundKey: sp.Key, Name: truncRunes(name, maxNodeName), Outbound: ob,
+		out = append(out, store.GeneratedNode{InboundKey: sp.Key, Name: autoNodeName(spec, sp), AutoNames: autoNodeNames(spec, sp), Outbound: ob,
 			Wrapper: wr, RelayID: spec.ViaRelayID})
 	}
 	return out, nil
@@ -649,7 +749,7 @@ func (s *Server) serverHooks(run *relay.Run, rl model.Relay) relay.ServerHooks {
 			}
 			ids := map[string]int64{}
 			for _, n := range nodes {
-				if n.ServerID != nil && *n.ServerID == id {
+				if n.ServerID != nil && *n.ServerID == id && !n.DirectTwin {
 					ids[n.ServerInbound] = n.ID
 				}
 			}
@@ -728,7 +828,7 @@ func (s *Server) checkServer(ctx context.Context, rl model.Relay) (tcp checkOutc
 	nodes, _ := s.st.ListNodes(ctx)
 	ids := map[string]int64{}
 	for _, n := range nodes {
-		if n.ServerID != nil && *n.ServerID == rl.ID && n.Enabled && len(ids) < maxHealthNodes {
+		if n.ServerID != nil && *n.ServerID == rl.ID && n.Enabled && !n.DirectTwin && len(ids) < maxHealthNodes {
 			ids[n.ServerInbound] = n.ID
 		}
 	}

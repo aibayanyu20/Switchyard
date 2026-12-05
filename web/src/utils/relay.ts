@@ -442,3 +442,12 @@ export function sshFormProblem(f: SshForm): string {
     || (f.authType === 'password' ? (f.password ? '' : '请填写 SSH 密码') : (f.privateKey.trim() ? '' : '请粘贴或选择私钥文件'))
     || (f.authType === 'key' && f.privateKey.length > 16 * 1024 ? '私钥文件过大（最多 16 KB）' : '')
 }
+
+/**
+ * v0.30: after a server rename, the generated nodes whose names were given
+ * by hand keep them; the notice names them (at most `max`).
+ */
+export function keptNodesNotice(names: readonly string[], max = 5): string {
+  const shown = names.slice(0, max).join('、')
+  return `这些节点的名字是单独改过的，没有跟着服务器改名：${shown}${names.length > max ? ` 等 ${names.length} 个` : ''}。要改请到「节点」页编辑它们`
+}

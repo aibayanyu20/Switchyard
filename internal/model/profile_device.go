@@ -7,10 +7,12 @@ package model
 //
 //	direct / block / drop  the same
 //	proxy / auto           the device's default outbound (with its backups)
-//	server:<id> / ext:<id> its nodes (the device's default first when it is one of them)
+//	server:<id> / ext:<id> its nodes (the device's default first when it is one of them;
+//	                       a direct twin only when it is that default)
 //	group:<id>             fallback: the members in order; url-test and
 //	                       load-balance: the fastest member; select: the
-//	                       first usable member
+//	                       first usable member (by name: a direct twin only
+//	                       when the keywords match nothing else)
 //
 // A target without any node is BLOCKED (Unresolved), never sent direct:
 // that would expose the real IP. The profile's FinalTarget, InheritGlobal
@@ -69,8 +71,16 @@ func newTargetResolver(d Device, nodes []Node) *targetResolver {
 		}
 		return 2
 	}
+	twin := func(n Node) int {
+		if n.DirectTwin {
+			return 1
+		}
+		return 0
+	}
+	// v0.30: the direct twins after the nodes of the servers (a select
+	// group by name takes a node behind the relay first)
 	slices.SortStableFunc(r.nodes, func(a, b Node) int {
-		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(twin(a), twin(b)), cmp.Compare(a.ID, b.ID))
 	})
 	if d.Profile != nil {
 		for _, g := range d.Profile.Groups {
@@ -154,7 +164,12 @@ func (r *targetResolver) expand(t string, visiting map[int64]bool) exitSet {
 		return exitSet{fixed: r.d.DefaultOutbound}
 	}
 	if id, ok := refID(t, "server"); ok {
-		return exitSet{exits: r.defaultFirst(r.pick(func(n Node) bool { return n.ServerID != nil && *n.ServerID == id }))}
+		// v0.30: a whole server is its nodes behind the relay; a direct
+		// twin only when it is the device's own default
+		def := canonExit(r.d.DefaultOutbound)
+		return exitSet{exits: r.defaultFirst(r.pick(func(n Node) bool {
+			return n.ServerID != nil && *n.ServerID == id && (!n.DirectTwin || NodeRef(n.ID) == def)
+		}))}
 	}
 	if id, ok := refID(t, "ext"); ok {
 		return exitSet{exits: r.defaultFirst(r.pick(func(n Node) bool { return n.ExtSubID != nil && *n.ExtSubID == id }))}
@@ -169,10 +184,19 @@ func (r *targetResolver) expand(t string, visiting map[int64]bool) exitSet {
 	}
 	visiting[id] = true
 	defer delete(visiting, id)
-	named := func() []OutboundRef {
-		return r.pick(func(n Node) bool { return NameMatches(n.Name, g.Include, g.Exclude) })
-	}
 	ordered := g.Kind == GroupKindFallback
+	automatic := g.Kind == GroupKindURLTest || g.Kind == GroupKindLoadBalance || ordered
+	named := func() []OutboundRef {
+		// v0.30: the direct twins join a group by name only when it is
+		// chosen by hand (select), and on a device only when the keywords
+		// match no other node at all, enabled or not (include 「直连」): a
+		// twin never stands in for a node behind the relay that is
+		// disabled, which would silently skip the relay.
+		twins := !automatic && !slices.ContainsFunc(r.nodes, func(n Node) bool {
+			return !n.DirectTwin && NameMatches(n.Name, g.Include, g.Exclude)
+		})
+		return r.pick(func(n Node) bool { return (twins || !n.DirectTwin) && NameMatches(n.Name, g.Include, g.Exclude) })
+	}
 	if !ordered && g.Kind != GroupKindURLTest && g.Kind != GroupKindLoadBalance { // select
 		for _, m := range g.Members {
 			if e := r.expand(m, visiting); !e.empty() {

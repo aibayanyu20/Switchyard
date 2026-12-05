@@ -157,7 +157,7 @@ func twin(p Proxy) (Proxy, bool) {
 		return p, false
 	}
 	q := p
-	q.Name, q.Via, q.Fwd, q.Twin, q.KeepDirect = p.Twin, nil, nil, "", false
+	q.Name, q.Via, q.Fwd, q.Twin, q.KeepDirect, q.NodeID, q.TwinNodeID = p.Twin, nil, nil, "", false, p.TwinNodeID, 0
 	return q, true
 }
 

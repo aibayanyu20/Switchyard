@@ -201,6 +201,19 @@ test('v0.17 review: preview only counts nodes of live servers', () => {
   assert.deepEqual(previewPool(ns, id => id === 7).map(n => n.id), [1, 8, 2, 3, 4])
 })
 
+test('v0.30: 直连 twins are in the preview of select groups only', () => {
+  const ns = [...nodes, { id: 9, name: '东京 · 直连', serverId: 1, directTwin: true }]
+  assert.deepEqual(previewPool(ns, id => id === 7).map(n => n.id), [1, 2, 3, 4])
+  assert.deepEqual(previewPool(ns, id => id === 7, undefined, true).map(n => n.id), [1, 9, 2, 3, 4])
+})
+
+test('v0.30: 整台 counts the nodes behind the relay, twins are marked', () => {
+  const ns = [...nodes, { id: 9, name: '东京 · 直连', serverId: 1, directTwin: true }]
+  const t = memberPickerTree({ servers: [{ id: 1, name: '东京VPS' }], exts: [], nodes: ns, groups: [], selfId: 1, selected: [] })
+  assert.equal(t[1]!.children![0]!.title, '东京VPS（整台，1 个节点）')
+  assert.deepEqual(t[1]!.children![0]!.children!.map(c => c.title), [ns[0]!.name, '东京 · 直连（不经中转，「整台」不含它）'])
+})
+
 test('v0.17 review: groupReachesProxy', () => {
   const gs = [g(1, 'AI', ['proxy', 'server:1']), g(2, 'B', ['group:1']), g(3, 'C', ['server:1']), g(4, 'D', ['group:3', 'group:4'])]
   assert.equal(groupReachesProxy(gs, 1), true)

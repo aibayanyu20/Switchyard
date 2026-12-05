@@ -416,7 +416,7 @@ func (s *subject) exitOf(ref string) GraphExit {
 					// the nodes the rendered group adds by name (servers'
 					// nodes and external-subscription nodes)
 					for _, n := range s.in.Nodes {
-						if !n.Enabled || n.ExtRemoved || (n.ServerID == nil && n.ExtSubID == nil) {
+						if !n.Enabled || n.ExtRemoved || n.DirectTwin || (n.ServerID == nil && n.ExtSubID == nil) {
 							continue
 						}
 						ref := subscribe.NodeMember(n.ID)

@@ -41,6 +41,11 @@ export interface Node {
   serverInbound?: string
   /** v0.9: name of the generating server */
   serverName?: string
+  /**
+   * v0.30 保留直连节点: the 直连 twin of the generated node with the same serverId / serverInbound
+   * (the exit's own address, never through the server's relay; name 「<node> · 直连」, managed by the server)
+   */
+  directTwin?: boolean
   /** v0.10 外部订阅: refreshed by this external subscription (null/absent = not external) */
   extSubId?: number | null
   extSubName?: string

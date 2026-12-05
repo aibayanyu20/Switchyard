@@ -125,10 +125,14 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 				continue
 			}
 			name := r.Name + " · " + relay.InboundLabel(sp)
-			var nodeID int64
+			var nodeID, twinID int64
 			for _, n := range nodes {
 				if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key {
-					name, nodeID = n.Name, n.ID
+					if n.DirectTwin {
+						twinID = n.ID
+					} else {
+						name, nodeID = n.Name, n.ID
+					}
 				}
 			}
 			px := subscribe.Proxy{Name: name, Outbound: ob, Wrapper: wr, ServerID: r.ID, ServerName: r.Name, NodeID: nodeID}
@@ -142,6 +146,7 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 					// the direct twin is px as it is: the exit's own address
 					// and public port, as before 经由中转
 					px.KeepDirect = r.KeepDirect
+					px.TwinNodeID = twinID
 				}
 			}
 			if sp.Security == "tls" && sp.TLSMode != "acme" && sp.Protocol != "naive" && sec.Cert != nil {

@@ -306,3 +306,19 @@ func TestRenameVMessLink(t *testing.T) {
 		t.Fatalf("unreadable link changed: %q", got)
 	}
 }
+
+// v0.30: a custom group member "node:<id>" of the gateway's direct twin
+// is the twin in the subscription (an automatic group too: picked by hand).
+func TestTwinNodeMember(t *testing.T) {
+	p := twinProfile(true, true)
+	for i := range p.Proxies {
+		if p.Proxies[i].Name == "东京 · Trojan" {
+			p.Proxies[i].TwinNodeID = 77
+		}
+	}
+	p.Groups = append(p.Groups, CustomGroup{ID: 3, Name: "直连测速", Kind: model.GroupKindURLTest, Members: []string{NodeMember(77)}})
+	_, d, _ := renderChainDoc(t, p)
+	if l := groupMembers(d, "直连测速"); len(l) != 1 || l[0] != trojanTwin {
+		t.Fatalf("node member of the twin: %v", l)
+	}
+}

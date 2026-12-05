@@ -11,7 +11,7 @@ import { formatBytes, formatRate, formatTime, hostPort } from '@/utils/format'
 import { nodeRef, todayTotal } from '@/utils/traffic'
 import { useRelaysStore } from '@/stores/relays'
 import NodeTags from './NodeTags.vue'
-import { sourceLabel } from './nodeUtils'
+import { nodeRouteChip, sourceLabel } from './nodeUtils'
 import RelayBadge from './RelayBadge.vue'
 import ExtSubBadge from './ExtSubBadge.vue'
 import ServerBadge from './ServerBadge.vue'
@@ -110,7 +110,12 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
         <div v-if="record.serverId || record.relayId || record.extSubId" class="mt-1 flex flex-wrap gap-1">
           <ServerBadge v-if="record.serverId" :server-id="record.serverId" :server-name="record.serverName" />
           <ExtSubBadge v-if="record.extSubId" :node="record" />
-          <RelayBadge v-if="record.relayId" :relay-id="record.relayId" />
+          <RelayBadge v-if="record.relayId" :relay-id="record.relayId" :server="!!record.serverId" />
+          <a-tooltip v-if="record.directTwin" :title="nodeRouteChip(record)?.title">
+            <a-tag color="green" :bordered="false" class="m-0!">
+              直连
+            </a-tag>
+          </a-tooltip>
         </div>
       </template>
       <template v-else-if="column.key === 'protocol'">
@@ -158,7 +163,7 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
             </template>
           </a-button>
         </a-tooltip>
-        <a-tooltip :title="record.serverId ? '由「我的服务器」生成：请到服务器里移除对应协议' : record.extSubId ? '由外部订阅管理：订阅里去掉后会自动删除' : '删除'">
+        <a-tooltip :title="record.directTwin ? '直连节点：到服务器详情关掉「同时保留直连节点」' : record.serverId ? '由「我的服务器」生成：请到服务器里移除对应协议' : record.extSubId ? '由外部订阅管理：订阅里去掉后会自动删除' : '删除'">
           <a-button type="text" danger size="small" aria-label="删除" :disabled="!!record.serverId || !!record.extSubId" @click="askRemove(record)">
             <template #icon>
               <DeleteOutlined />

@@ -224,3 +224,53 @@ export function groupNodesBySource<T extends Pick<Node, 'source' | 'latencyMs' |
       return { source, label: sourceLabel(source), nodes: list, fastestMs }
     })
 }
+
+type TwinKey = Pick<Node, 'id' | 'serverId' | 'serverInbound' | 'directTwin'>
+
+const twinKey = (n: TwinKey) => `${n.serverId}/${n.serverInbound ?? ''}`
+
+/**
+ * v0.30: each 直连 twin right after its node (the one behind the relay), the rest in the
+ * given order. A twin whose node is not in the list stays where it is.
+ */
+export function orderTwins<T extends TwinKey>(nodes: readonly T[]): T[] {
+  const sources = new Set(nodes.filter(n => n.serverId && !n.directTwin).map(twinKey))
+  const twins = new Map<string, T[]>()
+  for (const n of nodes) {
+    if (n.serverId && n.directTwin && sources.has(twinKey(n)))
+      twins.set(twinKey(n), [...(twins.get(twinKey(n)) ?? []), n])
+  }
+  const out: T[] = []
+  for (const n of nodes) {
+    if (n.serverId && n.directTwin && sources.has(twinKey(n)))
+      continue
+    out.push(n)
+    if (n.serverId && !n.directTwin)
+      out.push(...(twins.get(twinKey(n)) ?? []))
+  }
+  return out
+}
+
+export interface RouteChip {
+  kind: 'via' | 'direct'
+  /** 「经 X」 / 「直连」 */
+  text: string
+  title: string
+}
+
+/**
+ * v0.30: the route chip of a node of 我的服务器: 「经 X」 behind a relay, 「直连」 for a 直连
+ * twin, none for the other nodes (a server without a relay needs no extra chip).
+ */
+export function nodeRouteChip(n: Pick<Node, 'relayId' | 'directTwin' | 'serverId'>, relayName?: string): RouteChip | null {
+  if (n.directTwin)
+    return { kind: 'direct', text: '直连', title: '直连：从这里直接连这台服务器，不经过中转' }
+  if (!n.relayId)
+    return null
+  const x = relayName || `#${n.relayId}`
+  return {
+    kind: 'via',
+    text: `经 ${x}`,
+    title: n.serverId ? `经 ${x}：先连 ${x}，再由它转到这台服务器` : `经 ${x}：先连 ${x}，再由它连到这个节点`,
+  }
+}
