@@ -64,6 +64,18 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 	// never deployed is not on the server yet
 	creds := s.storedCreds(x)
 	p.Name = x.Name
+	vias := map[int64]*subscribe.Via{}
+	for _, r := range rls {
+		if !r.RoleRelay {
+			continue
+		}
+		v := &subscribe.Via{ID: r.ID, Name: r.Name}
+		if ob, ok := relay.HopOutbound(r, creds); ok {
+			v.Outbound, v.Pending = ob, s.hopPending(ctx, r)
+		}
+		v.NoPort = s.hopNoPort(ctx, r)
+		vias[r.ID] = v
+	}
 	for _, r := range rls {
 		if !r.IsExit() || !r.Enabled || !x.UsesServer(r.ID) || r.DeployedAt == nil {
 			continue
@@ -89,6 +101,9 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 				}
 			}
 			px := subscribe.Proxy{Name: name, Outbound: ob, Wrapper: wr, ServerID: r.ID, ServerName: r.Name, NodeID: nodeID}
+			if r.ViaRelayID != nil {
+				px.Via = vias[*r.ViaRelayID]
+			}
 			if links, _ := ShareLinks(r, sp, view, name); len(links) > 0 {
 				px.Link = links[0].Text
 			}
@@ -111,8 +126,12 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 			src := subscribe.ExtSource{ID: e.ID, Name: e.Name}
 			for _, n := range nodes {
 				if deliverableExtNode(n, e.ID) {
-					src.Proxies = append(src.Proxies, subscribe.Proxy{Name: n.Name, Outbound: n.Outbound, Wrapper: n.Wrapper, Link: n.ShareLink,
-						NodeID: n.ID, ExtID: e.ID})
+					px := subscribe.Proxy{Name: n.Name, Outbound: n.Outbound, Wrapper: n.Wrapper, Link: n.ShareLink,
+						NodeID: n.ID, ExtID: e.ID}
+					if n.RelayID != nil {
+						px.Via = vias[*n.RelayID]
+					}
+					src.Proxies = append(src.Proxies, px)
 				}
 			}
 			if e.ImportRules {

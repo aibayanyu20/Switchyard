@@ -25,7 +25,7 @@ const (
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
 	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id`
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, sub_port, sub_key, sub_hash, sub_dests`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -55,24 +55,24 @@ func optTime(t *time.Time) any {
 
 func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 	var (
-		r                  model.Relay
-		auth, status       string
-		creds              []byte
-		deployed, checked  sql.NullString
-		delay              sql.NullInt64
-		enabled            int
-		createdAt, updated string
-		roleRelay, fwAuto  int
-		allowPriv          int
-		inbounds           string
-		secrets            []byte
-		via, sshVia        sql.NullInt64
-		info, nat          string
+		r                   model.Relay
+		auth, status        string
+		creds               []byte
+		deployed, checked   sql.NullString
+		delay               sql.NullInt64
+		enabled             int
+		createdAt, updated  string
+		roleRelay, fwAuto   int
+		allowPriv           int
+		inbounds            string
+		secrets             []byte
+		via, sshVia         sql.NullInt64
+		info, nat, subDests string
 	)
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
 		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
-		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat, &sshVia); err != nil {
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat, &sshVia, &r.SubPort, &r.SubKey, &r.SubHash, &subDests); err != nil {
 		return r, err
 	}
 	if info != "" {
@@ -90,6 +90,9 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 		if err := json.Unmarshal([]byte(nat), &r.NATPorts); err != nil {
 			return r, fmt.Errorf("relay %d: nat_ports: %w", r.ID, err)
 		}
+	}
+	if err := json.Unmarshal([]byte(subDests), &r.SubDests); err != nil {
+		return r, fmt.Errorf("relay %d: sub_dests: %w", r.ID, err)
 	}
 	if len(secrets) > 0 {
 		r.InboundSecrets = secrets
@@ -253,6 +256,30 @@ func (s *Store) updateRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		return err
 	})
 	return result, err
+}
+
+// SetRelaySub stores the 订阅中转 of relay id (port 0 = not deployed).
+func (s *Store) SetRelaySub(ctx context.Context, id int64, port int, key string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE relays SET sub_port=?, sub_key=? WHERE id=?`, port, key, id)
+		return err
+	})
+}
+
+// SetRelaySubState stores what the last deploy of server id put there for
+// subscribers (model.Relay.SubHash, SubDests).
+func (s *Store) SetRelaySubState(ctx context.Context, id int64, hash string, dests []model.HopDest) error {
+	if dests == nil {
+		dests = []model.HopDest{}
+	}
+	b, err := json.Marshal(dests)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE relays SET sub_hash=?, sub_dests=? WHERE id=?`, hash, string(b), id)
+		return err
+	})
 }
 
 func natJSON(l []model.NATPort) string {

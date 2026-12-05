@@ -67,6 +67,6 @@ export const serverExtrasApi = {
   list: () => http.get<Record<string, ServerExtras>>('/server-extras'),
   save: (id: number, input: Partial<ServerExtras>) => http.put<ServerExtras>(`/server-extras/${id}`, input),
   /** 接管旧安装: detect (apply false) or prepare the takeover (apply true + acmeEmail) */
-  adopt: (id: number, input: { credentials?: RelayCredentials, apply: boolean, acmeEmail?: string }) =>
+  adopt: (id: number, input: { credentials?: RelayCredentials, apply: boolean, acmeEmail?: string, removeDownload?: boolean }) =>
     http.post<AdoptResponse>(`/servers/${id}/adopt`, input, { silent: true }),
 }

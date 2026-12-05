@@ -26,13 +26,39 @@ func (r *resolved) ruleSetURL(name, format string) string {
 func renderClash(r *resolved, w *warner) ([]byte, error) {
 	var proxies []map[string]any
 	kept := map[string]bool{}
+	hops := r.newHops()
 	for _, p := range r.allProxies() {
 		if m, ok := clashProxy(p, w); ok {
+			if h := hops.of(p, w); h != "" {
+				m["dialer-proxy"] = h
+			}
 			proxies = append(proxies, m)
 			kept[p.Name] = true
 		}
 	}
+	for _, p := range hops.list {
+		if m, ok := clashProxy(p, w); ok {
+			// mihomo breaks QUIC inside plain ss2022 UDP: TUIC and Hysteria stop
+			// after a few hundred KB
+			m["udp-over-tcp"], m["udp-over-tcp-version"] = true, 2
+			proxies = append(proxies, m)
+		}
+	}
 	var groups []map[string]any
+	if len(hops.list) > 0 && !hops.used["GLOBAL"] {
+		// 全局 mode offers every proxy unless there is a group of that name; a
+		// relay on its own leads nowhere
+		var all []string
+		for _, g := range r.groups {
+			all = append(all, g.Name)
+		}
+		for _, p := range r.allProxies() {
+			if kept[p.Name] {
+				all = append(all, p.Name)
+			}
+		}
+		groups = append(groups, map[string]any{"name": "GLOBAL", "type": "select", "proxies": append(all, "DIRECT", "REJECT")})
+	}
 	for _, g := range r.groups {
 		g = r.fit(g, w, kept, false)
 		x := map[string]any{"name": g.Name, "type": g.Kind, "proxies": g.Members}
@@ -240,6 +266,7 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	for _, p := range r.allProxies() {
 		if p.Link != "" {
 			usable[p.Name] = true
+			noChain(p, w)
 		} else {
 			w.proxy(p.Name, "没有分享链接，Shadowrocket 的节点订阅里不会出现这个节点")
 		}
@@ -386,6 +413,7 @@ func renderQuanX(r *resolved, w *warner) []byte {
 			}
 			srv = append(srv, l)
 			kept[p.Name] = true
+			noChain(p, w)
 		}
 	}
 	var b strings.Builder
@@ -437,6 +465,7 @@ func renderLinks(r *resolved, w *warner) []byte {
 			w.proxy(p.Name, "这个节点没有通用分享链接，链接订阅里不包含它")
 			continue
 		}
+		noChain(p, w)
 		lines = append(lines, renameLink(p.Link, p.Name))
 	}
 	return []byte(base64.StdEncoding.EncodeToString([]byte(strings.Join(lines, "\n"))))
@@ -481,13 +510,8 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 	// v0.17: a shadow-tls wrapper's tag ("<proxy> (stls)") avoids every
 	// proxy and group name (custom group names are typed freely), so no
 	// two outbounds share a tag.
-	used := map[string]bool{"direct": true}
-	for _, p := range r.allProxies() {
-		used[p.Name] = true
-	}
-	for _, g := range r.groups {
-		used[g.Name] = true
-	}
+	hops := r.newHops()
+	used := hops.used
 	for _, p := range r.allProxies() {
 		var o map[string]any
 		if err := json.Unmarshal(p.Outbound, &o); err != nil {
@@ -506,10 +530,23 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 			wr["tag"] = t
 			o["detour"] = t
 			outs = append(outs, o, wr)
+			o = wr // dials the server
 		} else {
 			outs = append(outs, o)
 		}
+		if h := hops.of(p, w); h != "" {
+			o["detour"] = h
+			delete(o, "domain_resolver") // the relay resolves the server's name
+		}
 		kept[p.Name] = true
+	}
+	for _, p := range hops.list {
+		var o map[string]any
+		if err := json.Unmarshal(p.Outbound, &o); err != nil {
+			return nil, err
+		}
+		o["tag"] = p.Name
+		outs = append(outs, o)
 	}
 	var groups []any
 	block := "" // tag of the block outbound, only made for a group with 拦截

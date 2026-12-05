@@ -405,6 +405,7 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/server-extras", s.handleGetServerExtras)
 	priv("PUT /api/server-extras/{id}", s.handlePutServerExtras)
 	priv("POST /api/servers/{id}/adopt", s.handleAdoptServer)
+	priv("POST /api/servers/legacy", s.handleDetectLegacy)
 	priv("GET /api/external-subs", s.handleListExternalSubs)
 	priv("POST /api/external-subs", s.handleCreateExternalSub)
 	priv("PUT /api/external-subs/order", s.handleOrderExternalSubs)

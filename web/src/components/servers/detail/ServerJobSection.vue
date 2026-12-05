@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { Relay } from '@/api/types'
-import { computed, ref, toRef } from 'vue'
+import type { Relay, RelayCredentials } from '@/api/types'
+import { computed, ref, shallowRef, toRef } from 'vue'
 import DeployProgress from '@/components/relays/DeployProgress.vue'
 import RelayJobPanel from '@/components/relays/RelayJobPanel.vue'
 import NatPortSelect from '@/components/servers/NatPortSelect.vue'
@@ -22,6 +22,8 @@ type Mode = 'idle' | 'confirm' | 'run'
 const mode = ref<Mode>('idle')
 const kind = ref<'deploy' | 'uninstall'>('deploy')
 const adopt = ref(false)
+/** typed a moment ago in 接管旧安装 and not saved */
+const creds = shallowRef<RelayCredentials | null>(null)
 const runKey = ref(0)
 // relay-only records: 同时更换中转端口 (was in RelayJobModal)
 const changePort = ref(false)
@@ -37,9 +39,10 @@ const portProblem = computed(() => changePort.value && port.value !== null && (p
 const listenPort = computed(() => (!exit.value && changePort.value ? (port.value ?? 0) : undefined))
 
 /** Open the job: with `confirmed` it starts right away, else the short confirmation comes first */
-function start(k: 'deploy' | 'uninstall', opts: { adoptLegacy?: boolean, confirmed?: boolean } = {}) {
+function start(k: 'deploy' | 'uninstall', opts: { adoptLegacy?: boolean, confirmed?: boolean, credentials?: RelayCredentials | null } = {}) {
   kind.value = k
   adopt.value = !!opts.adoptLegacy
+  creds.value = opts.credentials ?? null
   changePort.value = false
   port.value = null
   if (opts.confirmed) {
@@ -57,6 +60,7 @@ function go() {
 function close() {
   mode.value = 'idle'
   adopt.value = false
+  creds.value = null
 }
 
 defineExpose({ start, mode })
@@ -121,6 +125,7 @@ defineExpose({ start, mode })
         :listen-port="listenPort"
         :security-group-text="exit ? server.securityGroupPorts : undefined"
         :adopt-legacy="adopt"
+        :credentials="creds"
         auto-start
         @succeeded="nodesStore.load()"
       />

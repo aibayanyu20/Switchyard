@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import type { Relay, UsageServerRow } from '@/api/types'
+import type { Relay, RelayCredentials, UsageServerRow } from '@/api/types'
 import type { Ref } from 'vue'
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import { CloudServerOutlined, PlusOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { serversApi, usageApi } from '@/api'
 import ListToolbar from '@/components/common/ListToolbar.vue'
@@ -132,6 +132,8 @@ const relayDeleteOpen = ref(false)
 const adoptOpen = ref(false)
 /** the next ServerJobModal deploy takes over an old install */
 const adoptDeploy = ref(false)
+/** unsaved SSH login typed in 添加服务器 / 接管旧安装, for that takeover only */
+const adoptCreds = shallowRef<RelayCredentials | null>(null)
 
 /** true from the first time `open` turns on (then stays mounted for the close animation) */
 function opened(open: Ref<boolean>): Ref<boolean> {
@@ -170,6 +172,7 @@ function act(r: Relay, which: Action) {
       void router.push(serverDetailLocation(r.id, which))
       break
     case 'adopt':
+      adoptCreds.value = null
       adoptOpen.value = true
       break
     case 'deploy':
@@ -187,8 +190,15 @@ function act(r: Relay, which: Action) {
   }
 }
 
+/** 添加服务器 found an old install: the record exists now, go on in 接管旧安装 */
+function adoptNew(s: Relay, c: RelayCredentials) {
+  act(s, 'adopt')
+  adoptCreds.value = c
+}
+
 /** 接管旧安装 prepared: run the deploy with adoptLegacy (always the exit-server job modal) */
-function deployAdopt(s: Relay) {
+function deployAdopt(s: Relay, c: RelayCredentials | null) {
+  adoptCreds.value = c
   current.value = relaysStore.byId(s.id) ?? s
   jobKind.value = 'deploy'
   adoptDeploy.value = true
@@ -197,6 +207,7 @@ function deployAdopt(s: Relay) {
 watch(jobOpen, (v) => {
   if (!v && adoptDeploy.value) {
     adoptDeploy.value = false
+    adoptCreds.value = null
     void loadUsage()
   }
 })
@@ -308,11 +319,11 @@ async function test(ids: number[]) {
       <RelayBinariesCard />
     </SectionCard>
   </div>
-  <AddServerWizard v-if="seen.wizard.value" v-model:open="wizardOpen" @relay-only="relayWizardOpen = true" @manage="(r: Relay) => act(r, isExitServer(r) ? 'protocols' : 'edit')" />
+  <AddServerWizard v-if="seen.wizard.value" v-model:open="wizardOpen" @relay-only="relayWizardOpen = true" @manage="(r: Relay) => act(r, isExitServer(r) ? 'protocols' : 'edit')" @adopt="adoptNew" />
   <AddRelayWizard v-if="seen.relayWizard.value" v-model:open="relayWizardOpen" />
   <RelayEditModal v-if="seen.edit.value" v-model:open="editOpen" :relay="live" />
-  <ServerJobModal v-if="seen.job.value" v-model:open="jobOpen" :server="live" :kind="jobKind" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" />
-  <AdoptLegacyModal v-if="seen.adopt.value" v-model:open="adoptOpen" :server="live" @deploy="deployAdopt" />
+  <ServerJobModal v-if="seen.job.value" v-model:open="jobOpen" :server="live" :kind="jobKind" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" :credentials="adoptCreds" />
+  <AdoptLegacyModal v-if="seen.adopt.value" v-model:open="adoptOpen" :server="live" :credentials="adoptCreds" @deploy="deployAdopt" />
   <RelayJobModal v-if="seen.relayJob.value" v-model:open="relayJobOpen" :relay="live" :kind="jobKind" />
   <ServerDeleteModal v-if="seen.delete.value" v-model:open="deleteOpen" :server="live" />
   <RelayDeleteModal v-if="seen.relayDelete.value" v-model:open="relayDeleteOpen" :relay="live" />

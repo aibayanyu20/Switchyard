@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Relay, RelayJob } from '@/api/types'
+import type { Relay, RelayCredentials, RelayJob } from '@/api/types'
 import { computed, ref, watch } from 'vue'
 import RelayJobPanel from '@/components/relays/RelayJobPanel.vue'
 import ResponsiveDialog from '@/components/ui/ResponsiveDialog.vue'
@@ -16,7 +16,9 @@ const props = withDefaults(defineProps<{
   confirmed?: boolean
   /** v0.10 接管旧安装 */
   adoptLegacy?: boolean
-}>(), { removeRecord: false, detach: false, confirmed: false, adoptLegacy: false })
+  /** typed a moment ago and not saved (接管 from 添加服务器) */
+  credentials?: RelayCredentials | null
+}>(), { credentials: null, removeRecord: false, detach: false, confirmed: false, adoptLegacy: false })
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{ removed: [] }>()
 const nodesStore = useNodesStore()
@@ -25,7 +27,7 @@ const started = ref(false)
 watch(open, (v) => {
   if (v)
     started.value = props.confirmed
-})
+}, { immediate: true }) // loaded on first use: open is already true then
 
 const title = computed(() => {
   const s = props.server
@@ -71,6 +73,7 @@ function onSucceeded(_j: RelayJob) {
         exit
         :security-group-text="server.securityGroupPorts"
         :adopt-legacy="adoptLegacy"
+        :credentials="credentials"
         auto-start
         @succeeded="onSucceeded"
         @removed="emit('removed')"

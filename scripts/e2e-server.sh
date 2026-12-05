@@ -28,6 +28,9 @@
 #        reach WEB from EXIT; the topology shows the chain
 #   8b.  连接方式: FAR (10.233.2.22, abroad only, name only known there) is
 #        probed, deployed, used and uninstalled through RELAY (sshViaId)
+#   8c.  订阅中转: PHONE (home network only, so it reaches RELAY and nothing
+#        abroad) uses the sing-box subscription, and with MIHOMO_BIN (a linux
+#        binary) the Clash one; the key of the relay reaches nothing else
 #   9.   no secret (uuids, passwords, reality private key, cert key, ss keys)
 #        in the panel log or any job JSON
 #   10.  uninstall + removeRecord refused while a device uses a node; after
@@ -42,7 +45,7 @@
 # ShadowTLS is deployed and checked only (its client verifies the real
 # site's certificate; there is no internet). ACME is not tested.
 #
-# Environment: SING_BOX_CACHE, GITHUB_MIRROR, E2E_KEEP=1 (as e2e-relay.sh);
+# Environment: MIHOMO_BIN (see 8c), SING_BOX_CACHE, GITHUB_MIRROR, E2E_KEEP=1 (as e2e-relay.sh);
 # E2E_NAME / E2E_PANEL_PORT override the container prefix / published port.
 set -euo pipefail
 
@@ -83,7 +86,7 @@ WORK=""
 cleanup() {
 	local rc=$?
 	if [ "${E2E_KEEP:-0}" != 1 ]; then
-		docker rm -f "${NAME}-ctrl" "${NAME}-far" "${NAME}-exit" "${NAME}-relay" "${NAME}-web" "${NAME}-reality" >/dev/null 2>&1 || true
+		docker rm -f "${NAME}-phone" "${NAME}-ctrl" "${NAME}-far" "${NAME}-exit" "${NAME}-relay" "${NAME}-web" "${NAME}-reality" >/dev/null 2>&1 || true
 		for n in "$NET_HOME" "$NET_ABROAD" "$NET_PUB"; do docker network rm "$n" >/dev/null 2>&1 || true; done
 		[ -n "$WORK" ] && rm -rf -- "$WORK"
 	else
@@ -676,6 +679,68 @@ for _ in $(seq 1 10); do
 done
 check "no SSH connection to RELAY stays open (${left})" [ "$left" = 0 ]
 docker network connect --ip "$CTRL_ABROAD_IP" "$NET_ABROAD" "${NAME}-ctrl"
+
+# ---- 8c. 订阅中转 ----------------------------------------------------------------------------------
+info "8c. 订阅中转: PHONE → RELAY → EXIT with the subscription"
+docker run -d --name "${NAME}-phone" --network "$NET_HOME" -v "$WORK:/e2e:ro" "$TOOL_IMAGE" sleep infinity >/dev/null
+api PUT "/servers/${EXIT_ID}" "{\"saveCredentials\":true,\"credentials\":{\"password\":\"${SSH_PW}\"}}" >/dev/null
+PROF_ID="$(api POST /rule-profiles '{"name":"e2e","inheritGlobal":false,"finalTarget":"proxy","rules":[],"groups":[]}' | jqr .id)"
+sub="$(api POST /subscribers "{\"name\":\"phone\",\"ruleProfileId\":${PROF_ID},\"allServers\":true}")"
+SUB_ID="$(printf '%s' "$sub" | jqr .id)"
+SUB_TOKEN="$(printf '%s' "$sub" | jqr .token)"
+servers_ready() {
+	for _ in $(seq 1 90); do
+		sleep 2
+		[ "$(api GET /servers | jqr '[.servers[] | select(.activeJobId != null or .pendingDeploy)] | length')" = 0 ] && return 0
+	done
+	return 1
+}
+check "EXIT and RELAY were redeployed by themselves" servers_ready
+check "nothing is missing for the subscription" [ "$(api GET "/subscribers/${SUB_ID}" | jqr '.viaPending | length')" = 0 ]
+on web 'mkdir -p /tmp/srv && head -c 5000000 /dev/zero >/tmp/srv/b && cd /tmp/srv && nohup python3 -m http.server 8000 >/dev/null 2>&1 &'
+fetch_sub() { on phone "curl -fsS -m 20 http://${CTRL_IP}:8881/sub/${SUB_TOKEN}/$1"; }
+via_phone() { on phone "curl -sS -m 25 -x socks5h://127.0.0.1:7890 $*" 2>/dev/null || true; }
+phone_check() { # phone_check CLIENT NODE...
+	local client="$1" n
+	shift
+	for n in "$@"; do
+		on phone "curl -fsS -X PUT -d '{\"name\":\"${n}\"}' http://127.0.0.1:9090/proxies/%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9"
+		check "${client}: ${n} exits at EXIT" [ "$(via_phone http://web/)" = "$EXIT_IP" ]
+		check "${client}: ${n} carries 5 MB" [ "$(via_phone "-o /dev/null -w '%{size_download}' http://${WEB_IP}:8000/b")" = 5000000 ]
+	done
+}
+# the TUN inbound needs the privileges of a real device
+fetch_sub singbox | jqr '.inbounds |= map(select(.type != "tun")) | del(.route.auto_detect_interface)
+	| .experimental.clash_api.external_controller = "127.0.0.1:9090" | tojson' >"$WORK/phone.json"
+docker exec -d "${NAME}-phone" sh -c 'mkdir -p /tmp/p && cd /tmp/p && exec /e2e/sing-box run -c /e2e/phone.json'
+sleep 3
+phone_check sing-box "东京VPS · VLESS Reality" "东京VPS · Hysteria2"
+on phone 'pkill sing-box' || true
+if [ -n "${MIHOMO_BIN:-}" ]; then
+	cp "$MIHOMO_BIN" "$WORK/mihomo" && chmod 0755 "$WORK/mihomo"
+	{ echo 'external-controller: 127.0.0.1:9090' && fetch_sub clash; } >"$WORK/phone.yaml"
+	docker exec -d "${NAME}-phone" sh -c 'mkdir -p /tmp/m && cp /e2e/phone.yaml /tmp/m/config.yaml && exec /e2e/mihomo -d /tmp/m'
+	sleep 4
+	phone_check mihomo "东京VPS · VLESS Reality" "东京VPS · Hysteria2"
+	on phone 'pkill mihomo' || true
+else
+	info "MIHOMO_BIN not set: no Clash client"
+fi
+jqr '{inbounds, outbounds: [.outbounds[] | select(.tag | startswith("中转"))]} | tojson' <"$WORK/phone.json" >"$WORK/hop.json"
+docker exec -d "${NAME}-phone" /e2e/sing-box run -c /e2e/hop.json
+sleep 2
+check "the key of RELAY alone reaches nothing else" [ -z "$(via_phone http://web/)$(via_phone "http://${WEB_IP}/")$(via_phone "http://${CTRL_IP}:8880/")" ]
+api PUT "/servers/${EXIT_ID}" '{"viaRelayId":0}' >/dev/null
+check "EXIT without RELAY: deployed" servers_ready
+check "and the keys are gone from RELAY" [ "$(on relay 'cat /etc/switchyard-relay/config.json' | jqr '[.inbounds[] | select(.tag == "sub-in")] | length')" = 0 ]
+api PUT "/servers/${EXIT_ID}" "{\"viaRelayId\":${RELAY_ID}}" >/dev/null
+servers_ready || true
+api DELETE "/subscribers/${SUB_ID}" >/dev/null
+check "subscriber deleted: deployed" servers_ready
+jobs_of() { docker logs "${NAME}-ctrl" 2>&1 | grep -c 'subscribers: auto redeploy' || true; }
+JOBS="$(jobs_of)"
+sleep 15
+check "and nothing is deployed again and again" [ "$(jobs_of)" = "$JOBS" ]
 
 # ---- 9. secrets ----------------------------------------------------------------------------------
 info "9. secrets never in logs or job JSON"

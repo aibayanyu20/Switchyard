@@ -210,6 +210,11 @@ var migrations = []string{
 	// v0.27: the server an SSH login goes through (NULL = directly). Deleting
 	// a referenced server is refused (relayRefParts).
 	`ALTER TABLE relays ADD COLUMN ssh_via_id INTEGER;`,
+	// v0.28: 订阅中转 (model.Relay.SubPort / SubKey / SubHash / SubDests).
+	`ALTER TABLE relays ADD COLUMN sub_port INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE relays ADD COLUMN sub_key TEXT NOT NULL DEFAULT '';
+	ALTER TABLE relays ADD COLUMN sub_hash TEXT NOT NULL DEFAULT '';
+	ALTER TABLE relays ADD COLUMN sub_dests TEXT NOT NULL DEFAULT '[]';`,
 }
 
 const (

@@ -80,9 +80,18 @@ h1{font-weight:600;font-size:1.6rem}p{color:#555}footer{margin-top:4rem;font-siz
 <footer>&copy; personal homepage</footer></body></html>
 `
 
+// nginxMain sets m to the main nginx configuration file.
+const nginxMain = `m=$(nginx -t 2>&1 | sed -n 's/.*configuration file \([^ ]*\) .*/\1/p' | head -1); [ -f "$m" ] || m=/etc/nginx/nginx.conf
+`
+
+// camouflageInclude marks the line added to a main nginx configuration that
+// does not read conf.d (the old Trojan scripts write such a file).
+const camouflageInclude = "# added by Switchyard"
+
 // camouflageScript installs nginx when missing and serves the page from
-// stdin on 127.0.0.1:CamouflagePort. Exit 8 = no package manager / nginx
-// could not be installed, 9 = nginx failed.
+// stdin on 127.0.0.1:CamouflagePort. Existing sites are only reloaded, and
+// every change is taken back when nginx does not accept it. Exit 8 = no
+// package manager / nginx could not be installed, 9 = nginx failed.
 var camouflageScript = strings.ReplaceAll(`set -e; umask 022
 fresh=0
 if ! command -v nginx >/dev/null 2>&1; then
@@ -95,13 +104,23 @@ if ! command -v nginx >/dev/null 2>&1; then
   elif command -v apk >/dev/null 2>&1; then apk add -q nginx >/dev/null 2>&1 || { echo "apk add nginx failed" >&2; exit 8; }
   else echo "no package manager" >&2; exit 8; fi
 fi
-mkdir -p /usr/share/switchyard-relay/www
-cat > /usr/share/switchyard-relay/www/index.html.new
-mv -f /usr/share/switchyard-relay/www/index.html.new /usr/share/switchyard-relay/www/index.html
-chmod 0755 /usr/share/switchyard-relay /usr/share/switchyard-relay/www; chmod 0644 /usr/share/switchyard-relay/www/index.html
+w=/usr/share/switchyard-relay/www
+mkdir -p $w
+cat > $w/index.html.new
+mv -f $w/index.html.new $w/index.html
+chmod 0755 /usr/share/switchyard-relay $w; chmod 0644 $w/index.html
 cd=/etc/nginx/conf.d; [ -d /etc/nginx/http.d ] && cd=/etc/nginx/http.d
 mkdir -p "$cd"
-cat > "$cd/switchyard-camouflage.conf" <<'EOF'
+f="$cd/switchyard-camouflage.conf"; had=0; [ -f "$f" ] && had=1
+`+nginxMain+`added=0
+fail() {
+  echo "$1" >&2
+  [ $had = 1 ] || rm -f "$f"
+  if [ $added = 1 ]; then cat "$m.before-switchyard" > "$m"; rm -f "$m.before-switchyard"; fi
+  if nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1 || true; fi
+  exit 9
+}
+cat > "$f" <<'EOF'
 # managed by Switchyard: camouflage site for the trojan fallback
 server {
     listen 127.0.0.1:@PORT@;
@@ -113,22 +132,54 @@ server {
     location / { try_files $uri $uri/ /index.html; }
 }
 EOF
-if ! nginx -t >/dev/null 2>&1; then nginx -t >&2 || true; exit 9; fi
+err=$(nginx -t 2>&1) || fail "$err"
+if ! nginx -T 2>/dev/null | grep -q 'listen 127\.0\.0\.1:@PORT@;'; then
+  # the main file does not read conf.d: add one line at the start of http {}
+  cp -p "$m" "$m.before-switchyard"; added=1
+  awk -v inc="    include $cd/switchyard-camouflage*.conf; `+camouflageInclude+`" '
+    !done && (h || /^[ \t]*http[ \t]*([{#]|$)/) {
+      h = 1
+      if (i = index($0, "{")) {
+        print substr($0, 1, i); print inc
+        r = substr($0, i + 1); if (r ~ /[^ \t\r]/) print r
+        done = 1; next
+      }
+    }
+    { print }' "$m.before-switchyard" > "$m.switchyard-new"
+  cat "$m.switchyard-new" > "$m"; rm -f "$m.switchyard-new"
+  err=$(nginx -t 2>&1) || fail "$err"
+  nginx -T 2>/dev/null | grep -q 'listen 127\.0\.0\.1:@PORT@;' || fail "$m does not load $f"
+fi
 systemctl enable nginx >/dev/null 2>&1 || true
 if ! systemctl reload-or-restart nginx >/dev/null 2>&1; then
   # a fresh install may fail on :80 held by another program: drop the distro default site
   if [ $fresh = 1 ] && [ -e /etc/nginx/sites-enabled/default ]; then rm -f /etc/nginx/sites-enabled/default; fi
-  systemctl restart nginx >/dev/null 2>&1 || { journalctl -u nginx -n 10 --no-pager >&2 2>&1 || true; exit 9; }
+  systemctl restart nginx >/dev/null 2>&1 || fail "$(journalctl -u nginx -n 10 --no-pager 2>&1 || true)"
 fi
 i=0; ok=0
 while [ $i -lt 10 ]; do
-  if command -v curl >/dev/null 2>&1; then curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:@PORT@/ && { ok=1; break; }
-  elif command -v wget >/dev/null 2>&1; then wget -q -O /dev/null -T 2 http://127.0.0.1:@PORT@/ && { ok=1; break; }
+  if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 2 http://127.0.0.1:@PORT@/ 2>/dev/null | grep -q 'Hello there' && { ok=1; break; }
+  elif command -v wget >/dev/null 2>&1; then wget -q -O - -T 2 http://127.0.0.1:@PORT@/ 2>/dev/null | grep -q 'Hello there' && { ok=1; break; }
   else ok=1; break; fi
   i=$((i+1)); sleep 1
 done
-[ $ok = 1 ] || { echo "camouflage site not answering" >&2; exit 9; }
+[ $ok = 1 ] || fail "camouflage site not answering on 127.0.0.1:@PORT@"
 echo ok`, "@PORT@", strconv.Itoa(CamouflagePort))
+
+// camouflageRemove takes the camouflage site out of nginx again (the other
+// sites stay as they are).
+const camouflageRemove = `c=0
+for f in /etc/nginx/conf.d/switchyard-camouflage.conf /etc/nginx/http.d/switchyard-camouflage.conf; do
+  if [ -f "$f" ]; then rm -f "$f"; c=1; fi
+done
+if command -v nginx >/dev/null 2>&1; then
+  ` + nginxMain + `  if grep -q '` + camouflageInclude + `$' "$m" 2>/dev/null; then
+    sed '/switchyard-camouflage.*` + camouflageInclude + `$/d' "$m" > "$m.switchyard-new" && cat "$m.switchyard-new" > "$m"
+    rm -f "$m.switchyard-new" "$m.before-switchyard"; c=1
+  fi
+  if [ $c = 1 ] && nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1 || true; fi
+fi
+`
 
 // agentUnit is the systemd unit of sy-agent.
 const agentUnit = `[Unit]
@@ -208,10 +259,7 @@ echo ok`
 // extraCleanup is prepended to the uninstall cleanup: agent and camouflage.
 const extraCleanup = `systemctl disable --now switchyard-agent >/dev/null 2>&1 || true
 rm -f /etc/systemd/system/switchyard-agent.service
-for f in /etc/nginx/conf.d/switchyard-camouflage.conf /etc/nginx/http.d/switchyard-camouflage.conf; do
-  if [ -f "$f" ]; then rm -f "$f"; nginx -t >/dev/null 2>&1 && systemctl reload nginx >/dev/null 2>&1 || true; fi
-done
-rm -rf /usr/share/switchyard-relay
+` + camouflageRemove + `rm -rf /usr/share/switchyard-relay
 systemctl daemon-reload >/dev/null 2>&1 || true
 `
 
@@ -230,7 +278,7 @@ func deployCamouflage(ctx context.Context, run *Run, ex Executor) error {
 		return &Error{Code: CodeInternal, Msg: "安装 nginx 失败：" + truncate(strings.TrimSpace(errOut), 300),
 			Hint: "请先在服务器上手动安装 nginx，或者关闭这个入站的「伪装站」后重新部署"}
 	default:
-		e := &Error{Code: CodeInternal, Msg: "伪装站启动失败", Hint: "查看日志；也可以关闭这个入站的「伪装站」后重新部署"}
+		e := &Error{Code: CodeInternal, Msg: "伪装站启动失败，nginx 的改动已撤销", Hint: "查看日志；多半是服务器上现有的 nginx 配置有错误"}
 		e.Log = strings.TrimSpace(errOut)
 		return e
 	}

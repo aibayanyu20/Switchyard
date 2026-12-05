@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,8 +65,8 @@ func (s *Server) storedCreds(x model.Subscriber) map[string]model.InboundSecret 
 	return creds
 }
 
-// subCreds opens the credentials of x, fills missing ones for every exit
-// server and, when persist, saves them if they changed.
+// subCreds opens the credentials of x, fills missing ones for every server
+// and, when persist, saves them if they changed.
 func (s *Server) subCreds(ctx context.Context, x model.Subscriber, servers []model.Relay, persist bool) (map[string]model.InboundSecret, error) {
 	creds := map[string]model.InboundSecret{}
 	if len(x.SecretsSealed) > 0 {
@@ -74,13 +75,7 @@ func (s *Server) subCreds(ctx context.Context, x model.Subscriber, servers []mod
 			_ = json.Unmarshal(b, &creds)
 		}
 	}
-	var exits []model.Relay
-	for _, r := range servers {
-		if r.IsExit() {
-			exits = append(exits, r)
-		}
-	}
-	if relay.EnsureUserSecrets(creds, relay.SubscriberUserName(x.ID), exits) && persist {
+	if relay.EnsureUserSecrets(creds, relay.SubscriberUserName(x.ID), servers) && persist {
 		b, _ := json.Marshal(creds)
 		sealed, err := s.sealer.SealBytes(aadSubSecrets(x.ID), b)
 		if err != nil {
@@ -98,6 +93,11 @@ func (s *Server) subCreds(ctx context.Context, x model.Subscriber, servers []mod
 // result differ from what a deploy would put there.
 func (s *Server) serverOptionsP(ctx context.Context, rl model.Relay, persist bool) (relay.ServerOptions, error) {
 	var opts relay.ServerOptions
+	hop, err := s.hopUsers(ctx, rl, persist)
+	if err != nil {
+		return opts, err
+	}
+	opts.Hop = hop
 	if !rl.IsExit() {
 		return opts, nil
 	}
@@ -145,23 +145,75 @@ func (s *Server) serverOptionsP(ctx context.Context, rl model.Relay, persist boo
 	return opts, nil
 }
 
+// hopUsers are the subscribers on the 订阅中转 of rl: those who may use an
+// exit server whose nodes go through rl.
+func (s *Server) hopUsers(ctx context.Context, rl model.Relay, persist bool) ([]relay.HopUser, error) {
+	if !rl.RoleRelay {
+		return nil, nil
+	}
+	servers, err := s.st.ListRelays(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dests := map[int64][]relay.HopDest{}
+	for _, r := range servers {
+		if r.ViaRelayID != nil && *r.ViaRelayID == rl.ID && r.Enabled && r.DeployedAt != nil {
+			dests[r.ID] = relay.HopDests(r)
+		}
+	}
+	if len(dests) == 0 {
+		return nil, nil
+	}
+	subs, err := s.st.ListSubscribers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	var out []relay.HopUser
+	for _, x := range subs {
+		if !x.Active(now) {
+			continue
+		}
+		u := relay.HopUser{Name: relay.HopUserName(x.ID)}
+		for _, r := range servers { // in id order
+			if x.UsesServer(r.ID) {
+				u.Dests = append(u.Dests, dests[r.ID]...)
+			}
+		}
+		if len(u.Dests) == 0 {
+			continue
+		}
+		c, err := s.subCreds(ctx, x, servers, persist)
+		if err != nil {
+			return nil, err
+		}
+		u.Key = c[relay.CredKey(rl.ID, relay.SubHopKey)].Password
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b relay.HopUser) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
 func (s *Server) serverOptions(ctx context.Context, rl model.Relay) (relay.ServerOptions, error) {
 	return s.serverOptionsP(ctx, rl, true)
 }
 
 // pendingDeployOf is pendingDeploy including subscribers and statistics.
 func (s *Server) pendingDeployOf(ctx context.Context, r model.Relay) bool {
-	if !r.IsExit() || r.DeployedHash == "" {
-		return pendingDeploy(r)
+	if r.IsExit() && r.DeployedHash == "" {
+		return true
 	}
 	opts, err := s.serverOptionsP(ctx, r, false)
 	if err != nil {
 		return true
 	}
+	if r.DeployedHash == "" {
+		return r.DeployedAt != nil && len(opts.Hop) > 0 // a relay deployed before there were hashes
+	}
 	if r.DeployedHash == relay.SpecHash(r) {
 		// Deployed without subscribers; the statistics switch alone does not
 		// make such a server pending.
-		return len(opts.Users) > 0
+		return len(opts.Users) > 0 || len(opts.Hop) > 0
 	}
 	return r.DeployedHash != relay.FullHash(r, opts)
 }
@@ -182,6 +234,15 @@ type subscriberView struct {
 	// ExternalNodes: external-subscription nodes this person actually gets
 	// (0 when includeExternal is off or there are none).
 	ExternalNodes int `json:"externalNodeCount"`
+	// ViaNodes: own nodes in this subscription that go through a relay.
+	ViaNodes int `json:"viaNodeCount"`
+	// ViaPending: the relays of these whose 订阅中转 is missing or outdated.
+	ViaPending []string `json:"viaPending"`
+	// ViaNoPort: those that are NAT machines without a free port for it.
+	ViaNoPort []string `json:"viaNoPort"`
+	// ViaDirect: how many of ViaNodes stay direct in a client (key: target)
+	// that chains the others.
+	ViaDirect map[string]int `json:"viaDirect"`
 }
 
 // subBase is the public base URL of the subscription port.
@@ -238,10 +299,18 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 	if err != nil {
 		return nil, err
 	}
+	pending, noPort := map[int64]string{}, map[int64]string{}
+	for _, rl := range rls {
+		if s.hopNoPort(ctx, rl) {
+			noPort[rl.ID] = rl.Name
+		} else if rl.RoleRelay && (!relay.HopReady(rl) || s.hopPending(ctx, rl)) {
+			pending[rl.ID] = rl.Name
+		}
+	}
 	base := s.subBase(st, r)
 	out := make([]subscriberView, 0, len(subs))
 	for _, x := range subs {
-		v := subscriberView{Subscriber: x, Active: x.Active(s.now())}
+		v := subscriberView{Subscriber: x, Active: x.Active(s.now()), ViaPending: []string{}, ViaNoPort: []string{}, ViaDirect: map[string]int{}}
 		v.Token = s.subToken(x)
 		if v.Token != "" {
 			v.URLs = subURLs(base, v.Token)
@@ -253,6 +322,30 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 		for _, rl := range rls {
 			if rl.IsExit() && x.UsesServer(rl.ID) {
 				v.Servers++
+				if rl.ViaRelayID == nil || !rl.Enabled || rl.DeployedAt == nil {
+					continue
+				}
+				n := v.ViaNodes
+				for _, sp := range rl.Inbounds {
+					if !relay.MultiUser(sp) {
+						continue
+					}
+					v.ViaNodes++
+					for _, t := range []string{subscribe.TargetClash, subscribe.TargetSingBox} {
+						if subscribe.LooksUpItself(sp.Protocol, rl.DialAddress(), t) {
+							v.ViaDirect[t]++
+						}
+					}
+				}
+				if v.ViaNodes == n {
+					continue
+				}
+				if name := pending[*rl.ViaRelayID]; name != "" && !slices.Contains(v.ViaPending, name) {
+					v.ViaPending = append(v.ViaPending, name)
+				}
+				if name := noPort[*rl.ViaRelayID]; name != "" && !slices.Contains(v.ViaNoPort, name) {
+					v.ViaNoPort = append(v.ViaNoPort, name)
+				}
 			}
 		}
 		if x.IncludeExternal {

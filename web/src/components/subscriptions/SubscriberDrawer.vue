@@ -14,7 +14,7 @@ import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { relativeTime } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
 import { formatTime } from '@/utils/format'
-import { CLIENT_GUIDES, clientName, expiryText, PREVIEW_TABS, subscriberStatus, warningLayerText } from '@/utils/subscriptions'
+import { CLIENT_GUIDES, clientName, expiryText, PREVIEW_TABS, subscriberStatus, viaNodesHint, warningLayerText } from '@/utils/subscriptions'
 import QuotaBar from './QuotaBar.vue'
 import RenewForm from './RenewForm.vue'
 import SubscriberEditForm from './SubscriberEditForm.vue'
@@ -291,6 +291,7 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
                 {{ st }}
               </li>
             </ol>
+            <a-alert v-if="viaNodesHint(guide, s)" :type="viaNodesHint(guide, s)?.type" show-icon :title="viaNodesHint(guide, s)?.text" />
             <div v-for="l in guide.links" :key="l.kind" class="grid gap-2">
               <CopyField :label="l.label" :value="urlOf(l.kind)" />
               <div class="flex items-center gap-2">
@@ -324,7 +325,7 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
             <div class="text-caption text-sy-faint">
               {{ current.proxies }} 个节点 · {{ current.rules }} 条规则。这是现在生成的内容，对方更新订阅时拿到的就是这些。
             </div>
-            <a-alert v-if="current.warnings?.length" type="warning" show-icon :title="`有 ${current.warnings.length} 条规则这个客户端用不了，已跳过`">
+            <a-alert v-if="current.warnings?.length" type="warning" show-icon :title="`有 ${current.warnings.length} 处这个客户端用不了，或和你设的不一样`">
               <template #description>
                 <ul class="m-0 pl-4 text-body-sm sy-sd-warns">
                   <li v-for="(w, i) in current.warnings" :key="i">

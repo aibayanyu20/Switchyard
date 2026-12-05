@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Relay, ServerExtras, ServerInfo } from '@/api/types'
+import type { Relay, RelayCredentials, ServerExtras, ServerInfo } from '@/api/types'
 import type { QuotaFormValue } from '@/utils/traffic'
 import { CloudServerOutlined, EllipsisOutlined } from '@antdv-next/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
@@ -273,7 +273,7 @@ function onNodesDone(count: number) {
 }
 
 // ---- 部署 / 卸载 inline ----
-function startJob(kind: 'deploy' | 'uninstall', opts: { adoptLegacy?: boolean, confirmed?: boolean } = {}) {
+function startJob(kind: 'deploy' | 'uninstall', opts: { adoptLegacy?: boolean, confirmed?: boolean, credentials?: RelayCredentials | null } = {}) {
   jobSection.value?.start(kind, opts)
   scrollTo('deploy')
 }
@@ -475,7 +475,7 @@ async function cancelProtocols() {
                   经过哪台中转
                 </div>
                 <div class="text-caption text-sy-muted">
-                  选了中转机后，生成的节点会先连到中转机，再由它连到这台服务器。立即生效，不需要重新部署。
+                  选了中转机后，生成的节点会先连到中转机，再由它连到这台服务器。经过 Switchyard 上网的设备立即生效。订阅用户要等中转机重新部署一次（保存了 SSH 凭据会自动进行，否则请到它的页面点「立即部署」），然后更新订阅。
                 </div>
                 <a-select
                   :value="s.viaRelayId ?? 0"
@@ -680,7 +680,7 @@ async function cancelProtocols() {
 
       <!-- single small dialogs from the page (always mounted: they reset on open) -->
       <RelayEditModal v-if="editSeen" v-model:open="editOpen" :relay="s" />
-      <AdoptLegacyModal v-model:open="adoptOpen" :server="s" @deploy="startJob('deploy', { adoptLegacy: true, confirmed: true })" />
+      <AdoptLegacyModal v-model:open="adoptOpen" :server="s" @deploy="(_s, credentials) => startJob('deploy', { adoptLegacy: true, confirmed: true, credentials })" />
       <ServerDeleteModal v-if="exit" v-model:open="deleteOpen" :server="s" />
       <RelayDeleteModal v-else v-model:open="deleteOpen" :relay="s" />
       <ShareNodeModal v-model:open="shareOpen" :node-id="shareNode?.id ?? null" :node-name="shareNode?.name" />

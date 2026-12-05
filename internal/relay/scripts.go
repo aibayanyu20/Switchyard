@@ -57,7 +57,7 @@ for t in sha256sum tar gzip useradd ss curl wget systemctl; do command -v $t >/d
 const probePortLines = `ours=0
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet switchyard-relay 2>/dev/null && grep -Eq '"listen_port": *@PORT@([^0-9]|$)' /etc/switchyard-relay/config.json 2>/dev/null; then ours=1; fi
 echo port_ours=$ours
-if command -v ss >/dev/null 2>&1; then if ss -Hltnu "sport = :@PORT@" 2>/dev/null | grep -q .; then echo port_busy=1; else echo port_busy=0; fi; fi
+if command -v ss >/dev/null 2>&1; then if ss -ltnu "sport = :@PORT@" 2>/dev/null | tail -n +2 | grep -q .; then echo port_busy=1; else echo port_busy=0; fi; fi
 `
 
 const probeTail = `if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then echo fw=ufw
@@ -74,7 +74,7 @@ true`
 func portBusyScript(port int) string {
 	checkPort(port)
 	return strings.ReplaceAll(`if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet switchyard-relay 2>/dev/null && grep -Eq '"listen_port": *@PORT@([^0-9]|$)' /etc/switchyard-relay/config.json 2>/dev/null; then echo busy=0; exit 0; fi
-if command -v ss >/dev/null 2>&1 && ss -Hltnu "sport = :@PORT@" 2>/dev/null | grep -q .; then echo busy=1; else echo busy=0; fi`, "@PORT@", fmt.Sprint(port))
+if command -v ss >/dev/null 2>&1 && ss -ltnu "sport = :@PORT@" 2>/dev/null | tail -n +2 | grep -q .; then echo busy=1; else echo busy=0; fi`, "@PORT@", fmt.Sprint(port))
 }
 
 // installTail verifies "$d/sb.tgz" against sha and installs the binary into
@@ -193,20 +193,27 @@ ReadWritePaths=/var/lib/switchyard-relay
 WantedBy=multi-user.target
 `
 
+// unitFix drops what systemd before 239 does not know: there the group
+// @system-service is ignored, and the empty allow-list that is left kills
+// sing-box at its first system call.
+const unitFix = `v=$(systemctl --version 2>/dev/null | awk 'NR==1{print $2}')
+case "$v" in ''|*[!0-9]*) ;; *) if [ "$v" -lt 239 ]; then sed -i '/^SystemCallFilter=/d' /etc/systemd/system/switchyard-relay.service.new; fi;; esac
+`
+
 // serviceScript installs the unit from stdin, (re)starts it and waits ≤10s
 // for active + listening. Exit 7 = unhealthy (journal on stdout).
 func serviceScript(port int) string {
 	checkPort(port)
 	return strings.ReplaceAll(`set -e; umask 022
 cat > /etc/systemd/system/switchyard-relay.service.new
-mv -f /etc/systemd/system/switchyard-relay.service.new /etc/systemd/system/switchyard-relay.service
+`+unitFix+`mv -f /etc/systemd/system/switchyard-relay.service.new /etc/systemd/system/switchyard-relay.service
 systemctl daemon-reload
 systemctl enable switchyard-relay >/dev/null 2>&1 || true
 systemctl restart switchyard-relay || true
 i=0
 while [ $i -lt 10 ]; do
   if systemctl is-active --quiet switchyard-relay; then
-    if ! command -v ss >/dev/null 2>&1 || ss -Hltn "sport = :@PORT@" | grep -q .; then echo ok; exit 0; fi
+    if ! command -v ss >/dev/null 2>&1 || ss -ltn "sport = :@PORT@" | tail -n +2 | grep -q .; then echo ok; exit 0; fi
   fi
   i=$((i+1)); sleep 1
 done
@@ -292,7 +299,7 @@ if [ $reload = 1 ]; then firewall-cmd --reload >/dev/null 2>&1 || true; fi
 rm -f "$f"
 echo fw=$fw`
 
-const cleanupScript = extraCleanup + `rm -rf /opt/switchyard-relay /etc/switchyard-relay /var/lib/switchyard-relay
+const cleanupScript = extraCleanup + `rm -rf /opt/switchyard-relay /etc/switchyard-relay /var/lib/switchyard-relay ` + adoptDir + `
 if id sy-relay >/dev/null 2>&1; then pkill -9 -u sy-relay >/dev/null 2>&1 || true; userdel sy-relay >/dev/null 2>&1 || true; fi
 if getent group sy-relay >/dev/null 2>&1; then groupdel sy-relay >/dev/null 2>&1 || true; fi
 echo removed`

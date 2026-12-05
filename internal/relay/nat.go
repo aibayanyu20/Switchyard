@@ -62,7 +62,7 @@ func PickListenPort(r model.Relay) int {
 	if !r.IsNAT() {
 		return RandomPort()
 	}
-	used := map[int]bool{r.ListenPort: true}
+	used := map[int]bool{r.ListenPort: true, r.SubPort: true}
 	for _, sp := range r.Inbounds {
 		used[sp.Port] = true
 	}
@@ -148,10 +148,12 @@ func assignNATPorts(r *model.Relay) {
 		}
 	}
 	pick := func(l4 PortL4) int {
-		for _, share := range []bool{false, true} {
+		// a free port, else one another protocol uses with the other of TCP and
+		// UDP, else the one of the 订阅中转: subscriptions have it
+		for pass := range 3 {
 			for _, m := range r.NATPorts {
 				t, u := tcp[m.Local], udp[m.Local]
-				if !natUsable(*r, m) || (!share && (t || u)) || (l4.TCP && t) || (l4.UDP && u) {
+				if !natUsable(*r, m) || (pass == 0 && (t || u)) || (l4.TCP && t) || (l4.UDP && u) || (pass < 2 && r.RoleRelay && m.Local == r.SubPort) {
 					continue
 				}
 				return m.Local

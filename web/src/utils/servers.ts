@@ -6,6 +6,7 @@ import type {
   CatalogParam,
   InboundInput,
   InboundSpec,
+  LegacyInstall,
   Relay,
   ServerInboundResult,
   ServerPortL4,
@@ -486,4 +487,15 @@ export function legacyBlockedText(kind: string, adoptable: boolean): string {
   if (kind === 'none')
     return '服务器上没有旧的 Trojan 安装，直接部署就行。'
   return '这种安装方式还不支持自动接管。可以先手动卸载旧服务，再部署。'
+}
+
+/** an address Let's Encrypt accepts */
+export function isEmail(s: string): boolean {
+  return /^[\w.%+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$/i.test(s.trim())
+}
+
+/** where the download directory of the old script is served ('' = none) */
+export function legacyDownloadUrl(l: Pick<LegacyInstall, 'domain' | 'downloadDir'> | null): string {
+  const dir = l?.downloadDir?.split('/').filter(Boolean).pop()
+  return l?.domain && dir ? `http://${l.domain}/${dir}/` : ''
 }

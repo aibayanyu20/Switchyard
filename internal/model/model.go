@@ -1213,6 +1213,12 @@ const (
 	RelayTagPrefix = "relay-"
 )
 
+// HopDest is an address subscribers may reach through a relay (订阅中转).
+type HopDest struct {
+	Host string `json:"host"`
+	Port int    `json:"port"`
+}
+
 // Relay is a VPS owned by the user on which Switchyard deploys a sing-box
 // shadowsocks-2022 server over SSH. Nodes with RelayID go through it, and
 // "relay:<id>" may be used as an exit. Key and Credentials never leave the
@@ -1263,16 +1269,26 @@ type Relay struct {
 	// SSHViaID (v0.27): the SSH login goes through this server, for a
 	// machine this host cannot reach or resolve (nil = directly). Where the
 	// traffic of its nodes goes is ViaRelayID.
-	SSHViaID      *int64 `json:"sshViaId"`
-	PendingDeploy bool   `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
+	SSHViaID *int64 `json:"sshViaId"`
+	// SubPort (v0.28): the local port of the 订阅中转 inbound, where
+	// subscribers with their own keys reach exits that go through this relay
+	// (0 = never deployed). It is kept while nobody needs it.
+	SubPort       int  `json:"subPort"`
+	PendingDeploy bool `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
 	// Info (v0.11) is the user's own bookkeeping (purchase, expiry,
 	// renewal). It never affects deploys or routing.
 	Info ServerInfo `json:"info"`
 	// server-side only
-	Key            string `json:"-"` // base64 of 16 random bytes (ss2022 PSK)
-	Credentials    []byte `json:"-"` // sealed SSH credentials (nil = none); HasCredentials = len>0
-	DeployedHash   string `json:"-"` // SpecHash of the last deployed spec ("" = unknown / never)
-	InboundSecrets []byte `json:"-"` // sealed ServerSecrets (nil = none)
+	Key         string `json:"-"` // base64 of 16 random bytes (ss2022 PSK)
+	Credentials []byte `json:"-"` // sealed SSH credentials (nil = none); HasCredentials = len>0
+	SubKey      string `json:"-"` // server key of the 订阅中转 inbound ("" = none yet)
+	// SubHash is relay.HopHash of the running config ("" = no 订阅中转 there).
+	SubHash string `json:"-"`
+	// SubDests are the addresses subscribers dialled when this exit server was
+	// last deployed. Relays let them through besides the ones of the record.
+	SubDests       []HopDest `json:"-"`
+	DeployedHash   string    `json:"-"` // SpecHash of the last deployed spec ("" = unknown / never)
+	InboundSecrets []byte    `json:"-"` // sealed ServerSecrets (nil = none)
 }
 
 // NATPort is one port forward of a NAT machine: Public on the shared

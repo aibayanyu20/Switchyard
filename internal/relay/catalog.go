@@ -231,6 +231,9 @@ func ServerPorts(r model.Relay) []PortL4 {
 	if r.RoleRelay && r.ListenPort > 0 {
 		add(PortL4{Port: r.ListenPort, TCP: true, UDP: true})
 	}
+	for _, p := range subPorts(r) {
+		add(p)
+	}
 	for _, sp := range r.Inbounds {
 		add(L4Of(sp))
 	}
@@ -768,7 +771,7 @@ func AssignPorts(r *model.Relay) {
 		}
 	}
 	if r.RoleRelay && r.ListenPort > 0 {
-		taken[r.ListenPort] = true
+		taken[r.ListenPort], taken[r.SubPort] = true, true
 	}
 	for _, sp := range r.Inbounds {
 		if sp.Port > 0 {

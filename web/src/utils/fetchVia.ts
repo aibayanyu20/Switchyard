@@ -14,7 +14,7 @@ export const FETCH_DIRECT_LABEL = '直接下载（从面板所在机器）'
 export const NODES_DIRECT_LABEL = '不经过中转（节点直接连接）'
 
 /** One-line help shown under the two selects. */
-export const VIA_HELP = '「下载订阅经由」只影响面板拿到节点列表这一步（订阅网址在本机打不开时用）；「节点经由中转机」影响以后每次使用这些节点上网。'
+export const VIA_HELP = '「下载订阅经由」只影响面板拿到节点列表这一步（订阅网址在本机打不开时用）；「节点经由中转机」影响以后每次使用这些节点上网，订阅链接里的外部节点不带中转。'
 
 type FetchServer = Pick<Relay, 'id' | 'name' | 'hasCredentials' | 'hostKeyFingerprint'>
 

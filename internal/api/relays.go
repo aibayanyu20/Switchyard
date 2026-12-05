@@ -706,18 +706,40 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 		writeProblems(w, "中转机校验失败", problems)
 		return
 	}
-	saved, err := s.st.UpdateRelay(ctx, rl)
+	// Until the next deploy subscribers dial the old addresses; another
+	// machine has nothing to do with them.
+	dests := prev.SubDests
+	if len(dests) == 0 && prev.DeployedAt != nil && !s.pendingDeployOf(ctx, prev) { // deployed before they were recorded
+		dests = relay.SpecHopDests(prev)
+	}
+	hop := prev.SubHash
+	moved := !strings.EqualFold(rl.Host, prev.Host)
+	if moved {
+		hop, dests = "", nil
+	}
+	_, err = s.st.UpdateRelay(ctx, rl)
+	if err == nil {
+		err = s.st.SetRelaySubState(ctx, id, hop, dests)
+	}
+	if err == nil && moved { // whatever runs there was not put there by a deploy
+		err = s.st.SetDeployedHash(ctx, id, "")
+	}
 	if err != nil {
 		s.writeServerStoreErr(w, err)
 		return
 	}
 	if b.serverFields.present() {
-		if saved, err = s.saveServerFields(ctx, prev, rl); err != nil {
+		if _, err = s.saveServerFields(ctx, prev, rl); err != nil {
 			s.writeServerStoreErr(w, err)
 			return
 		}
 	}
-	if !strings.EqualFold(rl.Host, prev.Host) && saved.IsExit() {
+	saved, err := s.st.GetRelay(ctx, id)
+	if err != nil {
+		s.writeServerStoreErr(w, err)
+		return
+	}
+	if moved && saved.IsExit() {
 		// Another machine (an SSH port change alone is the same box): never install the old box's keys (UUIDs,
 		// passwords, Reality / certificate private keys) there — the old
 		// host may be returned or resold with a working copy. Fresh
@@ -728,6 +750,8 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	apply := s.applyLocked(ctx, "修改中转机 "+saved.Name)
+	// its own edits wait for 「立即部署」
+	s.pushHops(ctx, "服务器 "+saved.Name+" 有改动", id)
 	nodes, _ := s.st.ListNodes(ctx)
 	v := s.viewRelay(saved, nodes)
 	writeJSON(w, http.StatusOK, map[string]any{"relay": v, "server": v, "apply": apply})
@@ -885,6 +909,7 @@ func (s *Server) handleDeleteRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apply := s.applyLocked(ctx, "删除中转机 "+rl.Name)
+	s.pushHops(ctx, "已删除服务器 "+rl.Name, 0)
 	writeJSON(w, http.StatusOK, map[string]any{"apply": apply, "detached": detached})
 }
 

@@ -202,6 +202,10 @@ func BuildServerConfigOpts(r model.Relay, sec model.ServerSecrets, ipv6 bool, op
 		inbounds = append(inbounds, map[string]any{"type": "shadowsocks", "tag": "ss-in", "listen": listen,
 			"listen_port": r.ListenPort, "method": model.RelaySS2022Method, "password": r.Key})
 	}
+	hopIn, hopRules := hopConfig(r, listen, opts.Hop)
+	if hopIn != nil {
+		inbounds = append(inbounds, hopIn)
+	}
 	var exitTags []string
 	var providers []any
 	for _, sp := range SortedInbounds(r) {
@@ -268,6 +272,10 @@ func BuildServerConfigOpts(r model.Relay, sec model.ServerSecrets, ipv6 bool, op
 			rules = append(rules, obj{"inbound": exitTags, "auth_user": []string{n}, "action": "route", "outbound": "direct"})
 		}
 		route["rules"] = rules
+	}
+	if hopIn != nil {
+		rules, _ := route["rules"].([]any)
+		route["rules"] = append(hopRules, rules...)
 	}
 	cfg := map[string]any{
 		"log":       map[string]any{"level": "warn", "timestamp": true},
@@ -506,15 +514,15 @@ func marshalSorted(o obj) (json.RawMessage, error) {
 	return append(buf, '}'), nil
 }
 
-// FullHash is SpecHash plus the subscriber users and the statistics switch
+// FullHash is SpecHash plus the subscribers and the statistics switch
 // (equal to SpecHash when opts is zero, so pre-subscriber deploys are not
 // shown as pending).
 func FullHash(r model.Relay, opts ServerOptions) string {
 	base := SpecHash(r)
-	if len(opts.Users) == 0 && opts.StatsSecret == "" {
+	if len(opts.Users) == 0 && opts.StatsSecret == "" && len(opts.Hop) == 0 {
 		return base
 	}
-	sum := sha256.Sum256([]byte(base + "|" + UsersHash(opts.Users, opts.StatsSecret != "")))
+	sum := sha256.Sum256([]byte(base + "|" + UsersHash(opts.Users, opts.StatsSecret != "") + hopHash(r, opts.Hop)))
 	return hex.EncodeToString(sum[:])
 }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { InboundInput, Relay, RelayCredentials, RelayJob, RelayProbeFail, RelayProbeOk, DeployResult, ServerInfo } from '@/api/types'
+import type { InboundInput, LegacyInstall, Relay, RelayCredentials, RelayJob, RelayProbeFail, RelayProbeOk, DeployResult, ServerInfo } from '@/api/types'
 import type { ServerMode } from '@/utils/servers'
 import type { SshForm } from '@/utils/relay'
 import type { ProbeFailure } from '@/utils/sshVia'
@@ -27,7 +27,9 @@ import {
   defaultSelection,
   failureLabel,
   hasRelayRole,
+  isEmail,
   isExitServer,
+  legacyKindText,
   portProblems,
   portStateLines,
   securityGroupAlert,
@@ -52,7 +54,7 @@ import ViaTrafficField from './ViaTrafficField.vue'
  * SSH credentials live only in this component's state and are cleared when it opens / closes.
  */
 const open = defineModel<boolean>('open', { required: true })
-const emit = defineEmits<{ relayOnly: [], created: [server: Relay], manage: [server: Relay] }>()
+const emit = defineEmits<{ relayOnly: [], created: [server: Relay], manage: [server: Relay], adopt: [server: Relay, credentials: RelayCredentials] }>()
 
 const router = useRouter()
 const relaysStore = useRelaysStore()
@@ -92,6 +94,9 @@ const probing = ref(false)
 const specs = ref<Record<string, InboundInput>>({})
 const firewallAuto = ref(true)
 const exitAllowPrivate = ref(false)
+/** v0.28: an old Trojan install the probe step found (接管旧安装 can take it over) */
+const legacy = shallowRef<LegacyInstall | null>(null)
+const acmeEmail = ref('')
 const lastProbedPorts = ref('')
 /** mode exit with a server in 连接方式: the nodes go through it too */
 const trafficVia = ref(true)
@@ -139,6 +144,8 @@ function reset() {
   formProblem.value = ''
   probe.value = null
   probeError.value = null
+  legacy.value = null
+  acmeEmail.value = ''
   specs.value = {}
   firewallAuto.value = true
   exitAllowPrivate.value = false
@@ -387,8 +394,64 @@ async function runProbe(retrust = false, quiet = false): Promise<boolean> {
 }
 
 async function submitSsh(retrust = false) {
-  if (await runProbe(retrust))
-    stepKey.value = 'check'
+  if (!await runProbe(retrust))
+    return
+  stepKey.value = 'check'
+  void detectLegacy()
+}
+
+/** best effort, next to the check step: the wizard works the same without an answer */
+async function detectLegacy() {
+  legacy.value = null
+  const p = probe.value
+  // the old clients use 443, which a NAT machine does not have
+  if (!p || exitServer.value || natPorts.value.length)
+    return
+  try {
+    const res = await serversApi.detectLegacy({ ...sshBody(form.value), hostKeyFingerprint: p.fingerprint })
+    if (res.adoptable && res.legacy.domain && probe.value === p)
+      legacy.value = res.legacy
+  }
+  catch {}
+}
+
+/** create the record without deploying; 接管旧安装 does the rest */
+async function adoptLegacy() {
+  const p = probe.value
+  const l = legacy.value
+  if (!p || !l)
+    return
+  const f = form.value
+  const c = credentialsOf(f)
+  saving.value = true
+  saveError.value = null
+  try {
+    const s = (await serversApi.create({
+      ...sshBody(f),
+      name: f.name.trim() || f.host.trim(),
+      hostKeyFingerprint: p.fingerprint,
+      serverAddress: f.serverAddress.trim(),
+      enabled: true,
+      saveCredentials: f.saveCredentials,
+      credentials: f.saveCredentials ? c : undefined,
+      roleRelay: roleRelay.value,
+      listenPort: roleRelay.value ? f.listenPort ?? 0 : 0,
+      inbounds: [{ catalogId: 'trojan-domain', port: 443, domain: l.domain, acmeEmail: acmeEmail.value.trim() }],
+      viaRelayId: mode.value === 'exit' ? jumpRelayId.value : null,
+      ...(hasServerInfo(infoForm.value) ? { info: infoForm.value } : {}),
+    })).server
+    relaysStore.upsert(s)
+    emit('created', s)
+    open.value = false
+    emit('adopt', s, c)
+  }
+  catch (e) {
+    const err = e instanceof ApiError ? e : null
+    saveError.value = { code: err?.code ?? '', error: e instanceof Error ? e.message : String(e), problems: err?.problems ?? [] }
+  }
+  finally {
+    saving.value = false
+  }
 }
 
 // 连不上 directly: offer one of 我的服务器 to connect through
@@ -751,6 +814,22 @@ const WIDTH = 820
                 我知道，仍要覆盖
               </a-checkbox>
             </div>
+          </div>
+        </template>
+      </a-alert>
+      <a-alert v-if="legacy && !existing" type="info" show-icon class="mb-4" :title="`发现旧的 Trojan 安装：${legacyKindText(legacy.kind)}`">
+        <template #description>
+          <div class="grid gap-2 text-body-sm">
+            <span>域名 <span class="mono">{{ legacy.domain }}</span>。可以直接接管：不用重装，原来的客户端不用改，切换时断开几秒，不成功会自动恢复。</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <a-input v-model:value="acmeEmail" class="max-w-60" placeholder="邮箱（申请证书用）" aria-label="邮箱" :status="acmeEmail && !isEmail(acmeEmail) ? 'error' : undefined" />
+              <a-button type="primary" :loading="saving" :disabled="!isEmail(acmeEmail)" @click="adoptLegacy">
+                接管旧安装
+              </a-button>
+            </div>
+            <span v-if="mode === 'chain'">接管后节点先直连，要经过中转的话，到服务器详情的「出口协议」里选。</span>
+            <span v-if="saveError" class="text-sy-bad">{{ [saveError.error, ...saveError.problems].join('；') }}</span>
+            <span class="text-sy-muted">不想接管就点下面的按钮继续，新协议要避开旧服务占用的 443 端口。</span>
           </div>
         </template>
       </a-alert>

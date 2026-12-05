@@ -333,7 +333,7 @@ func TestServerScriptsSyntax(t *testing.T) {
 		"probe0":    probeScriptPorts(0, set),
 		"busy":      portsBusyScript([]int{1, 2}),
 		"reality":   realityProbeScript,
-		"service":   serverServiceScript([]int{443}, []int{443}),
+		"service":   serverServiceScript([]int{443}, []int{443}, ""),
 		"ufw":       firewallSetScript("ufw", set),
 		"firewalld": firewallSetScript("firewalld", set),
 		"fwclose":   firewallCloseScript(set),

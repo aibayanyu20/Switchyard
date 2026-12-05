@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,7 @@ type fakeExec struct {
 	handle func(cmd, stdin string) (string, string, int)
 	block  chan struct{} // when set, Run on a "service" script blocks until ctx done
 	closed bool
+	err    func() error // the connection, after handle (nil = fine)
 }
 
 func (f *fakeExec) Privilege() string { return f.priv }
@@ -55,6 +57,11 @@ func (f *fakeExec) Run(ctx context.Context, cmd string, stdin io.Reader, asRoot 
 		}
 	}
 	out, errOut, code := f.handle(cmd, string(in))
+	if f.err != nil {
+		if err := f.err(); err != nil {
+			return "", "", -1, err
+		}
+	}
 	return out, errOut, code, nil
 }
 
@@ -381,6 +388,24 @@ func TestDeployUnreachablePort(t *testing.T) {
 	})
 	if j.Code != CodeUnreachablePort || got.TCPOk || got.SingBoxVersion != SingBoxVersion || !strings.Contains(j.Error, "34127") {
 		t.Fatalf("%s %s %+v", j.Code, j.Error, got)
+	}
+}
+
+// Both closed: the 订阅中转 port is named, too, and its result is known.
+func TestDeployUnreachableSubPort(t *testing.T) {
+	ex := &fakeExec{priv: PrivRoot, handle: scripted(map[string]string{"installed": SingBoxSHA256["amd64"]})}
+	r := newRelay()
+	var got DeployResult
+	j := runJob(t, NewJobStore(), KindDeploy, DeploySteps(), func(ctx context.Context, run *Run) error {
+		var err error
+		got, err = Deploy(ctx, run, DeployRequest{Relay: r, ListenPort: r.ListenPort, Owner: "abc:3",
+			Options: ServerOptions{Hop: []HopUser{{Name: "r5", Key: "K5", Dests: []HopDest{{Host: "1.2.3.4", Port: 443}}}}},
+			Dialer:  &fakeDialer{ex: ex, fp: testFP}, DialTCP: func(string, time.Duration) error { return errors.New("timeout") }})
+		return err
+	})
+	sp := got.Spec.SubPort
+	if j.Code != CodeUnreachablePort || sp == 0 || !got.SubBlocked || !strings.Contains(j.Hint, "34127、"+strconv.Itoa(sp)) {
+		t.Fatalf("%s %q %+v", j.Code, j.Hint, got)
 	}
 }
 

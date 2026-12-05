@@ -111,6 +111,7 @@ type Proxy struct {
 	// own).
 	NodeID int64
 	ExtID  int64
+	Via    *Via // the relay it is dialled through (nil = none), see chain.go
 }
 
 // ExtSource is one external subscription merged into the profile.

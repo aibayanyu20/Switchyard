@@ -231,23 +231,28 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 			req.ViaRelayHost = via.DialAddress()
 		}
 	}
-	stats := false
-	if rl.IsExit() {
-		opts, err := s.serverOptions(ctx, rl)
-		if err != nil {
-			return nil, &storeErr{err}
-		}
-		req.Options = opts
-		stats = opts.StatsSecret != ""
+	if req.Options, err = s.serverOptions(ctx, rl); err != nil {
+		return nil, &storeErr{err}
 	}
-	secrets := append(creds.Secrets(), rl.Key)
+	stats := req.Options.StatsSecret != ""
+	if len(req.Options.Hop) == 0 {
+		req.Relay.SubPort = 0 // this deploy has no 订阅中转; the record keeps the port
+	} else {
+		if rl.SubKey == "" {
+			rl.SubKey = relay.NewSS2022Key(model.RelaySS2022Method)
+			if err := s.st.SetRelaySub(ctx, id, rl.SubPort, rl.SubKey); err != nil {
+				return nil, &storeErr{err}
+			}
+		}
+		next := rl
+		next.ListenPort = port
+		req.Relay.SubKey, req.Relay.SubPort = rl.SubKey, relay.PickSubPort(next)
+	}
+	secrets := append(creds.Secrets(), rl.Key, rl.SubKey)
 	if sec != nil {
 		secrets = append(secrets, relay.SecretValues(*sec)...)
 	}
-	secrets = append(secrets, relay.UserSecretValues(req.Options.Users)...)
-	if req.Options.StatsSecret != "" {
-		secrets = append(secrets, req.Options.StatsSecret)
-	}
+	secrets = append(secrets, req.Options.Secrets()...)
 	// Mark deploying before the job starts (it may finish at once).
 	if err := s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: model.RelayDeploying}); err != nil {
 		return nil, &storeErr{err}
@@ -282,6 +287,9 @@ func (s *Server) runDeploy(jctx context.Context, run *relay.Run, req relay.Deplo
 		if err := s.st.SetDeployedHash(bg, id, res.ConfigHash); err != nil {
 			return err
 		}
+		if err := s.subDeployed(bg, req, res); err != nil {
+			return err
+		}
 		s.pruneGeneratedNodes(bg, id)
 		return nil
 	}
@@ -314,6 +322,7 @@ func (s *Server) runDeploy(jctx context.Context, run *relay.Run, req relay.Deplo
 	}
 	res, err := relay.Deploy(jctx, run, req)
 	if err == nil {
+		s.subReachable(bg, req, res)
 		return nil
 	}
 	var re *relay.Error
@@ -326,6 +335,7 @@ func (s *Server) runDeploy(jctx context.Context, run *relay.Run, req relay.Deplo
 		s.mu.Unlock()
 		run.SetApplyResult(apply)
 		_ = s.st.SetRelayCheck(bg, id, -1, s.now().UTC(), model.RelayUnreachable, re.Msg)
+		s.subReachable(bg, req, res)
 		return err
 	}
 	msg := err.Error()
@@ -341,6 +351,35 @@ func (s *Server) runDeploy(jctx context.Context, run *relay.Run, req relay.Deplo
 	}
 	s.log.Info("relay deploy failed", "relay", id, "code", codeOf(err))
 	return err
+}
+
+// subDeployed records what a deploy has put on the server for subscribers.
+func (s *Server) subDeployed(ctx context.Context, req relay.DeployRequest, res relay.DeployResult) error {
+	if len(req.Options.Hop) > 0 {
+		if err := s.st.SetRelaySub(ctx, req.Relay.ID, res.Spec.SubPort, req.Relay.SubKey); err != nil {
+			return err
+		}
+	}
+	return s.st.SetRelaySubState(ctx, req.Relay.ID, relay.HopHash(res.Spec, req.Options.Hop), relay.KeptDests(req.Relay.SubDests, res.Spec))
+}
+
+const alertSubBlocked = "sub_relay_blocked"
+
+// subReachable reminds of a closed 订阅中转 port: it is new on the server, so
+// the security group of the provider often does not let it through, and
+// nothing but the phones would notice. The same goes for a NAT machine that
+// has no port for it.
+func (s *Server) subReachable(ctx context.Context, req relay.DeployRequest, res relay.DeployResult) {
+	if len(req.Options.Hop) > 0 && res.Spec.SubPort == 0 {
+		_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, relay.NoSubPortMsg))
+		return
+	}
+	if !res.SubBlocked {
+		_ = s.st.ClearAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID))
+		return
+	}
+	_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn,
+		fmt.Sprintf("「%s」的%s。在此之前，订阅里经由它的节点用不了。放行后点「重新部署」，这条提醒就会消失。", req.Relay.Name, relay.SubBlockedHint(res.Spec)))
 }
 
 // pruneGeneratedNodes removes the generated nodes left on a server that is
@@ -490,6 +529,8 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 				s.log.Warn("relay: record uninstall", "relay", id, "err", err)
 			}
 			_ = s.st.SetDeployedHash(bg, id, "")
+			_ = s.st.SetRelaySubState(bg, id, "", nil)
+			_ = s.st.ClearAlert(bg, alertSubBlocked, pushRef(id))
 			run.SetResult(map[string]any{"removed": false, "detached": []int64{}})
 			return nil
 		})

@@ -38,6 +38,8 @@ type ServerOptions struct {
 	// StatsSecret enables the loopback Clash API (and the per-user route
 	// rules) for sy-agent. "" = off.
 	StatsSecret string
+	// Hop are the subscribers on the 订阅中转 inbound (subhop.go).
+	Hop []HopUser
 }
 
 // SubscriberUserName is the server user name of subscriber id.
@@ -88,12 +90,20 @@ func CredKey(serverID int64, inboundKey string) string {
 }
 
 // EnsureUserSecrets fills creds (CredKey → secret) for every multi-user
-// inbound of every server and drops keys of inbounds that no longer exist.
+// inbound and 订阅中转 of every server and drops keys of inbounds that no longer exist.
 // It reports whether creds changed.
 func EnsureUserSecrets(creds map[string]model.InboundSecret, user string, servers []model.Relay) bool {
 	changed := false
 	want := map[string]bool{}
 	for _, r := range servers {
+		if r.RoleRelay {
+			k := CredKey(r.ID, SubHopKey)
+			want[k] = true
+			if !validSSKey(model.RelaySS2022Method, creds[k].Password) {
+				creds[k] = model.InboundSecret{Password: NewSS2022Key(model.RelaySS2022Method)}
+				changed = true
+			}
+		}
 		for _, sp := range r.Inbounds {
 			if !MultiUser(sp) {
 				continue
@@ -241,6 +251,18 @@ func UserSecretValues(users []ServerUser) []string {
 				}
 			}
 		}
+	}
+	return out
+}
+
+// Secrets lists every credential value of o (job-output redaction).
+func (o ServerOptions) Secrets() []string {
+	out := UserSecretValues(o.Users)
+	for _, u := range o.Hop {
+		out = append(out, u.Key)
+	}
+	if o.StatsSecret != "" {
+		out = append(out, o.StatsSecret)
 	}
 	return out
 }

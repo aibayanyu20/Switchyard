@@ -2094,15 +2094,31 @@ subscription port.
 - Every exit inbound carries the owner user `u` plus one user `s<id>` per
   active subscriber that may use the server (shadowsocks and snell inbounds
   cannot carry subscribers and are left out of subscriptions).
+- 订阅中转 (v0.28): when nodes of an exit server go through a relay
+  (`viaRelayId`), that relay gets a second shadowsocks-2022 inbound (`sub-in`,
+  `Relay.subPort`, 0 = never deployed) with one user `r<id>` and key per active
+  subscriber. It only reaches the exit addresses that subscriber may use; all
+  else is rejected, and its traffic is counted on the exit only. The shared key
+  of the relay inbound is never in a subscription. The port is chosen by the
+  deploy, kept while nobody needs it, and changed when it is taken; a NAT
+  machine without a free port ≥ 1024 is deployed without it. The deploy job's
+  result has `subBlocked`; alert `sub_relay_blocked` (ref `server:<id>`, also for
+  a missing NAT port) stays until a deploy reaches the port. A relay is redeployed by itself like an exit
+  when its subscribers or the exits behind it change (also one an exit no longer
+  goes through, and once after an upgrade to v0.28), not for edits of the relay
+  itself. When an exit gets a new port or address, the relay lets the old one
+  through as well until the exit is deployed; an old address at a port that is
+  still served stays longer, until the exit moves to another `host`. Disabling a
+  relay does not take it out of subscriptions.
 - `pendingDeploy` also becomes true when the subscriber set or the statistics
   switch changed. After subscriber changes Switchyard redeploys by itself every
   server that is enabled and has saved SSH credentials, a trusted host key and
-  a previous deploy; others stay pending and are deployed once they meet this
+  a previous deploy (a disabled relay, too, while subscribers go through it); others stay pending and are deployed once they meet this
   (or with 「立即部署」). A change made while a deploy runs is followed by
   another deploy. A failed one is retried after 2 min, doubling up to 6 h; a
   new subscriber change or a restart of Switchyard retries at once. Servers
   that only have edits of the owner are never deployed by themselves, and
-  neither is a waiting server after an uninstall that failed or was canceled:
+  neither is a server after an uninstall that failed or was canceled:
   `push_failed` says so until it is uninstalled or deployed by hand. Waiting
   servers are not part of backups: after a restore they only show
   `pendingDeploy`.
@@ -2121,19 +2137,52 @@ subscription port.
   See 「流量统计 / 流量额度」.
   Turning statistics on/off makes the server pending (agent installed /
   removed on the next deploy).
-- `POST /api/servers/{id}/adopt` body `{credentials?, apply: bool, acmeEmail?}`:
+- `POST /api/servers/{id}/adopt` body `{credentials?, apply: bool, acmeEmail?, removeDownload?}`:
   runs `detect_legacy.sh` over SSH. Response
-  `{legacy: {kind, domain, port, passwordCount, certNotAfter, service, owner, details}, adoptable: bool}`.
+  `{legacy: {kind, domain, port, passwordCount, certNotAfter, service, owner, details, downloadDir?}, adoptable: bool}`.
   `kind`: A1 A2 (trojan-gfw), A3 (trojan-quickstart), A4 (Xray script), S
-  (standalone new layout), M (managed), none, unknown. With `apply:true` (and
+  (standalone new layout), M (managed), none, unknown. v0.28: an old service
+  still running next to a service of this panel is reported with its own kind
+  (and `owner` set), so it can be taken over too. With `apply:true` (and
   `acmeEmail`, required for ACME) it also adds/updates a `trojan-domain`
   inbound on 443 with the detected domain and creates one subscriber
   「旧客户端（<server>）」 (or 「旧客户端 N（…）」) per old password, limited to this
   server, keeping the old password: response adds `created: [names]`,
-  `inboundKey`. Then call deploy with `adoptLegacy: true`: the old service is
-  backed up (`/var/backups/trojan-adopt-<ts>.tgz`) and stopped first,
-  restarted if the deploy fails, disabled (plus its acme.sh / cert-renew jobs)
-  when it succeeds.
+  `inboundKey`, `existing` (passwords that already had a subscriber), `moved`
+  (v0.28, `["<protocol> → <port>"]`: other protocols planned on TCP 443 that got
+  another port; refused when the server is deployed and the old service is not on
+  443, because the protocol there is in use). `downloadDir` is the public directory of the old script, whose
+  packages hold the password; with `removeDownload: true` it is moved to
+  `/var/backups/trojan-download-<ts>/` (`downloadRemoved` / `downloadError`).
+- Then call deploy with `adoptLegacy: true` (order since v0.28):
+  1. The old install is backed up (`/var/backups/trojan-adopt-<ts>.tgz`) and
+     everything slow (download, upload, nginx, config) happens while the old
+     service runs. The port check accepts it as the owner of the port.
+  2. The old certificate is reused when it fits the domain and key and is valid
+     for at least 3 more days; else sing-box requests one.
+  3. The old service is stopped right before ours starts.
+  4. The job goes on only when the server itself sees a currently valid
+     certificate for the domain on 127.0.0.1:443 (waits up to 90 s), else it
+     fails with code `acme_failed` and the cause in `error` / `hint`.
+  5. After that the old service is disabled; at the end of the job its acme.sh /
+     cert-renew jobs are stopped too (programs, certificates and the cron job of acme.sh stay).
+
+  Every failure, a canceled job included, brings the old service back (also a
+  previous Switchyard config and service next to it). If the panel loses the
+  server before step 5, the server does this itself after 3 minutes (also after a
+  reboot). Any other job of the server in between restores the old service
+  first: a deploy then fails with that message, an uninstall goes on. A deploy
+  without `adoptLegacy` that finds the old service on 443 fails with `port_busy`
+  and names 接管旧安装. A port that
+  only the panel cannot reach is a warning of the `verify` step.
+- The camouflage site needs `/etc/nginx/conf.d/switchyard-camouflage.conf`. When
+  `nginx.conf` does not load it, one `include` line marked `# added by
+  Switchyard` is added inside `http{}` (copy: `nginx.conf.before-switchyard`),
+  checked with `nginx -t` and removed by an uninstall or a failed takeover.
+- `POST /api/servers/legacy` (v0.28) body `{host, sshPort?, sshUser?, authType?,
+  credentials, hostKeyFingerprint, sshViaId?}`: the same detection for a machine
+  without a record (添加服务器, after `/api/servers/probe` gave the fingerprint).
+  Response `{legacy, adoptable}`. Nothing is stored.
 
 ### Subscribers
 
@@ -2156,6 +2205,10 @@ subscription port.
 | `periodUp`, `periodDown` | int | bytes in the current period, however long it is (counted from the hour of `periodStart`) |
 | `serverCount` | int | |
 | `externalNodeCount` | int | read-only: external-subscription nodes this user actually receives (enabled subscription, enabled node, not removed upstream); 0 when `includeExternal` is false or there are none |
+| `viaNodeCount` | int | v0.28, read-only: own nodes of this subscription that go through a relay |
+| `viaPending` | string[] | v0.28, read-only: names of their relays whose 订阅中转 is missing or waits for a deploy |
+| `viaNoPort` | string[] | v0.28, read-only: those that are NAT machines without a free port for it (add one in `natPorts`, then deploy) |
+| `viaDirect` | object | v0.28, read-only: `{"clash": n, "singbox": n}`: how many of `viaNodeCount` stay direct in that client, because it looks up the host name of these protocols itself (absent = 0) |
 | `token` | string | |
 | `urls` | object | `auto` (by User-Agent), `clash`, `shadowrocket`, `quanx`, `singbox`, `links` |
 | `lastFetchAt`, `lastFetchUa`, `lastFetchIp` | | |
@@ -2367,6 +2420,14 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   system. The app's own setting 分流匹配优化 (on by default) still prefers
   HOST to HOST-SUFFIX to HOST-KEYWORD; the preview warns where that changes
   the outcome of lines written in the profile.
+- v0.28 nodes behind a relay: clash has the relay as a proxy 「中转 · <name>」
+  outside all groups (there is a `GLOBAL` group for that reason) and
+  `dialer-proxy` on the node, singbox `detour`.
+  shadowrocket, quanx and links cannot chain; the node is direct there and the
+  preview warns. Also direct, with a warning: nodes of external subscriptions,
+  a relay whose 订阅中转 is not deployed yet, and at a host name hysteria /
+  hysteria2 / tuic in clash and naive in singbox (the client resolves it before
+  the relay). A relay with changes to deploy is used, with a warning.
 - Headers: `subscription-userinfo` (period usage, quota, expiry),
   `profile-update-interval: 12`, `content-disposition`.
 - `Settings.subscriptionBaseUrl` (new, optional): the address put into the UI
@@ -2452,7 +2513,7 @@ be missed). Subscriber key `0` = 本机 (Switchyard's own nodes).
 - `POST /api/usage/refresh` → `{results: [{serverId, name, ok, hours, error?}]}` (pulls now, then re-evaluates quotas / alerts).
 - `GET /api/usage/export.csv?range=&by=` → CSV (UTF-8 BOM).
 - `GET /api/alerts[?all=1]` → `[{id, kind, ref, level: info|warn|crit, message, createdAt, updatedAt, resolvedAt}]`.
-  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring host_quota` (v0.16) `push_failed`
+  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring host_quota` (v0.16) `push_failed` `sub_relay_blocked` (v0.28)
   (warn: subscriber changes did not reach the server in 3 tries in a row, or wait because an uninstall did not finish; clears itself after a successful deploy or uninstall);
   `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`, `host` (this machine).
 - `POST /api/alerts/{id}/resolve` → 204.
@@ -2797,6 +2858,15 @@ v0.25: new tables `request_log` and `request_ignored`; kv key `request_log`
 
 v0.27: `relays` gains `ssh_via_id INTEGER` (`Relay.sshViaId`, NULL = log in
 directly). Backups carry it; older backups migrate with none.
+
+### Migration (user_version 21)
+
+v0.28: `relays` gains `sub_port INTEGER NOT NULL DEFAULT 0` (`Relay.subPort`,
+0 = none chosen yet) and `sub_key TEXT NOT NULL DEFAULT ''` (the server key of
+the 订阅中转 inbound), `sub_hash TEXT NOT NULL DEFAULT ''` (fingerprint of the
+订阅中转 on the server) and `sub_dests TEXT NOT NULL DEFAULT '[]'` (JSON, where
+subscribers dialled an exit at its last deploy); the API returns none of these
+three. Backups carry them; older backups migrate with none.
 
 ## 待处理请求 (v0.25)
 

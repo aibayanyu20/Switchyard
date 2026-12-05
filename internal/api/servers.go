@@ -76,17 +76,6 @@ func l4Names(p relay.PortL4) []string {
 	return out
 }
 
-// pendingDeploy: the desired spec differs from the deployed one.
-func pendingDeploy(r model.Relay) bool {
-	if !r.IsExit() {
-		return r.DeployedHash != "" && r.DeployedHash != relay.SpecHash(r)
-	}
-	if r.DeployedHash == "" {
-		return true
-	}
-	return r.DeployedHash != relay.SpecHash(r)
-}
-
 func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 	r := v.Relay
 	v.PendingDeploy = s.pendingDeployOf(context.Background(), r)
@@ -789,12 +778,16 @@ func (s *Server) runServerDeploy(jctx context.Context, run *relay.Run, req relay
 	if d := req.Hooks.Deployed; d != nil {
 		req.Hooks.Deployed = func(ctx context.Context, res relay.DeployResult) error {
 			err := d(ctx, res)
+			if err == nil {
+				err = s.subDeployed(ctx, req, res)
+			}
 			deployed = deployed || err == nil
 			return err
 		}
 	}
 	res, err := relay.Deploy(jctx, run, req)
 	if err == nil {
+		s.subReachable(bg, req, res)
 		return nil
 	}
 	var re *relay.Error
@@ -804,7 +797,7 @@ func (s *Server) runServerDeploy(jctx context.Context, run *relay.Run, req relay
 		// The service runs (Deployed already recorded it): keep the nodes,
 		// mark the server unreachable.
 		_ = s.st.SetRelayCheck(bg, id, -1, s.now().UTC(), model.RelayUnreachable, re.Hint)
-		_ = res
+		s.subReachable(bg, req, res)
 		return err
 	}
 	if deployed {

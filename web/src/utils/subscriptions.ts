@@ -230,6 +230,27 @@ export interface ClientGuide {
   /** URL kinds to show, in order (with a label each) */
   links: { kind: 'auto' | SubFormat, label: string }[]
   steps: string[]
+  /** the client can dial a node through a relay (mirrors internal/subscribe/chain.go) */
+  chain: boolean
+}
+
+/** what a client does with the nodes that go through a relay; null = there are none */
+export function viaNodesHint(g: Pick<ClientGuide, 'key' | 'name' | 'chain'>, s: Pick<Subscriber, 'viaNodeCount' | 'viaPending' | 'viaNoPort' | 'viaDirect'>): { type: 'info' | 'warning', text: string } | null {
+  const count = s.viaNodeCount ?? 0
+  if (!count)
+    return null
+  const names = (l: readonly string[]): string => `「${l.join('」「')}」`
+  const warn = (text: string) => ({ type: 'warning' as const, text })
+  if (!g.chain)
+    return warn(`有 ${count} 个节点要经由中转，${g.name} 的订阅带不了中转，这些节点会直接连接，在国内可能连不上。请改用 Clash 或 sing-box。`)
+  if (s.viaNoPort?.length)
+    return warn(`中转${names(s.viaNoPort)}没有空闲端口给订阅用，经由它的节点会直接连接，可能连不上。请在它的「NAT 端口」里多填一个 1024 以上的端口，再点「立即部署」，完成后更新订阅。`)
+  if (s.viaPending?.length)
+    return warn(`中转${names(s.viaPending)}还没有给订阅准备好，经由它的节点现在可能连不上。如果它没有正在部署，请到它的页面点「立即部署」，完成后再更新订阅。`)
+  const direct = s.viaDirect?.[g.key as SubFormat] ?? 0
+  if (direct)
+    return warn(`有 ${count} 个节点要经由中转，其中 ${direct} 个的协议在 ${g.name} 里不能经由中转去连域名，会直接连接，可能连不上。请给服务器加一个 VLESS Reality，或把它的地址改成 IP。`)
+  return { type: 'info', text: `有 ${count} 个节点要经由中转，这个客户端会自动先连中转。` }
 }
 
 export const CLIENT_GUIDES: readonly ClientGuide[] = [
@@ -238,24 +259,28 @@ export const CLIENT_GUIDES: readonly ClientGuide[] = [
     name: 'Clash Verge Rev / Clash Meta',
     links: [{ kind: 'auto', label: '订阅链接' }],
     steps: ['打开「订阅」，粘贴链接后点「导入」', '选中这个订阅，打开「系统代理」即可'],
+    chain: true,
   },
   {
     key: 'shadowrocket',
     name: 'Shadowrocket（小火箭）',
     links: [{ kind: 'auto', label: '节点订阅' }, { kind: 'shadowrocket', label: '分流配置' }],
     steps: ['首页右上角「+」→ 类型选 Subscribe，粘贴「节点订阅」', '「配置」页右上角「+」，粘贴「分流配置」并下载，点它选「使用配置」'],
+    chain: false,
   },
   {
     key: 'quanx',
     name: 'Quantumult X',
     links: [{ kind: 'quanx', label: '订阅链接' }],
     steps: ['右下角风车 →「配置文件」→「下载」，粘贴链接', '回到首页打开开关'],
+    chain: false,
   },
   {
     key: 'singbox',
     name: 'sing-box（SFI / SFA / SFM）',
     links: [{ kind: 'singbox', label: '订阅链接' }],
     steps: ['「Profiles」→「New Profile」，类型选 Remote，粘贴链接', '回到「Dashboard」选中并启动'],
+    chain: true,
   },
 ]
 
@@ -336,6 +361,7 @@ export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   host_quota: '本机流量',
   agent_stale: '用量采集中断',
   push_failed: '用户改动没送到',
+  sub_relay_blocked: '订阅中转用不了',
   cert_expiring: '证书快过期',
   server_expiring: '服务器快到期',
   ext_failed: '外部订阅更新失败',

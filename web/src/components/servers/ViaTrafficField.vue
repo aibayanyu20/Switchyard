@@ -29,7 +29,7 @@ const on = defineModel<boolean>({ required: true })
         「{{ jump.name }}」的中转现在是「{{ relayStatusMeta(jump.status).label }}」，等它正常运行后，这里的节点才能用。
       </div>
       <div v-else class="text-sy-faint">
-        生成的节点先连「{{ jump.name }}」，再由它连到这台服务器。订阅和分享链接里的节点不带中转，手机在国内直接用可能连不上。
+        生成的节点先连「{{ jump.name }}」，再由它连到这台服务器。订阅也一样：Clash 和 sing-box 会自动经由中转，为此「{{ jump.name }}」会自动重新部署一次，多用一个端口（有安全组的要放行，NAT 机器要多留一个）。Shadowrocket、Quantumult X 和分享链接带不了中转，仍是直接连接，在国内可能连不上。
       </div>
     </template>
     <div v-else class="text-sy-warn">

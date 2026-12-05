@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"switchyard/internal/compiler"
@@ -336,11 +337,49 @@ func (s *Server) handleDeleteRuleProfile(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// POST /api/servers/legacy: detect an old Trojan-script install on a machine
+// that has no record yet (添加服务器). Nothing is changed on it.
+func (s *Server) handleDetectLegacy(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		relayConnFields
+		HostKeyFingerprint string `json:"hostKeyFingerprint"`
+	}
+	if !decodeJSON(w, r, maxBodyBytes, &b) {
+		return
+	}
+	ctx := r.Context()
+	rl := model.Relay{SSHPort: 22, SSHUser: "root", AuthType: model.RelayAuthPassword, HostKeyFingerprint: strings.TrimSpace(b.HostKeyFingerprint)}
+	p := applyConn(b.relayConnFields, &rl)
+	if !reHostFP.MatchString(rl.HostKeyFingerprint) {
+		p = append(p, "主机指纹格式无效")
+	}
+	all, err := s.st.ListRelays(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	if p = append(p, applySSHVia(b.SSHVia, &rl, all)...); len(p) > 0 {
+		writeProblems(w, "连接参数无效", p)
+		return
+	}
+	creds, ok := s.credsFor(w, rl, b.Creds)
+	if !ok {
+		return
+	}
+	l, err := relay.DetectLegacy(ctx, s.dialerFor(ctx, rl), rl, creds)
+	if err != nil {
+		writeRelayErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"legacy": l, "adoptable": l.Adoptable()})
+}
+
 // POST /api/servers/{id}/adopt: detect an old Trojan-script install over
 // SSH and prepare its takeover: a 「Trojan · 自己的域名」 inbound with the
 // detected domain on 443, and one 「旧客户端」 subscriber per old password
-// carrying that password, so old clients keep working. The takeover itself
-// is a deploy with adoptLegacy:true.
+// carrying that password, so old clients keep working. Another protocol that
+// was planned on TCP 443 moves to a free port. The takeover itself is a
+// deploy with adoptLegacy:true.
 func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -350,6 +389,9 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 		Credentials *relay.Credentials `json:"credentials"`
 		Apply       bool               `json:"apply"` // false = detect only
 		ACMEEmail   string             `json:"acmeEmail"`
+		// RemoveDownload moves the old script's public download directory
+		// (its packages hold the password) to /var/backups.
+		RemoveDownload bool `json:"removeDownload"`
 	}
 	if r.ContentLength != 0 && !decodeJSON(w, r, maxBodyBytes, &b) {
 		return
@@ -364,11 +406,18 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusConflict, "untrusted", msgUntrusted, nil)
 		return
 	}
-	creds, ok := s.credsFor(w, rl, b.Credentials)
+	auth := credsAuthType(rl.AuthType, b.Credentials) // of this request only
+	if p := validateCreds(b.Credentials, auth); p != nil {
+		writeProblems(w, "凭据无效", p)
+		return
+	}
+	login := rl
+	login.AuthType = auth
+	creds, ok := s.credsFor(w, login, b.Credentials)
 	if !ok {
 		return
 	}
-	l, err := relay.DetectLegacy(ctx, s.dialerFor(ctx, rl), rl, creds)
+	l, err := relay.DetectLegacy(ctx, s.dialerFor(ctx, login), login, creds)
 	if err != nil {
 		writeRelayErr(w, err)
 		return
@@ -383,11 +432,20 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock := sync.OnceFunc(s.mu.Unlock)
+	defer unlock()
 	rl, err = s.st.GetRelay(ctx, id)
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
+	}
+	if rl.DeployedAt != nil && l.Port != 0 && l.Port != 443 { // 443 may be in use by this panel
+		for _, sp := range rl.Inbounds {
+			if sp.Port == 443 && relay.L4Of(sp).TCP && !(sp.Protocol == "trojan" && strings.EqualFold(sp.Domain, l.Domain)) {
+				writeProblems(w, "接管配置无效", []string{fmt.Sprintf("%s 正在使用 443 端口，接管会让它已有的链接失效。请先在「出口协议」里给它换一个端口并部署，再来接管", relay.InboundLabel(sp))})
+				return
+			}
+		}
 	}
 	// the trojan inbound on 443
 	next := rl
@@ -401,6 +459,21 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 	sp, _ := relay.ApplyPreset("trojan-domain", model.InboundSpec{}, s.naiveOK())
 	sp.Port, sp.Domain, sp.ACMEEmail = 443, l.Domain, strings.TrimSpace(b.ACMEEmail)
 	relay.NormalizeInbound(&sp)
+	// The old service holds TCP 443, so whatever else is planned there does
+	// not run yet: give it another port.
+	moved := []string{}
+	for i := range next.Inbounds {
+		x := &next.Inbounds[i]
+		if i == has || x.Port != 443 || !relay.L4Of(*x).TCP {
+			continue
+		}
+		if x.TLSMode == "acme" {
+			writeProblems(w, "接管配置无效", []string{fmt.Sprintf("%s 也要用 TCP 443 申请证书，而 443 要留给旧客户端。请先在「出口协议」里删掉它", relay.InboundLabel(*x))})
+			return
+		}
+		x.Port, x.PortAuto = 0, true
+		moved = append(moved, x.Key)
+	}
 	if has >= 0 {
 		sp.Key = next.Inbounds[has].Key
 		next.Inbounds[has] = sp
@@ -408,16 +481,14 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 		next.Inbounds = append(next.Inbounds, sp)
 		relay.AssignKeys(next.Inbounds, nil)
 	}
+	if len(moved) > 0 {
+		relay.AssignPorts(&next)
+	}
 	if p := relay.ValidateServer(next, s.naiveOK()); len(p) > 0 {
 		writeProblems(w, "接管配置无效", p)
 		return
 	}
 	saved, err := s.saveServerFields(ctx, rl, next)
-	if err != nil {
-		s.writeServerStoreErr(w, err)
-		return
-	}
-	saved, err = s.initServerSecrets(ctx, saved)
 	if err != nil {
 		s.writeServerStoreErr(w, err)
 		return
@@ -479,10 +550,33 @@ func (s *Server) handleAdoptServer(w http.ResponseWriter, r *http.Request) {
 		}
 		created = append(created, name)
 	}
+	out["moved"] = movedPorts(saved, moved)
+	if b.RemoveDownload && l.DownloadDir != "" {
+		d := s.dialerFor(ctx, login)
+		unlock() // a slow server must not hold up the panel
+		if err := relay.RemoveLegacyDownload(ctx, d, login, creds, l); err != nil {
+			out["downloadError"] = relay.Redact(err.Error(), creds.Secrets()...)
+		} else {
+			out["downloadRemoved"] = true
+		}
+	}
 	out["created"] = created
 	out["existing"] = existing
 	out["inboundKey"] = key
 	writeJSON(w, http.StatusOK, out)
+}
+
+// movedPorts names the protocols of keys with their new port.
+func movedPorts(r model.Relay, keys []string) []string {
+	out := []string{}
+	for _, sp := range r.Inbounds {
+		for _, k := range keys {
+			if sp.Key == k {
+				out = append(out, fmt.Sprintf("%s → %d", relay.InboundLabel(sp), sp.Port))
+			}
+		}
+	}
+	return out
 }
 
 // writeRelayErr writes an SSH / remote error as 502 with the relay error body.

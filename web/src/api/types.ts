@@ -884,6 +884,8 @@ export interface Relay {
   sshViaId?: number | null
   /** '' = direct */
   sshViaName?: string
+  /** local port of 订阅中转, where subscribers reach exits behind this relay (0 = not deployed yet) */
+  subPort?: number
 }
 
 /** One forwarded port of a NAT machine: clients dial `public`, the server listens on `local`. */
@@ -1335,6 +1337,14 @@ export interface Subscriber {
   serverCount: number
   /** external-subscription nodes this person actually gets (0 when includeExternal is off or none exist) */
   externalNodeCount: number
+  /** v0.28: own nodes in this subscription that go through a relay */
+  viaNodeCount?: number
+  /** v0.28: names of their relays that are not ready for subscriptions */
+  viaPending?: string[]
+  /** v0.28: names of their relays that are NAT machines without a free port for it */
+  viaNoPort?: string[]
+  /** v0.28: how many of viaNodeCount stay direct in a client that chains the others */
+  viaDirect?: Partial<Record<SubFormat, number>>
   token: string
   /** auto (by User-Agent), clash, shadowrocket, quanx, singbox, links; absent when the token cannot be opened */
   urls?: Partial<Record<'auto' | SubFormat, string>> | null
@@ -1830,7 +1840,7 @@ export interface UsageRefreshResult {
 }
 
 export type AlertKind = 'quota_near' | 'quota_used' | 'expire_near' | 'expired' | 'sharing' | 'server_quota' | 'host_quota'
-  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring' | 'push_failed'
+  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring' | 'push_failed' | 'sub_relay_blocked'
 
 export interface Alert {
   id: number
@@ -1868,6 +1878,8 @@ export interface LegacyInstall {
   service: string
   owner: string
   details: string
+  /** v0.28: public directory of the old script; its packages hold the password */
+  downloadDir?: string
 }
 
 export interface AdoptResponse {
@@ -1876,6 +1888,12 @@ export interface AdoptResponse {
   /** apply: names of the created 旧客户端 subscribers */
   created?: string[]
   inboundKey?: string
+  /** v0.28 apply: old passwords that already had a subscriber */
+  existing?: number
+  /** "VLESS Reality → 8443": undeployed protocols moved away from 443 */
+  moved?: string[]
+  downloadRemoved?: boolean
+  downloadError?: string
 }
 
 // ---------------------------------------------------------------------------

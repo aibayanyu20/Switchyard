@@ -315,6 +315,8 @@ type DeployResult struct {
 	OS             string `json:"os"`
 	TCPOk          bool   `json:"tcpOk"`
 	DelayMs        int    `json:"delayMs"`
+	// SubBlocked: the 订阅中转 port cannot be reached from here.
+	SubBlocked bool `json:"subBlocked"`
 	// v0.9 servers: one entry per exit inbound (empty for relay-only).
 	Inbounds []InboundResult `json:"inbounds"`
 	// Spec is what was deployed (ports after re-picking); not in JSON.
@@ -421,7 +423,8 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	res := DeployResult{DelayMs: -1, Inbounds: []InboundResult{}}
 	r := req.Relay
-	run.AddSecrets(append(req.Credentials.Secrets(), r.Key)...)
+	run.AddSecrets(append(req.Credentials.Secrets(), r.Key, r.SubKey)...)
+	run.AddSecrets(req.Options.Secrets()...)
 	if req.ListenPort < 1024 || req.ListenPort > 65535 {
 		return res, newErr(CodeInternal, "内部错误：端口 %d 无效", req.ListenPort)
 	}
@@ -431,11 +434,14 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 		return res, err
 	}
 	defer ex.Close()
+	if err := settleForDeploy(ctx, ex); err != nil {
+		return res, err
+	}
 
 	// --- system
 	run.Begin(StepSystem, "正在检查系统")
 	port := req.ListenPort
-	pr, err := Probe(ctx, ex, port, req.Owner, now())
+	pr, err := ProbePorts(ctx, ex, port, subPorts(r), req.Owner, now())
 	if err != nil {
 		return res, err
 	}
@@ -480,15 +486,25 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 		}
 		repicked = true
 	}
+	r.ListenPort = port
+	subMsgs, err := repickSubPort(ctx, ex, &r, pr, req.Options.Hop)
+	if err != nil {
+		return res, err
+	}
+	ports := strconv.Itoa(port) // what to open
+	if r.SubPort > 0 {
+		ports += "、" + strconv.Itoa(r.SubPort)
+	}
 	for _, w := range pr.Warnings {
 		if w.Code == CodePortBusy {
 			continue
 		}
 		if w.Code == "firewall_iptables" {
-			w.Message = fmt.Sprintf("检测到 iptables 默认拒绝入站，部署后请手动放行 TCP+UDP 端口 %d", port)
+			w.Message = fmt.Sprintf("检测到 iptables 默认拒绝入站，部署后请手动放行 TCP+UDP 端口 %s", ports)
 		}
 		warns = append(warns, w.Message)
 	}
+	warns = append(warns, subMsgs...)
 	if repicked {
 		warns = append(warns, fmt.Sprintf("端口 %d 已被占用，已自动换用端口 %d", req.ListenPort, port))
 	}
@@ -524,7 +540,12 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 
 	// --- config
 	run.Begin(StepConfig, "正在写入配置")
-	_, errOut, code, err := runRoot(ctx, ex, configScript(req.Owner), bytes.NewReader(RelayConfig(port, r.Key, pr.IPv6)), stepTimeout)
+	cfg, err := BuildServerConfigOpts(model.Relay{RoleRelay: true, ListenPort: port, Key: r.Key, SubPort: r.SubPort, SubKey: r.SubKey},
+		model.ServerSecrets{}, pr.IPv6, req.Options)
+	if err != nil {
+		return res, newErr(CodeInternal, "生成配置失败：%s", err.Error())
+	}
+	_, errOut, code, err := runRoot(ctx, ex, configScript(req.Owner), bytes.NewReader(cfg), stepTimeout)
 	if err != nil {
 		return res, err
 	}
@@ -557,15 +578,19 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 		// Close what we opened earlier for ports no longer used (as
 		// deployServer does); everything else is left to the user.
 		closed := ""
-		if out, _, code, err := runRoot(ctx, ex, firewallCloseScript([]PortL4{{Port: port, TCP: true, UDP: true}}), nil, stepTimeout); err == nil && code == 0 &&
+		if out, _, code, err := runRoot(ctx, ex, firewallCloseScript(append([]PortL4{{Port: port, TCP: true, UDP: true}}, subPorts(r)...)), nil, stepTimeout); err == nil && code == 0 &&
 			strings.Contains(out, "removed=") && !strings.Contains(out, "removed=0") {
 			closed = "；已关闭不再使用的端口"
 		} else if err != nil && ctx.Err() != nil {
 			return res, err
 		}
-		run.End(StepFirewall, StepSkipped, fmt.Sprintf("已跳过：你选择自己处理防火墙，请放行 TCP+UDP 端口 %d", port)+closed)
+		run.End(StepFirewall, StepSkipped, fmt.Sprintf("已跳过：你选择自己处理防火墙，请放行 TCP+UDP 端口 %s", ports)+closed)
 	case pr.Firewall == "ufw" || pr.Firewall == "firewalld":
-		_, errOut, code, err := runRoot(ctx, ex, firewallScript(pr.Firewall, port), nil, stepTimeout)
+		script := firewallScript(pr.Firewall, port)
+		if r.SubPort > 0 {
+			script = firewallSetScript(pr.Firewall, append([]PortL4{{Port: port, TCP: true, UDP: true}}, subPorts(r)...))
+		}
+		_, errOut, code, err := runRoot(ctx, ex, script, nil, stepTimeout)
 		if err != nil && ctx.Err() != nil {
 			return res, err
 		}
@@ -575,12 +600,12 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 				msg = err.Error()
 			}
 			run.Log(StepFirewall, msg)
-			run.End(StepFirewall, StepWarn, fmt.Sprintf("自动放行 %s 失败，请手动放行 TCP+UDP 端口 %d", pr.Firewall, port))
+			run.End(StepFirewall, StepWarn, fmt.Sprintf("自动放行 %s 失败，请手动放行 TCP+UDP 端口 %s", pr.Firewall, ports))
 		} else {
-			run.End(StepFirewall, StepDone, fmt.Sprintf("已在 %s 放行 TCP+UDP 端口 %d", pr.Firewall, port))
+			run.End(StepFirewall, StepDone, fmt.Sprintf("已在 %s 放行 TCP+UDP 端口 %s", pr.Firewall, ports))
 		}
 	case pr.Firewall == "iptables-drop":
-		run.End(StepFirewall, StepWarn, fmt.Sprintf("检测到 iptables 默认拒绝入站，请手动放行 TCP+UDP 端口 %d", port))
+		run.End(StepFirewall, StepWarn, fmt.Sprintf("检测到 iptables 默认拒绝入站，请手动放行 TCP+UDP 端口 %s", ports))
 	default:
 		run.End(StepFirewall, StepSkipped, "未检测到系统防火墙")
 	}
@@ -588,7 +613,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	run.End(StepNodes, StepSkipped, "只做中转，不生成节点")
 	res.Spec = r
 	res.Spec.ListenPort = port
-	res.ConfigHash = SpecHash(res.Spec)
+	res.ConfigHash = FullHash(res.Spec, req.Options)
 
 	// --- verify (a): TCP from the control plane
 	run.Begin(StepVerify, "正在从本机连接中转端口")
@@ -603,21 +628,33 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 			return err
 		}
 	}
+	// the 订阅中转 port is checked even when the main one is closed, so that
+	// its alert is right in both cases
+	if sp := r.SubPort; sp > 0 {
+		res.SubBlocked = dialTCP(net.JoinHostPort(r.DialAddress(), strconv.Itoa(r.PublicPort(sp))), tcpVerifyWait) != nil
+	}
 	if err := dialTCP(addr, tcpVerifyWait); err != nil {
 		run.SetResult(res)
 		if r.IsNAT() || r.SSHViaID != nil {
 			return res, &Error{Code: CodeUnreachablePort, Msg: "服务已在中转机上运行，但本机连不上 " + addr + "。" + OpenPortsHint(res.Spec),
 				Hint: OpenPortsHint(res.Spec)}
 		}
+		open := strconv.Itoa(port)
+		if res.SubBlocked {
+			open = ports
+		}
 		return res, &Error{Code: CodeUnreachablePort,
-			Msg:  fmt.Sprintf("服务已在中转机上运行，但本机连不上 %s。多半是云服务商「安全组/防火墙」没有放行：请在云控制台放行 TCP 和 UDP 端口 %d", addr, port),
-			Hint: fmt.Sprintf("请在云服务商控制台的「安全组/防火墙」放行 TCP 和 UDP 端口 %d", port)}
+			Msg:  fmt.Sprintf("服务已在中转机上运行，但本机连不上 %s。多半是云服务商「安全组/防火墙」没有放行：请在云控制台放行 TCP 和 UDP 端口 %s", addr, open),
+			Hint: fmt.Sprintf("请在云服务商控制台的「安全组/防火墙」放行 TCP 和 UDP 端口 %s", open)}
 	}
 	res.TCPOk = true
 	// --- verify (b): apply + delay through the relay (API)
 	st, msg := StepDone, "端口可连接"
 	if req.Verify != nil {
 		res.DelayMs, st, msg = req.Verify(ctx, res)
+	}
+	if res.SubBlocked {
+		st, msg = StepWarn, msg+"；"+SubBlockedHint(res.Spec)
 	}
 	run.End(StepVerify, st, msg)
 	run.SetResult(res)
@@ -753,6 +790,10 @@ func Uninstall(ctx context.Context, run *Run, req UninstallRequest) error {
 		return err
 	}
 	defer ex.Close()
+	resumed, err := settleTakeover(ctx, ex)
+	if err != nil {
+		return err
+	}
 
 	if req.Owner != "" {
 		out, _, code, err := runRoot(ctx, ex, ownerScript, nil, stepTimeout)
@@ -760,7 +801,10 @@ func Uninstall(ctx context.Context, run *Run, req UninstallRequest) error {
 			return err
 		}
 		if o := parseKV(out)["owner"]; code == 0 && o != "" && o != req.Owner {
-			const msg = "已跳过：这台服务器上的服务已被另一条记录或另一个 Switchyard 重新部署，为避免影响它，没有卸载"
+			msg := "已跳过：这台服务器上的服务已被另一条记录或另一个 Switchyard 重新部署，为避免影响它，没有卸载"
+			if resumed {
+				msg = "上次接管没有完成，已恢复接管前的旧安装，它没有被卸载"
+			}
 			for _, st := range []string{StepStop, StepFirewall, StepCleanup} {
 				run.Begin(st, "")
 				run.End(st, StepSkipped, msg)

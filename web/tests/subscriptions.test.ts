@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   alertRef,
   bytesToGb,
+  CLIENT_GUIDES,
   clientName,
   compareUsageRows,
   expiryText,
@@ -17,6 +18,7 @@ import {
   subTargetLabel,
   subTargetOptions,
   userinfoSummary,
+  viaNodesHint,
   warningLayerText,
 } from '../src/utils/subscriptions.ts'
 
@@ -124,4 +126,20 @@ test('globalRuleTarget / splitGlobalRules (v0.11)', () => {
   assert.deepEqual(pre.map(x => x.n), [1, 2])
   assert.deepEqual(post.map(x => x.n), [1, 2])
   assert.equal(splitGlobalRules([]).pre.length, 0)
+})
+
+test('nodes behind a relay: what each client does', () => {
+  assert.deepEqual(CLIENT_GUIDES.filter(g => g.chain).map(g => g.key), ['clash', 'singbox'])
+  const guide = (key: string) => CLIENT_GUIDES.find(g => g.key === key)!
+  const text = (key: string, v: Parameters<typeof viaNodesHint>[1]) => viaNodesHint(guide(key), v)
+  assert.equal(text('quanx', { viaNodeCount: 0 }), null)
+  assert.equal(text('quanx', {}), null)
+  assert.match(text('quanx', { viaNodeCount: 2 })!.text, /有 2 个节点.*Quantumult X 的订阅带不了中转/)
+  assert.deepEqual(text('clash', { viaNodeCount: 1, viaPending: [], viaNoPort: [], viaDirect: { singbox: 1 } }), { type: 'info', text: '有 1 个节点要经由中转，这个客户端会自动先连中转。' })
+  assert.match(text('clash', { viaNodeCount: 1, viaPending: ['香港', '东京'] })!.text, /「香港」「东京」还没有/)
+  assert.match(text('clash', { viaNodeCount: 1, viaPending: ['东京'], viaNoPort: ['香港'] })!.text, /「香港」没有空闲端口/)
+  const part = text('singbox', { viaNodeCount: 3, viaDirect: { singbox: 1 } })!
+  assert.equal(part.type, 'warning')
+  assert.match(part.text, /其中 1 个.*sing-box/)
+  assert.match(text('quanx', { viaNodeCount: 1, viaPending: ['香港'] })!.text, /带不了中转/)
 })

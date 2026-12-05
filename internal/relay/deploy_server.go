@@ -117,7 +117,7 @@ func RealityCheck(ctx context.Context, d Dialer, t Target, c Credentials, wantFP
 // excluded), merged per port.
 func exitPorts(r model.Relay) []PortL4 {
 	c := r
-	c.RoleRelay = false
+	c.RoleRelay = false // also leaves out the 订阅中转
 	return ServerPorts(c)
 }
 
@@ -310,10 +310,8 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	run.AddSecrets(append(req.Credentials.Secrets(), spec.Key)...)
 	run.AddSecrets(SecretValues(sec)...)
-	run.AddSecrets(UserSecretValues(req.Options.Users)...)
-	if req.Options.StatsSecret != "" {
-		run.AddSecrets(req.Options.StatsSecret)
-	}
+	run.AddSecrets(spec.SubKey)
+	run.AddSecrets(req.Options.Secrets()...)
 	if spec.RoleRelay && (spec.ListenPort < 1024 || spec.ListenPort > 65535) {
 		return res, newErr(CodeInternal, "内部错误：端口 %d 无效", spec.ListenPort)
 	}
@@ -324,21 +322,15 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	defer ex.Close()
 
-	// --- legacy takeover (adoption)
+	// --- legacy takeover (adoption): the old service runs until ours starts
+	var adopt *takeover
 	if req.Legacy != nil {
-		restore, retire, err := legacyTakeover(ctx, run, ex, req.Legacy)
-		if err != nil {
+		if adopt, err = legacyTakeover(ctx, run, ex, spec, now()); err != nil {
 			return res, err
 		}
-		ok := false
-		defer func() {
-			if ok {
-				retire()
-			} else {
-				restore()
-			}
-		}()
-		defer func() { ok = retErr == nil }()
+		defer func() { adopt.finish(ctx, retErr == nil) }()
+	} else if err := settleForDeploy(ctx, ex); err != nil {
+		return res, err
 	}
 
 	// --- system
@@ -347,9 +339,12 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	if spec.RoleRelay {
 		relayPort = spec.ListenPort
 	}
-	pr, err := ProbePorts(ctx, ex, relayPort, probePorts(spec), req.Owner, now())
+	pr, err := ProbePorts(ctx, ex, relayPort, append(probePorts(spec), subPorts(spec)...), req.Owner, now())
 	if err != nil {
 		return res, err
+	}
+	if adopt != nil {
+		adopt.acceptPort(&pr)
 	}
 	if len(pr.Blockers) > 0 {
 		msgs := make([]string, len(pr.Blockers))
@@ -360,8 +355,16 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	changes, err := repickPorts(ctx, ex, &spec, pr, req.PortExplicit)
 	if err != nil {
+		if adopt == nil {
+			err = legacyHolds443(ctx, ex, spec, err)
+		}
 		return res, err
 	}
+	subMsgs, err := repickSubPort(ctx, ex, &spec, pr, req.Options.Hop)
+	if err != nil {
+		return res, err
+	}
+	changes = append(changes, subMsgs...)
 	var warns []string
 	for _, w := range pr.Warnings {
 		switch w.Code {
@@ -465,8 +468,21 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	if spec.RoleRelay {
 		labels = append(labels, fmt.Sprintf("中转 %d", spec.ListenPort))
 	}
+	if spec.SubPort > 0 {
+		labels = append(labels, fmt.Sprintf("订阅中转 %d", spec.SubPort))
+	}
 	for _, sp := range SortedInbounds(spec) {
 		labels = append(labels, fmt.Sprintf("%s %d", InboundLabel(sp), sp.Port))
+	}
+	takeoverScript := ""
+	if adopt != nil {
+		if err := adopt.seed(ctx); err != nil {
+			return res, err
+		}
+		if err := checkCtx(ctx); err != nil {
+			return res, err
+		}
+		takeoverScript = legacyScript(legacySwitchScript, adopt.svc)
 	}
 	run.End(StepConfig, StepDone, strings.Join(labels, " · "))
 
@@ -485,7 +501,10 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 			udpWait = append(udpWait, sp.Port)
 		}
 	}
-	out, errOut, code, err := runRoot(ctx, ex, serverServiceScript(tcpWait, udpWait), strings.NewReader(unitFileFor(lowPorts(spec))), stepTimeout)
+	if adopt != nil {
+		adopt.switching = true
+	}
+	out, errOut, code, err := runRoot(ctx, ex, serverServiceScript(tcpWait, udpWait, takeoverScript), strings.NewReader(unitFileFor(lowPorts(spec))), stepTimeout)
 	if err != nil {
 		return res, err
 	}
@@ -494,7 +513,14 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		e.Log = strings.TrimSpace(out + "\n" + errOut)
 		return res, e
 	}
-	run.End(StepService, StepDone, "switchyard-relay 服务运行中")
+	svcMsg := "switchyard-relay 服务运行中"
+	if adopt != nil {
+		if err := adopt.confirm(ctx, spec, now); err != nil {
+			return res, err
+		}
+		svcMsg += "，已接替旧服务，" + adopt.domain + " 的证书有效"
+	}
+	run.End(StepService, StepDone, svcMsg)
 	res.Spec = spec
 	res.ConfigHash = FullHash(spec, req.Options)
 	bg := context.WithoutCancel(ctx)
@@ -595,6 +621,9 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	if spec.RoleRelay {
 		res.TCPOk = tcpCheck(spec.ListenPort)
 	}
+	if spec.SubPort > 0 {
+		res.SubBlocked = dialTCP(net.JoinHostPort(host, strconv.Itoa(spec.PublicPort(spec.SubPort))), tcpVerifyWait) != nil
+	}
 	for _, sp := range SortedInbounds(spec) {
 		ir := InboundResult{Key: sp.Key, Label: InboundLabel(sp), Port: spec.PublicPort(sp.Port), NodeID: nodeIDs[sp.Key], DelayMs: -1}
 		if L4Of(sp).TCP && !chained {
@@ -635,6 +664,10 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	total := len(res.Inbounds)
 	run.SetResult(res)
 	switch {
+	case adopt != nil && okCount == 0 && (!anyTCP && !chained || !skipped && spec.ViaRelayID != nil):
+		// The service was checked on the server itself: old clients reach it
+		// as before, so this is no reason to go back.
+		run.End(StepVerify, StepWarn, "接管已完成，服务在服务器上工作正常，但从面板这里连不上："+OpenPortsHint(spec))
 	case skipped:
 		if chained {
 			run.End(StepVerify, StepWarn, "sing-box 未运行，跳过测速")

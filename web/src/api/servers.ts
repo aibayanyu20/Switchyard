@@ -1,4 +1,5 @@
 import type {
+  AdoptResponse,
   ApplyResult,
   NodeShareResponse,
   RelayBinaries,
@@ -29,6 +30,8 @@ export const serversApi = {
   catalog: () => http.get<ServerCatalog>('/servers/catalog'),
   /** SSH + system + port + Reality-target check; 200 even when ok=false */
   probe: (req: RelayProbeRequest) => http.post<RelayProbeResponse>('/servers/probe', req, { silent: true }),
+  /** v0.28: look for an old Trojan install on a machine without a record (after a successful probe) */
+  detectLegacy: (req: RelayProbeRequest) => http.post<AdoptResponse>('/servers/legacy', req, { silent: true }),
   create: (input: ServerCreateInput) => http.post<{ server: Server, apply: ApplyResult }>('/servers', input, { silent: true }),
   /** v0.11: purchase / expiry / renewal notes; never marks the server as changed */
   saveInfo: (id: number, info: ServerInfo) => http.put<{ server: Server }>(`/servers/${id}/info`, info, { silent: true }),

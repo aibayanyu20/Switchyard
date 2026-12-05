@@ -163,10 +163,10 @@ func runFakeSS(t *testing.T, sc string, tcpPID, udpPID int, withUsers bool, cfg 
 	}
 	ss := fmt.Sprintf(`#!/bin/sh
 case "$1" in
--Hltnp) echo "LISTEN 0 4096 *:8443 *:*%s";;
--Hlunp) echo "UNCONN 0 0 *:8443 *:*%s";;
--Hltn) echo "LISTEN 0 4096 *:8443 *:*";;
--Hlun) echo "UNCONN 0 0 *:8443 *:*";;
+-ltnp) echo State; echo "LISTEN 0 4096 *:8443 *:*%s";;
+-lunp) echo State; echo "UNCONN 0 0 *:8443 *:*%s";;
+-ltn) echo State; echo "LISTEN 0 4096 *:8443 *:*";;
+-lun) echo State; echo "UNCONN 0 0 *:8443 *:*";;
 esac
 `, users(tcpPID), users(udpPID))
 	sysctl := `#!/bin/sh

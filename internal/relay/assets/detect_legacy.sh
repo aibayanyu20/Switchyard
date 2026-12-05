@@ -14,6 +14,7 @@
 #     A4 Xray 版（/usr/local/etc/xray/config.json，服务名 trojan）
 #     S  新结构，/etc/switchyard-relay/owner 为 standalone（独立脚本安装）
 #     M  新结构，owner 为 <实例ID>:<服务器ID>（由 Switchyard 管理）
+#        旁边还有运行中的旧 trojan 服务时按旧服务输出 A1-A4，owner 照常输出
 #     none 没有发现任何 Trojan 安装；unknown 发现了一部分，但无法识别
 #   domain= port= passwords_b64=（换行分隔的密码整体 base64，单行）
 #   cert_path= key_path= cert_not_after=（unix 秒，未知为空）
@@ -176,6 +177,20 @@ dl_download_dir() {
   return 0
 }
 
+# 由 Switchyard 管理的服务器上是否还有运行中的旧服务（判断顺序和下面的识别一致）
+dl_old_active() {
+  local svc=""
+  if [ -f /usr/local/etc/xray/config.json ]; then
+    svc=$(dl_find_service /usr/local/bin/xray)
+    [ "$svc" = trojan ] || return 1
+  elif [ -f /usr/local/etc/trojan/config.json ] && [ -x /usr/local/bin/trojan ]; then
+    svc=$(dl_find_service /usr/local/bin/trojan)
+  elif [ -f /usr/src/trojan/server.conf ]; then
+    svc=$(dl_find_service /usr/src/trojan/trojan)
+  fi
+  [ -n "$svc" ] && systemctl is-active --quiet "$svc" 2>/dev/null
+}
+
 dl_b64() { [ -n "$1" ] && printf '%s' "$1" | base64 | tr -d '\n'; }
 
 detect_legacy_main() {
@@ -183,8 +198,8 @@ detect_legacy_main() {
   local conf acmef wr found="" n days lt x
   local own=/etc/switchyard-relay/owner
 
-  if [ -f "$own" ]; then
-    owner=$(head -c 128 "$own" | head -1 | tr -d '\r\n')
+  [ -f "$own" ] && owner=$(head -c 128 "$own" | head -1 | tr -d '\r\n')
+  if [ -f "$own" ] && ! { printf '%s' "$owner" | grep -Eq '^[0-9a-f]+:[0-9]+$' && dl_old_active; }; then
     if [ "$owner" = "standalone" ]; then
       legacy=S
     elif printf '%s' "$owner" | grep -Eq '^[0-9a-f]+:[0-9]+$'; then
@@ -290,6 +305,7 @@ detect_legacy_main() {
         A3) details="trojan-quickstart" ;;
         A4) details="Xray（trojan 协议，服务名 trojan）" ;;
       esac
+      [ -n "$owner" ] && found="$found，旁边还有 Switchyard 部署的服务"
       details="$details$found，域名 ${domain:-未知}，端口 ${port:-未知}，${n} 个密码$lt"
       ;;
   esac

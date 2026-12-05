@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { LAYER_META, layerHitText } from '../src/utils/layers.ts'
-import { catalogIdOf, legacyBlockedText, legacyKindText, optionLabel, paramVisible, specProblems, toInboundInput } from '../src/utils/servers.ts'
+import { catalogIdOf, isEmail, legacyBlockedText, legacyDownloadUrl, legacyKindText, optionLabel, paramVisible, specProblems, toInboundInput } from '../src/utils/servers.ts'
 import { TOPO_LAYERS, topoLayers } from '../src/utils/topology.ts'
 
 test('external rule layer wording', () => {
@@ -39,4 +39,7 @@ test('legacy install wording', () => {
   assert.equal(legacyKindText('zzz'), '有旧的安装，但识别不了')
   assert.equal(legacyBlockedText('A1', true), '')
   assert.match(legacyBlockedText('M', false), /已经由 Switchyard 管理/)
+  assert.equal(legacyDownloadUrl({ domain: 'a.example.com', downloadDir: '/usr/share/nginx/html/0123abcd' }), 'http://a.example.com/0123abcd/')
+  assert.equal(legacyDownloadUrl({ domain: 'a.example.com' }), '')
+  assert.ok(isEmail(' me@example.com ') && !isEmail('me@example'))
 })

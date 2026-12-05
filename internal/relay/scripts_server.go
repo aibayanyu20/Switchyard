@@ -30,8 +30,8 @@ func probeScriptPorts(port int, extra []PortL4) string {
 		b.WriteString(oursLines(p.Port))
 		fmt.Fprintf(&b, `echo port_ours_tcp_%[1]d=$ot; echo port_ours_udp_%[1]d=$ou
 if command -v ss >/dev/null 2>&1; then
-  if ss -Hltn "sport = :%[1]d" 2>/dev/null | grep -q .; then echo port_busy_tcp_%[1]d=1; else echo port_busy_tcp_%[1]d=0; fi
-  if ss -Hlun "sport = :%[1]d" 2>/dev/null | grep -q .; then echo port_busy_udp_%[1]d=1; else echo port_busy_udp_%[1]d=0; fi
+  if ss -ltn "sport = :%[1]d" 2>/dev/null | tail -n +2 | grep -q .; then echo port_busy_tcp_%[1]d=1; else echo port_busy_tcp_%[1]d=0; fi
+  if ss -lun "sport = :%[1]d" 2>/dev/null | tail -n +2 | grep -q .; then echo port_busy_udp_%[1]d=1; else echo port_busy_udp_%[1]d=0; fi
 fi
 `, p.Port)
 	}
@@ -55,7 +55,7 @@ func oursLines(p int) string {
 	return fmt.Sprintf(`ot=0; ou=0
 if [ $svc = 1 ]; then
   lt=; lu=
-  if command -v ss >/dev/null 2>&1; then lt=$(ss -Hltnp "sport = :%[1]d" 2>/dev/null); lu=$(ss -Hlunp "sport = :%[1]d" 2>/dev/null); fi
+  if command -v ss >/dev/null 2>&1; then lt=$(ss -ltnp "sport = :%[1]d" 2>/dev/null); lu=$(ss -lunp "sport = :%[1]d" 2>/dev/null); fi
   case "$mp:$lt$lu" in
   :*|0:*) of=1;;
   *users:*) of=0
@@ -77,8 +77,8 @@ func portsBusyScript(ports []int) string {
 		checkPort(p)
 		b.WriteString(oursLines(p))
 		fmt.Fprintf(&b, `if command -v ss >/dev/null 2>&1; then
-  if [ $ot = 0 ] && ss -Hltn "sport = :%[1]d" 2>/dev/null | grep -q .; then echo busy_tcp_%[1]d=1; else echo busy_tcp_%[1]d=0; fi
-  if [ $ou = 0 ] && ss -Hlun "sport = :%[1]d" 2>/dev/null | grep -q .; then echo busy_udp_%[1]d=1; else echo busy_udp_%[1]d=0; fi
+  if [ $ot = 0 ] && ss -ltn "sport = :%[1]d" 2>/dev/null | tail -n +2 | grep -q .; then echo busy_tcp_%[1]d=1; else echo busy_tcp_%[1]d=0; fi
+  if [ $ou = 0 ] && ss -lun "sport = :%[1]d" 2>/dev/null | tail -n +2 | grep -q .; then echo busy_udp_%[1]d=1; else echo busy_udp_%[1]d=0; fi
 fi
 `, p)
 	}
@@ -108,23 +108,28 @@ true`
 
 // serverServiceScript installs the unit from stdin, (re)starts it and waits
 // ≤15s for active + every tcp port listening (ss -lt) and every udp port
-// bound (ss -lu). Exit 7 = unhealthy (journal on stdout).
-func serverServiceScript(tcp, udp []int) string {
+// bound (ss -lu). Exit 7 = unhealthy (journal on stdout). takeover ("" = none)
+// runs right before our service starts and stops the old one; the unit is
+// then enabled only once the takeover has worked (legacyCommitScript).
+func serverServiceScript(tcp, udp []int, takeover string) string {
+	enable := "systemctl enable switchyard-relay >/dev/null 2>&1 || true\n"
+	if takeover != "" {
+		enable = ""
+	}
 	var cond strings.Builder
 	for _, p := range tcp {
 		checkPort(p)
-		fmt.Fprintf(&cond, ` && ss -Hltn "sport = :%d" | grep -q .`, p)
+		fmt.Fprintf(&cond, ` && ss -ltn "sport = :%d" | tail -n +2 | grep -q .`, p)
 	}
 	for _, p := range udp {
 		checkPort(p)
-		fmt.Fprintf(&cond, ` && ss -Hlun "sport = :%d" | grep -q .`, p)
+		fmt.Fprintf(&cond, ` && ss -lun "sport = :%d" | tail -n +2 | grep -q .`, p)
 	}
 	return strings.ReplaceAll(`set -e; umask 022
 cat > /etc/systemd/system/switchyard-relay.service.new
-mv -f /etc/systemd/system/switchyard-relay.service.new /etc/systemd/system/switchyard-relay.service
+`+unitFix+`mv -f /etc/systemd/system/switchyard-relay.service.new /etc/systemd/system/switchyard-relay.service
 systemctl daemon-reload
-systemctl enable switchyard-relay >/dev/null 2>&1 || true
-systemctl restart switchyard-relay || true
+`+enable+takeover+`systemctl restart switchyard-relay || true
 i=0
 while [ $i -lt 15 ]; do
   if systemctl is-active --quiet switchyard-relay; then

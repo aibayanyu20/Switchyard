@@ -206,8 +206,12 @@ const showSecurityGroup = computed(() => props.kind === 'deploy' && finished.val
 const retestOk = computed(() => !!retest.value?.tcp.ok || (props.exit && !!(retest.value as { inbounds?: { delayMs: number }[] } | null)?.inbounds?.some(i => i.delayMs >= 0)))
 const reachable = computed(() => (succeeded.value && (props.exit ? serverDeployUsable(deployResult.value) : deployResult.value?.tcpOk !== false)) || retestOk.value)
 const nat = computed(() => isNat(relaysStore.byId(props.relay.id) ?? props.relay))
-/** a new port is only picked for the relay; NAT protocol ports are changed with 返回修改 / 修改协议 */
-const canRepick = computed(() => !nat.value || hasRelayRole(relaysStore.byId(props.relay.id) ?? props.relay))
+/**
+ * a new port is only picked for the relay (its hint names the button); a busy
+ * protocol port, or 443 still held by an old Trojan, is changed elsewhere
+ */
+const canRepick = computed(() => code.value === 'port_busy' && !!job.value?.hint?.includes('「换一个')
+  && (!nat.value || hasRelayRole(relaysStore.byId(props.relay.id) ?? props.relay)))
 const sgTitle = computed(() => {
   const live = relaysStore.byId(props.relay.id)?.securityGroupPorts
   if (nat.value)
@@ -305,7 +309,7 @@ defineExpose({ start, running })
         <a-button v-if="showBack" @click="emit('back')">
           返回修改
         </a-button>
-        <a-button v-if="code === 'port_busy' && canRepick" type="primary" :loading="starting" @click="start({ listenPort: 0 })">
+        <a-button v-if="canRepick" type="primary" :loading="starting" @click="start({ listenPort: 0 })">
           {{ nat ? '换一个端口' : '换一个随机端口' }}
         </a-button>
         <template v-if="code === 'download_failed'">
@@ -319,7 +323,7 @@ defineExpose({ start, running })
         <a-button v-if="code === 'secrets_lost'" type="primary" :loading="starting" @click="start({ ...pending, regenerate: true })">
           重新生成密钥并部署
         </a-button>
-        <a-button v-if="code !== 'unreachable_port' && code !== 'chain_unreachable'" :type="code === 'port_busy' || code === 'download_failed' || code === 'secrets_lost' ? 'default' : 'primary'" :loading="starting" @click="start(pending)">
+        <a-button v-if="code !== 'unreachable_port' && code !== 'chain_unreachable'" :type="canRepick || code === 'download_failed' || code === 'secrets_lost' ? 'default' : 'primary'" :loading="starting" @click="start(pending)">
           重试
         </a-button>
       </div>
