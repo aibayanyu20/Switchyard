@@ -639,6 +639,7 @@ pr="$(far_probe "$SSH_PW" "$VIA")"
 FFP="$(printf '%s' "$pr" | jqr .fingerprint)"
 check "FAR through RELAY: probe ok" [ "$(printf '%s' "$pr" | jqr .ok)" = true ]
 [ "$(printf '%s' "$pr" | jqr .ok)" = true ] || printf '%s\n' "$pr"
+# shellcheck disable=SC2016 # $k is expanded on the other machine
 fps() { on "$1" 'for k in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$k"; done' | awk '{print $2}'; }
 check "the fingerprint is FAR's own" grep -qxF -- "$FFP" <<<"$(fps far)"
 check "and none of RELAY's" [ -z "$(fps relay | grep -xF -- "$FFP")" ]

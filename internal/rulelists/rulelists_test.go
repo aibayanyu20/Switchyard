@@ -148,6 +148,10 @@ func TestCatalogLeftOut(t *testing.T) {
 			}
 		}
 	}
+	// iCloud sync is in the developer list too, which comes first
+	if !ms.tag(CategoryTag("builtin-apple")).hit("api.apple-cloudkit.com") {
+		t.Error("builtin-apple lost iCloud sync")
+	}
 	more := ms.tag(CategoryTag("builtin-cn-more"))
 	foreign, err := s.read("geosite-geolocation-!cn")
 	if err != nil || ms.err != nil {

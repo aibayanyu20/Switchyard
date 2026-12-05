@@ -193,6 +193,8 @@ var Catalog = []CatalogSet{
 				"defillama.com", "dextools.io", "solana.com", "futu.com", "futu.hk",
 				"fututrustee.com", "moomoo.com.hk", "tigerfintech.com", "tigerbrokers.net", "tigersecurities.com",
 				"trading212.com", "remitly.com", "monzo.com",
+				"futuhongkong.com", "moomoobull.com", "tigerbrokers.com.hk", "tigerbrokers.nz", "tigrdw.com",
+				"tradeup.com", "snowball-x.com", "snbsecurities.com",
 			},
 			Domain: []string{
 				"finance.yahoo.com", "query1.finance.yahoo.com", "query2.finance.yahoo.com",
@@ -224,6 +226,8 @@ var Catalog = []CatalogSet{
 				"testflight.apple.com",
 			},
 		},
+		// iCloud sync (https://support.apple.com/101555), not a developer site
+		Drop: []string{"apple-cloudkit.com"},
 	},
 	{
 		Name: "builtin-games", Label: "游戏", Suggest: "proxy",
