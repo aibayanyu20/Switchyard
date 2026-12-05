@@ -2,6 +2,8 @@ import type { CatalogEntry, ServerPortState } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  keepDirectHint,
+  subForwardRows,
   catalogIdOf,
   defaultSelection,
   formatPorts,
@@ -247,4 +249,28 @@ test('option labels', () => {
   assert.equal(optionLabel('method', 'aes-256-gcm'), 'aes-256-gcm（兼容旧客户端）')
   assert.equal(optionLabel('method', '2022-blake3-aes-128-gcm'), '2022-blake3-aes-128-gcm')
   assert.equal(optionLabel('obfs', ''), '不混淆')
+})
+
+test('转发端口 rows of a relay', () => {
+  const exits: Record<number, { name: string, inbounds: any[] }> = { 5: { name: '家宽', inbounds: [{ key: 'tr', label: 'Trojan' }] } }
+  const rows = subForwardRows({
+    subFwd: [
+      { exit: 5, key: 'tr', port: 20010, host: 'home.example.com', destPort: 443 },
+      { exit: 5, key: 'hy', port: 0, host: 'home.example.com', destPort: 8443 },
+      { exit: 9, key: 'x', port: 20011, host: '1.2.3.4', destPort: 1 },
+    ],
+    natPorts: [{ public: 30010, local: 20010 }],
+  }, id => exits[id])
+  assert.deepEqual(rows, [
+    { tag: 'fwd-5-tr', port: 20010, publicPort: 30010, label: '家宽 · Trojan' },
+    { tag: 'fwd-5-hy', port: 0, publicPort: 0, label: '家宽 · hy' },
+    { tag: 'fwd-9-x', port: 20011, publicPort: 20011, label: '服务器 9 · x' },
+  ])
+  assert.deepEqual(subForwardRows({}, () => undefined), [])
+})
+
+test('保留直连节点: the text under the switch', () => {
+  assert.match(keepDirectHint({}), /名字后面带「直连」.*手动选它.*自动选择仍然只用经由中转的节点/)
+  assert.match(keepDirectHint({ keepDirect: true }), /不用重新部署/)
+  assert.match(keepDirectHint({ keepDirect: false }), /只有经由中转的节点.*打开后/)
 })

@@ -81,8 +81,13 @@ func TestSubHopLifecycle(t *testing.T) {
 	if strings.Contains(body, r.Key) {
 		t.Fatal("the shared key of the relay is in the subscription")
 	}
-	if _, w := preview("quanx"); len(w) == 0 || !strings.Contains(w[0].Message, "带不了中转") {
-		t.Fatalf("quanx: %+v", w)
+	// Quantumult X dials the 转发端口 of the relay instead
+	fwd := r.SubFwd
+	if len(fwd) != 1 || fwd[0].Port == 0 || fwd[0].Exit != exit {
+		t.Fatalf("forwards %+v", fwd)
+	}
+	if body, w := preview("quanx"); !strings.Contains(body, fmt.Sprintf("localhost:%d", fwd[0].Port)) || proxyWarned(w, "中转") || strings.Contains(body, r.SubKey) {
+		t.Fatalf("quanx: %+v\n%s", w, body)
 	}
 
 	// the port is new: nothing answers in this test, so there is a reminder
@@ -127,6 +132,15 @@ func TestSubHopLifecycle(t *testing.T) {
 	if now := e.s().storedCreds(x)[relay.CredKey(rl.ID, relay.SubHopKey)].Password; old == "" || now == "" || now == old {
 		t.Fatalf("key %q → %q", old, now)
 	}
+}
+
+func proxyWarned(ws []subscribe.Warning, sub string) bool {
+	for _, w := range ws {
+		if w.Proxy != "" && strings.Contains(w.Message, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 // hopEnv is an exit server behind a relay, both deployed, and a subscriber.
@@ -386,15 +400,22 @@ func TestSubHopRelayMoved(t *testing.T) {
 
 // Nodes a client cannot chain are counted.
 func TestSubHopDirectNodes(t *testing.T) {
-	e, exit, _, alice := hopEnv(t, nil)
+	e, exit, rl, alice := hopEnv(t, nil)
 	in := append(e.relay(exit).Inbounds, model.InboundSpec{})[:1]
 	e.put(exit, map[string]any{"inbounds": []any{in[0], map[string]any{"catalogId": "hysteria2", "port": listener(t)}}})
 	if v := e.sub(alice); v.ViaNodes != 2 || len(v.ViaDirect) != 0 {
 		t.Fatalf("at an IP: %d %v", v.ViaNodes, v.ViaDirect)
 	}
 	e.put(exit, map[string]any{"serverAddress": "localhost"})
-	if v := e.sub(alice); v.ViaNodes != 2 || v.ViaDirect["clash"] != 1 || v.ViaDirect["singbox"] != 0 {
-		t.Fatalf("at a name: %d %v", v.ViaNodes, v.ViaDirect)
+	// the relay has a 转发端口 for the hy2 node now
+	if v := e.sub(alice); v.ViaNodes != 2 || len(v.ViaDirect) != 0 || v.ViaFwdReady != 2 {
+		t.Fatalf("at a name: %d %v %d", v.ViaNodes, v.ViaDirect, v.ViaFwdReady)
+	}
+	if err := e.st.SetRelayFwd(context.Background(), rl, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if v := e.sub(alice); v.ViaNodes != 2 || v.ViaDirect["clash"] != 1 || v.ViaDirect["singbox"] != 0 || v.ViaFwdReady != 0 || len(v.ViaFwdPending) != 1 {
+		t.Fatalf("at a name, no forward: %d %v %v", v.ViaNodes, v.ViaDirect, v.ViaFwdPending)
 	}
 }
 

@@ -679,10 +679,19 @@ func ValidateServer(r model.Relay, naive bool) []string {
 	if r.IsNAT() {
 		p = append(p, validateNAT(r)...)
 	}
+	ranged := HasPortRange(r)
+	short := 0 // protocols without a port: the 放行的端口区间 is full
+	if ranged && r.RoleRelay && r.ListenPort == 0 {
+		p = append(p, RangeShortMsg(r, "中转", 1, FreeInRange(r)))
+	}
 	for _, sp := range r.Inbounds {
 		c := sp
 		if r.IsNAT() && (c.Port == 0 || c.TLSMode == "acme") {
 			c.Port = 443 // validateNAT reports missing and certificate ports in its own words
+		}
+		if ranged && c.Port == 0 {
+			c.Port = 443 // reported below
+			short++
 		}
 		p = append(p, ValidateInbound(c, naive)...)
 		if keys[sp.Key] {
@@ -706,6 +715,9 @@ func ValidateServer(r model.Relay, naive bool) []string {
 		if sp.Protocol == "shadowtls" && sp.InnerPort > 0 {
 			claim(sp.InnerPort, false, who+"（内部）")
 		}
+	}
+	if short > 0 {
+		p = append(p, RangeShortMsg(r, "新协议", short, FreeInRange(r)))
 	}
 	if r.ViaRelayID != nil && *r.ViaRelayID == r.ID && r.ID != 0 {
 		p = append(p, "不能经过自己中转")
@@ -758,7 +770,8 @@ func defaultKeyBase(sp model.InboundSpec) string {
 
 // AssignPorts gives every spec with Port 0 a random free port (PortAuto)
 // not colliding with taken ports, the SSH port or the relay port, and
-// picks a shadowtls InnerPort when missing.
+// picks a shadowtls InnerPort when missing. With a 放行的端口区间 the ports
+// come from it and stay 0 when none is left (ValidateServer reports it).
 //
 // On a NAT machine the ports (the relay port included) come from NATPorts
 // and stay 0 when none is left.
@@ -772,6 +785,9 @@ func AssignPorts(r *model.Relay) {
 	}
 	if r.RoleRelay && r.ListenPort > 0 {
 		taken[r.ListenPort], taken[r.SubPort] = true, true
+		for _, f := range r.SubFwd {
+			taken[f.Port] = true
+		}
 	}
 	for _, sp := range r.Inbounds {
 		if sp.Port > 0 {
@@ -781,15 +797,26 @@ func AssignPorts(r *model.Relay) {
 			taken[sp.InnerPort] = true
 		}
 	}
-	pick := func() int {
-		for range 200 {
-			c := RandomPort()
-			if !taken[c] {
-				taken[c] = true
-				return c
-			}
+	pick := func() int { // inner ports: loopback only, outside the range while they can
+		if c := innerPortCands(*r, 1, func(p int) bool { return !taken[p] }); len(c) > 0 {
+			taken[c[0]] = true
+			return c[0]
 		}
 		return 0
+	}
+	// pickPublic: a port clients dial, from the 放行的端口区间 when there is
+	// one. Ports kept for 转发端口 come last.
+	kept := map[int]bool{}
+	for _, f := range r.SubFwdKept {
+		kept[f.Port] = true
+	}
+	pickPublic := func() int {
+		c := PickPort(*r, func(p int) bool { return !taken[p] && !kept[p] })
+		if c == 0 && HasPortRange(*r) {
+			c = PickPort(*r, func(p int) bool { return !taken[p] })
+		}
+		taken[c] = true
+		return c
 	}
 	for i := range r.Inbounds {
 		sp := &r.Inbounds[i]
@@ -799,7 +826,7 @@ func AssignPorts(r *model.Relay) {
 			sp.Port, sp.PortAuto = 443, false
 		}
 		if sp.Port == 0 && !r.IsNAT() {
-			sp.Port, sp.PortAuto = pick(), true
+			sp.Port, sp.PortAuto = pickPublic(), true
 		}
 		if sp.Protocol == "shadowtls" && sp.InnerPort == 0 {
 			sp.InnerPort = pick()

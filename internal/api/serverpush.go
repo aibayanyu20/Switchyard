@@ -95,13 +95,18 @@ func (s *Server) hopPending(ctx context.Context, rl model.Relay) bool {
 		return false
 	}
 	hop, err := s.hopUsers(ctx, rl, false)
-	return err == nil && relay.HopHash(rl, hop) != rl.SubHash
+	if err != nil {
+		return false
+	}
+	fwd, err := s.hopForwards(ctx, rl)
+	return err == nil && relay.HopHash(rl, hop, fwd) != rl.SubHash
 }
 
 // hopNoPort: rl was deployed without the 订阅中转 its exits need, because it is
-// a NAT machine with no port left. Another deploy does not help.
+// a NAT machine with no port left (or its 放行的端口区间 is full). Another
+// deploy does not help.
 func (s *Server) hopNoPort(ctx context.Context, rl model.Relay) bool {
-	return rl.IsNAT() && rl.RoleRelay && rl.DeployedAt != nil && rl.SubHash != "" && !relay.HopReady(rl) && !s.hopPending(ctx, rl)
+	return (rl.IsNAT() || relay.HasPortRange(rl)) && rl.RoleRelay && rl.DeployedAt != nil && rl.SubHash != "" && !relay.HopReady(rl) && !s.hopPending(ctx, rl)
 }
 
 // pushHops redeploys the relays whose 订阅中转 has changed with the exit

@@ -86,9 +86,9 @@ func TestSubPort(t *testing.T) {
 	// not forwarded any more: no longer in subscriptions, and to be deployed
 	users := []HopUser{{Name: "r1"}}
 	r.NATPorts = append(r.NATPorts, model.NATPort{Public: 30003, Local: 20003})
-	h := HopHash(r, users)
+	h := HopHash(r, users, nil)
 	r.NATPorts = []model.NATPort{{Public: 30001, Local: 20001}, {Public: 30002, Local: 20002}}
-	if _, ok := HopOutbound(r, map[string]model.InboundSecret{CredKey(1, SubHopKey): {Password: "U"}}); ok || HopHash(r, users) == h {
+	if _, ok := HopOutbound(r, map[string]model.InboundSecret{CredKey(1, SubHopKey): {Password: "U"}}); ok || HopHash(r, users, nil) == h {
 		t.Fatal("the port is gone")
 	}
 	// nothing left: the relay is deployed without it
@@ -97,9 +97,9 @@ func TestSubPort(t *testing.T) {
 		t.Fatal(msgs, err)
 	}
 	// tried once; another port is worth another deploy
-	h = HopHash(r, users)
+	h = HopHash(r, users, nil)
 	r.NATPorts = append(r.NATPorts, model.NATPort{Public: 30004, Local: 20004})
-	if HopHash(r, users) == h {
+	if HopHash(r, users, nil) == h {
 		t.Fatal("a new port must be noticed")
 	}
 }

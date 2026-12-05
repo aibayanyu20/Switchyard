@@ -16,6 +16,8 @@ export interface SubscriberFormState {
   /** local YYYY-MM-DD, '' = never */
   expiresAt: string
   includeExternal: boolean
+  /** 我的网络有 IPv6（IPv6 也走代理） */
+  ipv6Proxy: boolean
   enabled: boolean
 }
 
@@ -31,6 +33,7 @@ export function subscriberFormState(s: Subscriber | null, firstProfileId?: numbe
     quotaResetDay: s ? s.quotaResetDay : 1,
     expiresAt: localDate(s?.expiresAt),
     includeExternal: s?.includeExternal ?? false,
+    ipv6Proxy: s?.ipv6Proxy ?? false,
     enabled: s?.enabled ?? true,
   }
 }
@@ -58,6 +61,7 @@ export function subscriberFormInput(f: SubscriberFormState): SubscriberInput {
     quotaResetDay: f.quotaGb ? f.quotaResetDay : 0,
     expiresAt: f.expiresAt ? endOfLocalDay(f.expiresAt) : '',
     includeExternal: f.includeExternal,
+    ipv6Proxy: f.ipv6Proxy,
     enabled: f.enabled,
   }
 }
@@ -67,6 +71,25 @@ export function subscriberFormDirty(f: SubscriberFormState, s: Subscriber | null
   const a = subscriberFormInput(f)
   const b = subscriberFormInput(subscriberFormState(s, firstProfileId))
   return JSON.stringify(a) !== JSON.stringify(b)
+}
+
+// ---- 我的网络有 IPv6 ----
+
+/** the line under the 「我的网络有 IPv6」 switch: when to leave it off, when to turn it on */
+export function ipv6ProxyHint(on: boolean): { type: 'info' | 'warning', text: string } {
+  if (on) {
+    return {
+      type: 'warning',
+      text: '只在这个人的网络真的有 IPv6（可以用手机浏览器打开 test-ipv6.com 看看），而且你的服务器也能上 IPv6 网站时才打开。'
+        + '否则微信发图片、部分 App 会一直转圈。只对 Clash 和 Shadowrocket 有效，sing-box 不用这个开关也不会绕过代理。',
+    }
+  }
+  return {
+    type: 'info',
+    text: '默认关闭，适合大多数网络：App 会自动改用 IPv4 走代理。'
+      + '如果这个人的网络有真正的 IPv6，用 Clash、Shadowrocket 或 Quantumult X 时，少数 App 自己找到的 IPv6 地址（比如视频通话）可能不经过代理直接连接，介意的话再打开；sing-box 不会绕过代理。'
+      + '另外，只要有节点的服务器地址是 IPv6，Shadowrocket 就会自己打开 IPv6（和打开这个开关一样）。',
+  }
 }
 
 // ---- 续期 ----

@@ -78,6 +78,10 @@ type ServerConfig struct {
 	ExitAllowPrivate bool
 	ExitDNS          string
 	NATPorts         []model.NATPort
+	// PortRange: nil = keep.
+	PortRange *string
+	// KeepDirect (保留直连节点): nil = keep.
+	KeepDirect *bool
 	// Secrets: nil = keep; otherwise the new sealed blob (empty slice = clear).
 	Secrets []byte
 	// ListenPort: nil = keep.
@@ -98,6 +102,12 @@ func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (
 		}
 		if c.ListenPort != nil {
 			sets, args = append(sets, "listen_port=?"), append(args, *c.ListenPort)
+		}
+		if c.PortRange != nil {
+			sets, args = append(sets, "port_range=?"), append(args, *c.PortRange)
+		}
+		if c.KeepDirect != nil {
+			sets, args = append(sets, "keep_direct=?"), append(args, b2i(*c.KeepDirect))
 		}
 		args = append(args, id)
 		res, err := tx.ExecContext(ctx, `UPDATE relays SET `+strings.Join(sets, ", ")+` WHERE id=?`, args...)

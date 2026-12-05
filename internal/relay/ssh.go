@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -165,8 +166,7 @@ func (sshDialer) Dial(ctx context.Context, t Target, c Credentials, wantFP strin
 	if err != nil {
 		return nil, seen, err
 	}
-	ex := &sshExecutor{client: cl, done: make(chan struct{})}
-	go ex.keepalive()
+	ex := newSSHExecutor(cl)
 
 	sudoPW := c.SudoPassword
 	if sudoPW == "" && t.AuthType != model.RelayAuthKey {
@@ -177,6 +177,22 @@ func (sshDialer) Dial(ctx context.Context, t Target, c Credentials, wantFP strin
 		return nil, seen, err
 	}
 	return ex, seen, nil
+}
+
+// DialPlain implements PlainDialer: the login only, with no privilege check
+// (no id -u / sudo round trips, nothing in the auth log beyond the login).
+func (sshDialer) DialPlain(ctx context.Context, t Target, c Credentials, wantFP string) (Executor, string, error) {
+	cl, seen, err := sshConnect(ctx, t, c, wantFP)
+	if err != nil {
+		return nil, seen, err
+	}
+	return newSSHExecutor(cl), seen, nil
+}
+
+func newSSHExecutor(cl *ssh.Client) *sshExecutor {
+	ex := &sshExecutor{client: cl, done: make(chan struct{})}
+	go ex.keepalive()
+	return ex
 }
 
 // Tunnel is an SSH connection used only to open TCP connections from the
@@ -295,6 +311,7 @@ type sshExecutor struct {
 	priv   string
 	sudoPW string
 	done   chan struct{}
+	once   sync.Once
 }
 
 func (e *sshExecutor) keepalive() {
@@ -316,11 +333,7 @@ func (e *sshExecutor) keepalive() {
 func (e *sshExecutor) Privilege() string { return e.priv }
 
 func (e *sshExecutor) Close() error {
-	select {
-	case <-e.done:
-	default:
-		close(e.done)
-	}
+	e.once.Do(func() { close(e.done) })
 	return e.client.Close()
 }
 

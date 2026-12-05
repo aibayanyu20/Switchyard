@@ -9,7 +9,9 @@ package subscribe
 //
 // A share link has no room for it, so the node list of Shadowrocket has not
 // either (the app knows 代理通过 only as a setting made by hand), and
-// Quantumult X has nothing like it.
+// Quantumult X has nothing like it. They get the node by way of a 转发端口 of
+// the relay instead (Fwd), and so do the nodes the relay cannot carry for
+// Clash and sing-box (LooksUpItself).
 
 import (
 	"encoding/json"
@@ -67,38 +69,78 @@ func (r *resolved) newHops() *hops {
 	for _, n := range r.allNames {
 		h.used[n] = true
 	}
+	for _, n := range r.twins {
+		h.used[n] = true
+	}
 	for n := range r.groupNames {
 		h.used[n] = true
 	}
 	return h
 }
 
-// of is the name of the relay p is dialled through ("" = directly, with a
-// warning when it should not be).
-func (h *hops) of(p Proxy, w *warner) string {
+// Fwd is a node dialled at a 转发端口 of its relay, which passes everything
+// on to the exit server (internal/relay/subfwd.go): the same node with the
+// relay's address. Clients that cannot chain get it instead.
+type Fwd struct {
+	// Outbound (sing-box, without tag), Wrapper and Link replace those of the
+	// node; Outbound nil = the relay has not got the port (yet).
+	Outbound json.RawMessage
+	Wrapper  json.RawMessage
+	Link     string
+	// NoPort: a NAT machine without a free port for it.
+	NoPort bool
+}
+
+// forwarded is p by way of its 转发端口 (ok=false: p as it is).
+func forwarded(p Proxy) (Proxy, bool) {
+	if p.Via == nil || p.ExtID != 0 || p.Fwd == nil || p.Fwd.Outbound == nil {
+		return p, false
+	}
+	q := p
+	q.Outbound, q.Wrapper, q.Link = p.Fwd.Outbound, p.Fwd.Wrapper, p.Fwd.Link
+	return q, true
+}
+
+// way is how a client with chains dials p: through its relay (chain), by way
+// of the 转发端口 (q is that node) when the relay cannot carry it, or
+// directly, with a warning when it should not be. relayed: chain or 转发端口,
+// i.e. not the direct node (its direct twin, see Proxy.KeepDirect, is only
+// added then).
+func (h *hops) way(p Proxy, w *warner) (q Proxy, chain, relayed bool) {
 	v := p.Via
 	switch {
 	case v == nil:
-		return ""
+		return p, false, false
 	case p.ExtID != 0:
 		w.proxy(p.Name, extDirect, v.Name)
-		return ""
+		return p, false, false
+	case v.Outbound == nil || looksUpItself(p, w.target):
+		if q, ok := forwarded(p); ok {
+			return q, false, true
+		}
+	}
+	switch {
 	case v.Outbound == nil && v.NoPort:
 		w.proxy(p.Name, "中转「%s」没有空闲端口给订阅用，这个节点是直接连接，可能连不上。请在它的「NAT 端口」里多填一个 1024 以上的端口，再点「立即部署」，完成后更新订阅", v.Name)
-		return ""
+		return p, false, false
 	case v.Outbound == nil:
 		w.proxy(p.Name, "中转「%s」还没有准备好给订阅用，这个节点暂时是直接连接，可能连不上。请到「%s」的页面点「重新部署」，完成后更新订阅", v.Name, v.Name)
-		return ""
+		return p, false, false
 	case looksUpItself(p, w.target):
 		app := "Clash"
 		if w.target == TargetSingBox {
 			app = "sing-box"
 		}
-		w.proxy(p.Name, "%s 不能让这个协议经由中转去连域名，这个节点是直接连接，可能连不上。请给服务器加一个别的协议（如 VLESS Reality），或者把它的地址改成 IP", app)
-		return ""
+		w.proxy(p.Name, "%s 不能让这个协议经由中转去连域名，中转「%s」也还没有它的转发端口，这个节点暂时是直接连接，可能连不上。请到「%s」的页面点「立即部署」，或者给服务器加一个别的协议（如 VLESS Reality），或者把它的地址改成 IP", app, v.Name, v.Name)
+		return p, false, false
 	case v.Pending:
 		w.proxy(p.Name, "中转「%s」还没有部署最新的改动，在那之前这个节点可能连不上。如果它没有正在部署，请到它的页面点「立即部署」", v.Name)
 	}
+	return p, true, true
+}
+
+// name is the name of relay v in the config: it is added once.
+func (h *hops) name(v *Via) string {
 	if n, ok := h.names[v.ID]; ok {
 		return n
 	}
@@ -108,23 +150,35 @@ func (h *hops) of(p Proxy, w *warner) string {
 	return n
 }
 
+// twin is the direct twin of p (Proxy.KeepDirect): the node as it is, under
+// p.Twin, for manual choice. ok=false: p has none.
+func twin(p Proxy) (Proxy, bool) {
+	if p.Twin == "" || p.Via == nil || p.ExtID != 0 {
+		return p, false
+	}
+	q := p
+	q.Name, q.Via, q.Fwd, q.Twin, q.KeepDirect = p.Twin, nil, nil, "", false
+	return q, true
+}
+
 const extDirect = "外部订阅的节点在订阅里不带中转「%s」，是直接连接"
 
-// noChain warns about p in a format that has no chains.
-func noChain(p Proxy, w *warner) {
+// viaWarn warns about p in a format without chains when it stays direct
+// although it should go through a relay (no 转发端口 for it yet).
+func viaWarn(p Proxy, w *warner) {
 	if p.Via == nil {
+		return
+	}
+	if _, ok := forwarded(p); ok {
 		return
 	}
 	if p.ExtID != 0 { // direct in every format
 		w.proxy(p.Name, extDirect, p.Via.Name)
 		return
 	}
-	app := "分享链接"
-	switch w.target {
-	case TargetQuanX:
-		app = "Quantumult X "
-	case TargetShadowrocket:
-		app = "Shadowrocket 的订阅"
+	if p.Fwd != nil && p.Fwd.NoPort {
+		w.proxy(p.Name, "中转「%s」没有空闲端口转发这个节点，它是直接连接，可能连不上。请在「%s」的「NAT 端口」里多填一个 1024 以上的端口，再点「立即部署」，完成后更新订阅", p.Via.Name, p.Via.Name)
+		return
 	}
-	w.proxy(p.Name, "%s带不了中转「%s」，这个节点是直接连接，可能连不上。需要中转请改用 Clash 或 sing-box 订阅", app, p.Via.Name)
+	w.proxy(p.Name, "中转「%s」还没有部署这个节点的转发端口，它暂时是直接连接，可能连不上。如果「%s」没有正在部署，请到它的页面点「立即部署」，完成后更新订阅", p.Via.Name, p.Via.Name)
 }

@@ -8,6 +8,7 @@ import { useServerCatalog } from '@/composables/useServerCatalog'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { assignNatPorts, isNat, natPortProblems } from '@/utils/natPorts'
+import { hasPortRange } from '@/utils/portRange'
 import { followOutside, protocolsSnapshot, protocolsUpdateBody } from '@/utils/serverDetail'
 import { catalogIdOf, cloneSpec, hasRelayRole, portProblems, serverErrorHelp, specProblems, toInboundInput } from '@/utils/servers'
 import PortFirewallStep from '../PortFirewallStep.vue'
@@ -82,6 +83,24 @@ watch(() => (isNat(props.server) ? JSON.stringify([natCtx.value, finalSpecs.valu
     }
   })
 }, { immediate: true })
+// 放行的端口区间: a protocol added here gets its port from the range (自动) instead of the preset's 443
+const rangeSeen = new Set<string>()
+watch(() => Object.keys(added.value).join(','), () => {
+  for (const id of [...rangeSeen]) {
+    if (!(id in added.value))
+      rangeSeen.delete(id)
+  }
+  for (const [id, sp] of Object.entries(added.value)) {
+    if (rangeSeen.has(id))
+      continue
+    rangeSeen.add(id)
+    const def = cat.byId(id)?.defaultPort
+    if (hasPortRange(props.server) && def && sp.port === def && sp.tlsMode !== 'acme') {
+      sp.port = 0
+      sp.portAuto = true
+    }
+  }
+})
 const problems = computed(() => {
   const out = finalSpecs.value.flatMap(s => specProblems(s))
   out.push(...(isNat(props.server) ? natPortProblems(finalSpecs.value, labels.value, natCtx.value) : portProblems(finalSpecs.value.map((s, i) => ({ port: s.port ?? 0, protocol: s.protocol ?? '', name: labels.value[i] })), {

@@ -30,7 +30,10 @@
 #        probed, deployed, used and uninstalled through RELAY (sshViaId)
 #   8c.  订阅中转: PHONE (home network only, so it reaches RELAY and nothing
 #        abroad) uses the sing-box subscription, and with MIHOMO_BIN (a linux
-#        binary) the Clash one; the key of the relay reaches nothing else
+#        binary) the Clash one; the key of the relay reaches nothing else.
+#        转发端口: RELAY gets a forward per node; the nodes of the links
+#        subscription (what Shadowrocket / Quantumult X get) dial RELAY and
+#        reach EXIT from PHONE, as a sing-box client
 #   9.   no secret (uuids, passwords, reality private key, cert key, ss keys)
 #        in the panel log or any job JSON
 #   10.  uninstall + removeRecord refused while a device uses a node; after
@@ -726,6 +729,25 @@ if [ -n "${MIHOMO_BIN:-}" ]; then
 else
 	info "MIHOMO_BIN not set: no Clash client"
 fi
+# 转发端口: what Shadowrocket / Quantumult X / links get, run as a sing-box client
+nfwd="$(on relay 'cat /etc/switchyard-relay/config.json' | jqr '[.inbounds[] | select(.type == "direct" and (.tag | startswith("fwd-")))] | length')"
+check "RELAY has 转发端口 (${nfwd})" [ "${nfwd:-0}" -gt 0 ]
+check "Quantumult X dials RELAY" grep -q "${RELAY_HOME_IP}:" <<<"$(fetch_sub quanx)"
+check "no node is direct for Quantumult X" [ "$(api GET "/subscribers/${SUB_ID}" | jqr '[(.viaFwdPending | length), (.viaFwdNoPort | length), (.viaFwdReady > 0)] | map(tostring) | join(",")')" = "0,0,true" ]
+links="$(fetch_sub links)"
+# shellcheck disable=SC2016 # $t is a jq variable
+parsed="$(api POST /nodes/parse "$(jqr -n --arg t "$links" '{text: $t} | tojson')")"
+# shellcheck disable=SC2016 # $o, $a, $b are jq variables
+printf '%s' "$parsed" | jqr --arg a "东京VPS · VLESS Reality" --arg b "东京VPS · Hysteria2" '
+	[.nodes[] | select(.name == $a or .name == $b) | .outbound + {tag: .name}] as $o
+	| {log: {level: "warn"}, inbounds: [{type: "mixed", listen: "127.0.0.1", listen_port: 7890}],
+		outbounds: ([{type: "selector", tag: "节点选择", outbounds: [$o[].tag]}] + $o),
+		experimental: {clash_api: {external_controller: "127.0.0.1:9090"}}} | tojson' >"$WORK/fwd.json"
+check "the links dial RELAY, not EXIT" [ "$(jqr '[.outbounds[] | select(.server) | .server] | unique | join(",")' <"$WORK/fwd.json")" = "$RELAY_HOME_IP" ]
+docker exec -d "${NAME}-phone" sh -c 'mkdir -p /tmp/f && cd /tmp/f && exec /e2e/sing-box run -c /e2e/fwd.json'
+sleep 3
+phone_check "links via 转发端口" "东京VPS · VLESS Reality" "东京VPS · Hysteria2"
+on phone 'pkill sing-box' || true
 jqr '{inbounds, outbounds: [.outbounds[] | select(.tag | startswith("中转"))]} | tojson' <"$WORK/phone.json" >"$WORK/hop.json"
 docker exec -d "${NAME}-phone" /e2e/sing-box run -c /e2e/hop.json
 sleep 2

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Relay, RelayCredentials, UsageServerRow } from '@/api/types'
+import type { Relay, RelayCredentials, ServerLiveStatus, UsageServerRow } from '@/api/types'
 import type { Ref } from 'vue'
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import { CloudServerOutlined, PlusOutlined } from '@antdv-next/icons'
@@ -20,6 +20,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { serverDetailLocation, serverTestMessage, serverTestOk } from '@/utils/serverDetail'
+import { LIVE_STALE_MS, markReconnecting } from '@/utils/serverStatus'
 import { isExitServer } from '@/utils/servers'
 
 // v0.16: dialogs, drawers and the 离线安装包 card load on first use (smaller first paint)
@@ -65,6 +66,38 @@ async function loadUsage() {
   catch {}
 }
 
+// 实时状态: GET /api/servers/status?live=1 every 3 s while the page is visible (the lease keeps
+// the SSH sessions running on the panel); the last answer stays when a poll fails, and the
+// cards stop trusting it after LIVE_STALE_MS (离线, 「无法获取实时状态」)
+const liveStatus = shallowRef(new Map<number, ServerLiveStatus>())
+const liveAt = ref(0)
+let statusBusy = false
+let statusTimer: ReturnType<typeof setInterval> | undefined
+async function loadStatus() {
+  if (statusBusy || document.visibilityState !== 'visible')
+    return
+  statusBusy = true
+  try {
+    const r = await serversApi.status(true)
+    liveStatus.value = new Map(Object.entries(r.servers ?? {}).map(([id, v]) => [Number(id), v]))
+    liveAt.value = Date.now()
+  }
+  catch {}
+  finally {
+    statusBusy = false
+  }
+}
+function onVisibility() {
+  if (document.visibilityState !== 'visible')
+    return
+  // the last answer is too old to trust: show it as 「正在连接」 until the next one
+  if (liveAt.value && Date.now() - liveAt.value > LIVE_STALE_MS) {
+    liveStatus.value = markReconnecting(liveStatus.value)
+    liveAt.value = Date.now()
+  }
+  void loadStatus()
+}
+
 // v0.16: a failed first load shows LoadError (not an empty page)
 const loadError = ref<string | null>(null)
 const reloading = ref(false)
@@ -88,12 +121,21 @@ onMounted(() => {
   void loadUsage()
   void nodesStore.ensure()
   timer = setInterval(() => void reload(), 15_000)
+  void loadStatus()
+  statusTimer = setInterval(() => void loadStatus(), 3_000)
+  document.addEventListener('visibilitychange', onVisibility)
   if (route.query.add) {
     wizardOpen.value = true
     void router.replace({ query: { ...route.query, add: undefined } })
   }
 })
-onBeforeUnmount(() => timer && clearInterval(timer))
+onBeforeUnmount(() => {
+  if (timer)
+    clearInterval(timer)
+  if (statusTimer)
+    clearInterval(statusTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
+})
 
 const empty = computed(() => relaysStore.loaded && !servers.value.length)
 const loadFailed = computed(() => !!loadError.value && !relaysStore.loaded)
@@ -295,6 +337,8 @@ async function test(ids: number[]) {
           :testing="testing.has(r.id)"
           :now="now"
           :usage="usage.get(r.id)"
+          :live="liveStatus.get(r.id)"
+          :live-at="liveAt"
           @update:selected="v => (selected = v ? [...selected.filter(x => x !== r.id), r.id] : selected.filter(x => x !== r.id))"
           @test="test([r.id])"
           @deploy="act(r, 'deploy')"

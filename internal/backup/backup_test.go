@@ -181,7 +181,8 @@ func addData(t *testing.T, i *instance) {
 	}
 	if _, err := i.st.CreateRelay(ctx, model.Relay{Name: "东京", Host: "203.0.113.7", SSHPort: 22, SSHUser: "root",
 		AuthType: model.RelayAuthPassword, HostKeyFingerprint: "SHA256:x", ListenPort: 34127,
-		Key: "c2VjcmV0LXBzay0xNmJ5dA==", Enabled: true, Credentials: blob}); err != nil {
+		Key: "c2VjcmV0LXBzay0xNmJ5dA==", Enabled: true, Credentials: blob, PortRange: "30000-30100",
+		KeepDirect: false}); err != nil { // v0.29 保留直连节点 turned off (the default is on)
 		t.Fatal(err)
 	}
 	nodes := []model.Node{
@@ -193,6 +194,11 @@ func addData(t *testing.T, i *instance) {
 	}
 	// v0.17 自定义分组 travel with the rule profile
 	if _, err := i.st.SaveRuleProfile(ctx, model.RuleProfile{Name: "方案", FinalTarget: "group:2", Groups: testGroups, GeoIPNoResolve: true}); err != nil {
+		t.Fatal(err)
+	}
+	// v0.29 「我的网络有 IPv6」 of a subscriber
+	if _, err := i.st.SaveSubscriber(ctx, model.Subscriber{Name: "v6", TokenSealed: []byte{1}, TokenHash: "h-v6", Enabled: true,
+		AllServers: true, IPv6Proxy: true}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -401,6 +407,15 @@ func TestStageAndApply(t *testing.T) {
 				t.Fatalf("rule profile groups / geoipNoResolve not restored: %+v", profs)
 			}
 			full, _ := b.st.GetRelay(ctx, relays[0].ID)
+			if full.PortRange != "30000-30100" { // v0.29 放行的端口区间
+				t.Fatalf("port range %q", full.PortRange)
+			}
+			if full.KeepDirect { // v0.29 保留直连节点, turned off
+				t.Fatal("keepDirect not restored")
+			}
+			if subs, _ := b.st.ListSubscribers(ctx); len(subs) != 1 || !subs[0].IPv6Proxy {
+				t.Fatalf("subscriber 我的网络有 IPv6: %+v", subs)
+			}
 			if c, err := sealer.Open(full.Credentials); err != nil || c.Password != "ssh-secret" {
 				t.Fatalf("sealed credentials: %v %+v", err, c)
 			}
@@ -583,14 +598,14 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
 					`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
 					`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
-					`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`, `ALTER TABLE relays DROP COLUMN ssh_via_id`, `ALTER TABLE relays DROP COLUMN sub_port`, `ALTER TABLE relays DROP COLUMN sub_key`, `ALTER TABLE relays DROP COLUMN sub_hash`, `ALTER TABLE relays DROP COLUMN sub_dests`, `DROP TABLE request_log`, `DROP TABLE request_ignored`,
-					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-9)} {
+					`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`, `ALTER TABLE relays DROP COLUMN ssh_via_id`, `ALTER TABLE relays DROP COLUMN sub_port`, `ALTER TABLE relays DROP COLUMN sub_key`, `ALTER TABLE relays DROP COLUMN sub_hash`, `ALTER TABLE relays DROP COLUMN sub_dests`, `ALTER TABLE relays DROP COLUMN sub_fwd`, `ALTER TABLE relays DROP COLUMN port_range`, `ALTER TABLE relays DROP COLUMN keep_direct`, `ALTER TABLE subscribers DROP COLUMN ipv6_proxy`, `DROP TABLE request_log`, `DROP TABLE request_ignored`,
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-13)} {
 					if _, err := db.Exec(q); err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
 				}
 				db.Close()
-				snap.Manifest.Schema = store.SchemaVersion() - 7
+				snap.Manifest.Schema = store.SchemaVersion() - 11
 			}
 			var buf bytes.Buffer
 			if err := snap.WriteTo(&buf, testPW); err != nil {
@@ -621,7 +636,21 @@ func TestBackupsSurviveRestore(t *testing.T) {
 				if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || profs[0].Groups == nil || len(profs[0].Groups) != 0 || profs[0].GeoIPNoResolve {
 					t.Fatalf("migrated profile groups: %+v", profs)
 				}
+				// v0.29: a subscriber from before 「我的网络有 IPv6」 migrates with it off
+				if subs, _ := b.st.ListSubscribers(ctx); len(subs) != 1 || subs[0].IPv6Proxy {
+					t.Fatalf("migrated subscriber: %+v", subs)
+				}
+				// v0.29: a server from before 保留直连节点 migrates with it on
+				if rs, _ := b.st.ListRelays(ctx); len(rs) != 1 || !rs[0].KeepDirect {
+					t.Fatalf("migrated keepDirect: %+v", rs)
+				}
 				return
+			}
+			if subs, _ := b.st.ListSubscribers(ctx); len(subs) != 1 || !subs[0].IPv6Proxy {
+				t.Fatalf("restored subscriber 我的网络有 IPv6: %+v", subs)
+			}
+			if rs, _ := b.st.ListRelays(ctx); len(rs) != 1 || rs[0].KeepDirect {
+				t.Fatalf("restored keepDirect: %+v", rs)
 			}
 			if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || !reflect.DeepEqual(profs[0].Groups, testGroups) || !profs[0].GeoIPNoResolve {
 				t.Fatalf("restored profile groups / geoipNoResolve: %+v", profs)

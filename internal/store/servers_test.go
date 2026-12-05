@@ -199,3 +199,21 @@ func TestServerExitDNSRoundTrip(t *testing.T) {
 		t.Fatalf("create: %q %v", c.ExitDNS, err)
 	}
 }
+
+// v0.29 放行的端口区间: stored on create, kept by SetServerConfig unless given.
+func TestServerPortRangeRoundTrip(t *testing.T) {
+	s, _ := newStore(t)
+	c, err := s.CreateRelay(ctx, model.Relay{Name: "gcp", Host: "198.51.100.9", SSHPort: 22, SSHUser: "root",
+		AuthType: model.RelayAuthPassword, Key: "c2VjcmV0LXBzay0xNmJ5dA==", Enabled: true, PortRange: "30000-30100"})
+	if err != nil || c.PortRange != "30000-30100" {
+		t.Fatalf("create: %q %v", c.PortRange, err)
+	}
+	got, err := s.SetServerConfig(ctx, c.ID, ServerConfig{Inbounds: c.Inbounds})
+	if err != nil || got.PortRange != "30000-30100" {
+		t.Fatalf("kept: %q %v", got.PortRange, err)
+	}
+	empty := ""
+	if got, err = s.SetServerConfig(ctx, c.ID, ServerConfig{Inbounds: c.Inbounds, PortRange: &empty}); err != nil || got.PortRange != "" {
+		t.Fatalf("cleared: %q %v", got.PortRange, err)
+	}
+}

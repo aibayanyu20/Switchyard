@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import type { Relay, UsageServerRow } from '@/api/types'
+import type { Relay, ServerLiveStatus, UsageServerRow } from '@/api/types'
 import { CloudServerOutlined, EllipsisOutlined } from '@antdv-next/icons'
 import { computed, toRef } from 'vue'
 import { RouterLink } from 'vue-router'
 import ResourceCard from '@/components/common/ResourceCard.vue'
 import DeployProgress from '@/components/relays/DeployProgress.vue'
+import ServerStatusBlock from '@/components/servers/ServerStatusBlock.vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
+import { useNow } from '@/composables/useNow'
 import { useRelayJob } from '@/composables/useRelayJob'
 import { useNodesStore } from '@/stores/nodes'
 import { relativeTime } from '@/utils/cards'
 import { formatBytes, formatTime } from '@/utils/format'
 import { relayCardState } from '@/utils/relay'
 import { serverDeployLabel } from '@/utils/serverDetail'
+import { probeBadge, probeState } from '@/utils/serverStatus'
 import { expiryBadge } from '@/utils/serverInfo'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChips } from '@/utils/servers'
 import { levelTone, modeSuffix, quotaLevelFor, warnPercentsOf } from '@/utils/traffic'
@@ -23,6 +26,10 @@ const props = defineProps<{
   now: number
   /** v0.10 用量: this server's row of GET /api/usage/servers (absent = not loaded) */
   usage?: UsageServerRow
+  /** 实时状态: this server's entry of GET /api/servers/status (absent = no live data can exist) */
+  live?: ServerLiveStatus
+  /** Date.now() when `live` arrived (the uptime ticks on from there) */
+  liveAt?: number
 }>()
 const selected = defineModel<boolean>('selected', { default: false })
 const emit = defineEmits<{
@@ -52,6 +59,13 @@ const checked = computed(() => (deployed.value ? relativeTime(props.server.lastC
 const { job, cancel } = useRelayJob(toRef(() => props.server.activeJobId))
 const busy = computed(() => !!props.server.activeJobId)
 const pending = computed(() => !!props.server.pendingDeploy && deployed.value)
+
+/** 实时状态 block + the 在线 / 离线 badge (none = no saved login or host key, or disabled) */
+// the answer's age decides whether it is still trusted (polls failing = no fresh answer)
+const clock = useNow(2000)
+const probe = computed(() => probeState(props.live, props.server, props.liveAt ? Math.max(0, clock.value - props.liveAt) : 0))
+const badge = computed(() => probeBadge(probe.value))
+const BADGE = { online: { text: '在线', cls: 'sy-chip-ok' }, offline: { text: '离线', cls: '' }, connecting: { text: '连接中', cls: 'sy-chip-signal' } } as const
 
 const deployLabel = computed(() => serverDeployLabel(props.server))
 
@@ -118,10 +132,15 @@ function onMenu({ key }: { key: string | number }) {
     :muted="!server.enabled"
   >
     <template #title>
-      <button type="button" class="sy-sc-title" @click="emit('detail')">
-        <CloudServerOutlined class="text-sy-signal" />
-        <span class="truncate">{{ server.name }}</span>
-      </button>
+      <span class="sy-sc-head">
+        <button type="button" class="sy-sc-title" @click="emit('detail')">
+          <CloudServerOutlined class="text-sy-signal" />
+          <span class="truncate">{{ server.name }}</span>
+        </button>
+        <span v-if="badge" class="sy-chip sy-sc-online" :class="BADGE[badge].cls">
+          <span class="sy-sc-dot" />{{ BADGE[badge].text }}
+        </span>
+      </span>
     </template>
     <template #tags>
       <span v-for="c in chips" :key="c" class="sy-chip sy-chip-accent">{{ c }}</span>
@@ -129,7 +148,7 @@ function onMenu({ key }: { key: string | number }) {
       <button v-if="pending" type="button" class="sy-chip sy-chip-warn sy-sc-chipbtn" :disabled="busy" @click="emit('deploy')">
         有改动未部署 · 立即部署
       </button>
-      <span v-if="server.os || server.arch" class="sy-chip">{{ [server.os, server.arch].filter(Boolean).join(' · ') }}</span>
+      <span v-if="probe.kind !== 'data' && (server.os || server.arch)" class="sy-chip">{{ [server.os, server.arch].filter(Boolean).join(' · ') }}</span>
       <span v-if="server.upgradeAvailable" class="sy-chip sy-chip-signal">有新版本</span>
       <button v-if="expiry" type="button" class="sy-chip sy-sc-chipbtn" :class="expiry.tone === 'bad' ? 'sy-chip-bad' : expiry.tone === 'warn' ? 'sy-chip-warn' : ''" :title="server.info?.provider ? `${server.info.provider} · 到期 ${server.info.expiresAt}` : `到期 ${server.info?.expiresAt}`" @click="emit('info')">
         {{ expiry.text }}
@@ -137,6 +156,7 @@ function onMenu({ key }: { key: string | number }) {
       <span v-if="relayRole && server.nodeCount" class="sy-chip">{{ server.nodeCount }} 个节点经由</span>
     </template>
     <template #panel>
+      <ServerStatusBlock :state="probe" :status="live" :fetched-at="liveAt ?? 0" :os="server.os" :arch="server.arch" />
       <div v-if="server.activeJobId">
         <div class="text-body-sm color-ant-text-secondary mb-1.5">
           {{ job?.kind === 'uninstall' ? '正在卸载' : job?.kind === 'suggest' ? '正在检测节点' : '正在部署' }}
@@ -209,6 +229,22 @@ function onMenu({ key }: { key: string | number }) {
   cursor: pointer;
 }
 .sy-sc-title:hover { color: var(--sy-accent); }
+.sy-sc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sy-sc-online {
+  flex: none;
+  font-weight: 500;
+}
+.sy-sc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .sy-sc-chipbtn {
   border: none;
   font-family: inherit;

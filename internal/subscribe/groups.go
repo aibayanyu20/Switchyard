@@ -220,6 +220,9 @@ type customOut struct {
 	// reachesSelect: it contains 节点选择, directly or through other custom
 	// groups, so 节点选择 must not contain it (the clients refuse loops).
 	reachesSelect bool
+	// inc, exc are the group's Include / Exclude keywords (lower case): the
+	// direct twins follow them too (see resolved.withTwinsOf).
+	inc, exc []string
 }
 
 // customGroups expands the members of the custom groups for this
@@ -366,7 +369,8 @@ func (r *resolved) customGroups(cs []namedCustom) []customOut {
 		if !ValidGroupKind(kind) {
 			kind = model.GroupKindSelect
 		}
-		out = append(out, customOut{group{Name: g.name, Kind: kind, Members: mem, DirectFirst: directFirst(g.Members)}, reaches(g.ID)})
+		out = append(out, customOut{group{Name: g.name, Kind: kind, Members: mem, DirectFirst: directFirst(g.Members)}, reaches(g.ID),
+			lowerAll(g.Include), lowerAll(g.Exclude)})
 	}
 	return out
 }

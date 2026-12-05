@@ -215,6 +215,15 @@ var migrations = []string{
 	ALTER TABLE relays ADD COLUMN sub_key TEXT NOT NULL DEFAULT '';
 	ALTER TABLE relays ADD COLUMN sub_hash TEXT NOT NULL DEFAULT '';
 	ALTER TABLE relays ADD COLUMN sub_dests TEXT NOT NULL DEFAULT '[]';`,
+	// v0.29: 转发端口 of a relay, a JSON array of model.HopFwd ("[]" = none).
+	`ALTER TABLE relays ADD COLUMN sub_fwd TEXT NOT NULL DEFAULT '[]';`,
+	// v0.29: 放行的端口区间 of a server (model.Relay.PortRange, "" = none).
+	`ALTER TABLE relays ADD COLUMN port_range TEXT NOT NULL DEFAULT '';`,
+	// v0.29: 保留直连节点 of an exit behind a relay (model.Relay.KeepDirect);
+	// on for the servers there are.
+	`ALTER TABLE relays ADD COLUMN keep_direct INTEGER NOT NULL DEFAULT 1;`,
+	// v0.29: 「我的网络有 IPv6」 of a subscriber (model.Subscriber.IPv6Proxy).
+	`ALTER TABLE subscribers ADD COLUMN ipv6_proxy INTEGER NOT NULL DEFAULT 0;`,
 }
 
 const (

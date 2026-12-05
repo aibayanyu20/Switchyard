@@ -35,12 +35,29 @@ func hostPortStr(h string, p int) string { return net.JoinHostPort(h, strconv.It
 
 // ShareLinks builds the share links of the node generated for sp.
 func ShareLinks(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets, name string) ([]shareLink, string) {
+	return shareLinksAt(r, sp, sec, name, r.DialAddress(), r.PublicPort(sp.Port))
+}
+
+// ForwardedShareLinks are the share links of the node generated for sp when
+// it is dialled at host:port, a 转发端口 of a relay (relay.ForwardedOutbound).
+func ForwardedShareLinks(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets, name, host string, port int) []shareLink {
+	l, _ := shareLinksAt(r, sp, sec, name, host, port)
+	return l
+}
+
+// shareLinksAt builds the share links of the node generated for sp, dialled
+// at host:port. When that is not the server itself and the server has a
+// name, the HTTP host of the transport keeps naming it.
+func shareLinksAt(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets, name, host string, port int) ([]shareLink, string) {
 	s, ok := sec.Inbounds[sp.Key]
 	if !ok {
 		return []shareLink{}, "服务器密钥不可用，请先重新部署"
 	}
-	host := r.DialAddress()
-	sp.Port = r.PublicPort(sp.Port)
+	httpHost := ""
+	if orig := r.DialAddress(); !strings.EqualFold(orig, host) && net.ParseIP(orig) == nil && (sp.Transport == "ws" || sp.Transport == "httpupgrade" || sp.Transport == "http") {
+		httpHost = orig
+	}
+	sp.Port = port
 	hp := hostPortStr(host, sp.Port)
 	frag := "#" + url.PathEscape(name)
 	selfTLS := sp.Security == "tls" && sp.TLSMode != "acme"
@@ -64,6 +81,9 @@ func ShareLinks(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets, na
 		}
 		if sp.ServiceName != "" {
 			q.Set("serviceName", sp.ServiceName)
+		}
+		if httpHost != "" {
+			q.Set("host", httpHost)
 		}
 	}
 	tlsParams := func() {
@@ -101,7 +121,7 @@ func ShareLinks(r model.Relay, sp model.InboundSpec, sec model.ServerSecrets, na
 		return one("trojan://" + url.PathEscape(s.Password) + "@" + hp + "?" + q.Encode() + frag), warn
 	case "vmess":
 		v := map[string]any{"v": "2", "ps": name, "add": host, "port": strconv.Itoa(sp.Port), "id": s.UUID, "aid": "0",
-			"scy": "auto", "net": orTCP(sp.Transport), "type": "none", "host": "", "path": sp.Path, "tls": ""}
+			"scy": "auto", "net": orTCP(sp.Transport), "type": "none", "host": httpHost, "path": sp.Path, "tls": ""}
 		if sp.Transport == "grpc" {
 			v["path"] = sp.ServiceName
 		}

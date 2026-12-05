@@ -50,6 +50,20 @@ func (d viaDialer) Dial(ctx context.Context, t relay.Target, c relay.Credentials
 	return d.s.dialer.Dial(ctx, t, c, wantFP)
 }
 
+// DialPlain implements relay.PlainDialer (the login without the privilege
+// check) when the real dialer does.
+func (d viaDialer) DialPlain(ctx context.Context, t relay.Target, c relay.Credentials, wantFP string) (relay.Executor, string, error) {
+	j, err := d.s.sshJump(ctx, d.id)
+	if err != nil {
+		return nil, "", err
+	}
+	t.Via = j
+	if pd, ok := d.s.dialer.(relay.PlainDialer); ok {
+		return pd.DialPlain(ctx, t, c, wantFP)
+	}
+	return d.s.dialer.Dial(ctx, t, c, wantFP)
+}
+
 // sshJump opens the saved login of server id for logging in through it.
 func (s *Server) sshJump(ctx context.Context, id int64) (*relay.Jump, error) {
 	bad := func(format string, args ...any) error {

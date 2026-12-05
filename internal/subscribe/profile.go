@@ -112,6 +112,16 @@ type Proxy struct {
 	NodeID int64
 	ExtID  int64
 	Via    *Via // the relay it is dialled through (nil = none), see chain.go
+	// Fwd is this node by way of a 转发端口 of Via, for clients that cannot
+	// dial through another node (nil = none was planned).
+	Fwd *Fwd
+	// KeepDirect (v0.29, the exit's 保留直连节点): besides the node by way of
+	// Via, the subscription offers the node as it is, its direct twin
+	// "<name> · 直连", in the groups chosen by hand only (never in an
+	// automatic one). It is left out where the node itself stays direct.
+	KeepDirect bool
+	// Twin is the name of that twin (set by resolve; "" = none).
+	Twin string
 }
 
 // ExtSource is one external subscription merged into the profile.
@@ -189,6 +199,15 @@ type Profile struct {
 	// resolved locally just to test GEOIP. Quantumult X gets the same from
 	// a line before its IP rules (quanx.go).
 	GeoIPNoResolve bool
+	// IPv6Proxy (v0.29, the subscriber's 「我的网络有 IPv6」): Clash takes
+	// all of IPv6 into the TUN (no tun.route-address) and Shadowrocket gets
+	// ipv6 = true, so IPv6 goes through the rules like IPv4. Off, IPv6 stays
+	// outside the TUN: on a network with real IPv6 an app that has an IPv6
+	// address without our DNS (its own HTTPDNS, WebRTC) goes out directly.
+	// On, a node without IPv6 egress breaks the proxied IPv6 connections.
+	// sing-box ignores it: there IPv6 to the internet is refused at once
+	// (renderSingBox), which is safe on either kind of network.
+	IPv6Proxy bool
 }
 
 // MergeInput are the layers of a subscription's rule list.
@@ -280,6 +299,93 @@ func (p *Profile) dedupeNames(groupNames []string) {
 	}
 }
 
+// nameTwins names the direct twins (Proxy.KeepDirect) of the own proxies:
+// "<name> · 直连", unique among every proxy, group and built-in name. The
+// proxies keep their names, so what a client has selected stays.
+func (p *Profile) nameTwins(groupNames []string) map[string]string {
+	taken := builtinNames()
+	for _, n := range groupNames {
+		taken[n] = true
+	}
+	for _, e := range p.External {
+		taken[e.Name] = true
+		for _, x := range e.Proxies {
+			taken[x.Name] = true
+		}
+	}
+	for _, x := range p.Proxies {
+		taken[x.Name] = true
+	}
+	twins := map[string]string{}
+	for i := range p.Proxies {
+		x := &p.Proxies[i]
+		x.Twin = ""
+		if !x.KeepDirect || x.Via == nil || x.ExtID != 0 {
+			continue
+		}
+		base := x.Name + " · 直连"
+		n := base
+		for j := 2; taken[n] || ReservedGroupName(n); j++ {
+			n = fmt.Sprintf("%s %d", base, j)
+		}
+		taken[n] = true
+		x.Twin, twins[x.Name] = n, n
+	}
+	return twins
+}
+
+// withTwins is names with the direct twin of each right after it.
+func (r *resolved) withTwins(names []string) []string {
+	if len(r.twins) == 0 {
+		return names
+	}
+	var out []string
+	for _, n := range names {
+		out = append(out, n)
+		if t, ok := r.twins[n]; ok && !contains(names, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// withTwinsOf is the members of custom group g with the direct twins that
+// fit its keywords: a twin the Exclude keywords match stays out (Exclude
+// 「直连」 keeps them all out), and with Include keywords a twin they match
+// comes in even when its node does not (Include 「直连」 makes a group of
+// direct nodes).
+func (r *resolved) withTwinsOf(g customOut) []string {
+	if len(r.twins) == 0 {
+		return g.Members
+	}
+	var out []string
+	has := func(n string) bool { return contains(out, n) || contains(g.Members, n) }
+	for _, n := range g.Members {
+		out = append(out, n)
+		if t, ok := r.twins[n]; ok && !has(t) && !containsAny(strings.ToLower(t), g.exc) {
+			out = append(out, t)
+		}
+	}
+	if len(g.inc) > 0 {
+		for _, n := range r.allNames {
+			t, ok := r.twins[n]
+			if lt := strings.ToLower(t); ok && !has(t) && containsAny(lt, g.inc) && !containsAny(lt, g.exc) {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+func (r *resolved) isTwin(n string) bool {
+	for _, t := range r.twins {
+		if t == n {
+			return true
+		}
+	}
+	return false
+}
+
 // group is a resolved proxy group.
 type group struct {
 	Name    string
@@ -299,6 +405,8 @@ type resolved struct {
 	exts       map[int64]string // ext id → group name
 	customs    map[int64]string // custom group id → name (v0.17)
 	allNames   []string
+	// twins: proxy name → name of its direct twin (Proxy.KeepDirect).
+	twins map[string]string
 	// warns are general warnings found while resolving (custom groups).
 	warns []string
 }
@@ -326,6 +434,7 @@ func resolve(p Profile) *resolved {
 		taken[e.Name] = true
 	}
 	p.dedupeNames(groupNames)
+	r.twins = p.nameTwins(groupNames)
 	r.p = p
 	var own, all []string
 	byServer := map[int64][]string{}
@@ -370,11 +479,14 @@ func resolve(p Profile) *resolved {
 			sel = append(sel, e.Name)
 		}
 	}
-	sel = append(sel, own...)
+	sel = append(sel, r.withTwins(own)...)
 	sel = append(sel, "DIRECT")
 	r.groups = append(r.groups, group{GroupSelect, "select", sel, false}, group{GroupAuto, "url-test", all, false})
 	used := map[string]bool{GroupSelect: true, GroupAuto: true}
 	for _, g := range custom {
+		if g.Kind == model.GroupKindSelect {
+			g.Members = r.withTwinsOf(g)
+		}
 		r.groups = append(r.groups, g.group)
 		used[g.Name] = true
 	}
@@ -394,7 +506,7 @@ func resolve(p Profile) *resolved {
 				break
 			}
 		}
-		if name == "" || used[name] || contains(all, name) || ReservedGroupName(name) {
+		if name == "" || used[name] || contains(all, name) || r.isTwin(name) || ReservedGroupName(name) {
 			busy := map[string]bool{}
 			for n := range used {
 				busy[n] = true
@@ -402,11 +514,14 @@ func resolve(p Profile) *resolved {
 			for _, n := range all {
 				busy[n] = true
 			}
+			for _, n := range r.twins {
+				busy[n] = true
+			}
 			name = uniqueName(fmt.Sprintf("服务器 %d", id), busy)
 		}
 		used[name] = true
 		r.servers[id] = name
-		r.groups = append(r.groups, group{name, "select", byServer[id], false})
+		r.groups = append(r.groups, group{name, "select", r.withTwins(byServer[id]), false})
 	}
 	for _, e := range p.External {
 		if len(e.Proxies) == 0 {

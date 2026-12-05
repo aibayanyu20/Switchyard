@@ -186,13 +186,13 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 	}
 	pick := func() (int, error) {
 		for range 5 {
-			var cands []int
-			for len(cands) < 4 {
-				c := RandomPort()
-				if !taken[c] {
-					cands = append(cands, c)
-					taken[c] = true
-				}
+			// the range is for ports clients dial: inner ports stay outside it while they can
+			cands := innerPortCands(*spec, 4, func(c int) bool { return !taken[c] })
+			if len(cands) == 0 {
+				break
+			}
+			for _, c := range cands {
+				taken[c] = true
 			}
 			out, _, _, err := runRoot(ctx, ex, portsBusyScript(cands), nil, stepTimeout)
 			if err != nil {
@@ -209,9 +209,13 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 		return 0, &Error{Code: CodePortBusy, Msg: "找不到空闲端口", Hint: "请手动指定端口后重新部署"}
 	}
 	// pickPublic picks a port clients reach: any free one, or on a NAT
-	// machine a free forwarded one >= lo.
+	// machine a free forwarded one >= lo, one of the 订阅中转 or a 转发端口
+	// only when no other is left (nothing may listen there yet).
 	tried := map[int]bool{}
 	pickPublic := func(lo int) (int, error) {
+		if !spec.IsNAT() && HasPortRange(*spec) {
+			return pickInRange(ctx, ex, *spec, taken)
+		}
 		if !spec.IsNAT() {
 			return pick()
 		}
@@ -221,12 +225,16 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 		for _, sp := range spec.Inbounds {
 			tried[sp.Port], tried[sp.InnerPort] = true, true
 		}
-		for {
+		for pass := 0; ; {
 			var cands []int
 			for _, m := range spec.NATPorts {
-				if len(cands) < 16 && m.Local >= lo && !tried[m.Local] && natUsable(*spec, m) {
+				if len(cands) < 16 && m.Local >= lo && !tried[m.Local] && natUsable(*spec, m) && (pass > 0 || !spec.RoleRelay || !subUses(*spec, m.Local)) {
 					cands = append(cands, m.Local)
 				}
+			}
+			if len(cands) == 0 && pass == 0 {
+				pass++
+				continue
 			}
 			if len(cands) == 0 {
 				return 0, &Error{Code: CodePortBusy, Msg: "可用端口都被占用了",
@@ -290,6 +298,37 @@ func repickPorts(ctx context.Context, ex Executor, spec *model.Relay, pr ProbeRe
 	return msgs, nil
 }
 
+// pickInRange picks a free port of the 放行的端口区间 of r that is not in
+// taken (and takes it). The 订阅中转 and 转发端口 give theirs only when no
+// other is left: they move by themselves.
+func pickInRange(ctx context.Context, ex Executor, r model.Relay, taken map[int]bool) (int, error) {
+	for pass := range 2 {
+		var cands []int
+		for _, c := range portCands(r, 0) {
+			if !taken[c] && (pass > 0 || !subUses(r, c)) {
+				cands = append(cands, c)
+			}
+		}
+		for k := 0; len(cands) > 0 && k < 8; k++ { // 128 tries are enough: the others are no likelier free
+			batch := cands[:min(16, len(cands))]
+			cands = cands[len(batch):]
+			out, _, _, err := runRoot(ctx, ex, portsBusyScript(batch), nil, stepTimeout)
+			if err != nil {
+				return 0, err
+			}
+			kv := parseKV(out)
+			for _, c := range batch {
+				taken[c] = true
+				if n := strconv.Itoa(c); kv["busy_tcp_"+n] != "1" && kv["busy_udp_"+n] != "1" {
+					return c, nil
+				}
+			}
+		}
+	}
+	return 0, &Error{Code: CodePortBusy, Msg: fmt.Sprintf("放行的端口区间 %s 里的端口都被占用了", r.PortRange),
+		Hint: "请停掉服务器上占用这些端口的程序，或者在安全组里放行更大的区间、改好「放行的端口区间」后重新部署"}
+}
+
 func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployResult, retErr error) {
 	now := req.Now
 	if now == nil {
@@ -301,6 +340,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	if spec.RoleRelay {
 		spec.ListenPort = req.ListenPort
 	}
+	spec.SubFwd = req.Options.Fwd
 	sec := model.ServerSecrets{Inbounds: map[string]model.InboundSecret{}}
 	if req.Secrets != nil {
 		sec = *req.Secrets
@@ -365,6 +405,12 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		return res, err
 	}
 	changes = append(changes, subMsgs...)
+	if subMsgs, err = repickFwdPorts(ctx, ex, &spec, pr); err != nil {
+		return res, err
+	}
+	changes = append(changes, subMsgs...)
+	opts := req.Options
+	opts.Fwd = spec.SubFwd
 	var warns []string
 	for _, w := range pr.Warnings {
 		switch w.Code {
@@ -449,7 +495,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 
 	// --- config
 	run.Begin(StepConfig, "正在写入配置")
-	cfg, err := BuildServerConfigOpts(spec, sec, pr.IPv6, req.Options)
+	cfg, err := BuildServerConfigOpts(spec, sec, pr.IPv6, opts)
 	if err != nil {
 		return res, &Error{Code: CodeSecretsLost, Msg: "生成配置失败：" + err.Error(), Hint: "服务器密钥丢失，需要重新生成，已生成的节点会自动更新"}
 	}
@@ -470,6 +516,13 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	if spec.SubPort > 0 {
 		labels = append(labels, fmt.Sprintf("订阅中转 %d", spec.SubPort))
+	}
+	if fp := fwdPorts(spec); len(fp) > 0 {
+		var ps []string
+		for _, p := range fp {
+			ps = append(ps, strconv.Itoa(p.Port))
+		}
+		labels = append(labels, "转发端口 "+strings.Join(ps, "、"))
 	}
 	for _, sp := range SortedInbounds(spec) {
 		labels = append(labels, fmt.Sprintf("%s %d", InboundLabel(sp), sp.Port))
@@ -522,7 +575,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	}
 	run.End(StepService, StepDone, svcMsg)
 	res.Spec = spec
-	res.ConfigHash = FullHash(spec, req.Options)
+	res.ConfigHash = FullHash(spec, opts)
 	bg := context.WithoutCancel(ctx)
 	if req.Hooks.Deployed != nil {
 		if err := req.Hooks.Deployed(bg, res); err != nil {
@@ -624,6 +677,7 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	if spec.SubPort > 0 {
 		res.SubBlocked = dialTCP(net.JoinHostPort(host, strconv.Itoa(spec.PublicPort(spec.SubPort))), tcpVerifyWait) != nil
 	}
+	res.FwdBlocked = fwdBlocked(spec, dialTCP)
 	for _, sp := range SortedInbounds(spec) {
 		ir := InboundResult{Key: sp.Key, Label: InboundLabel(sp), Port: spec.PublicPort(sp.Port), NodeID: nodeIDs[sp.Key], DelayMs: -1}
 		if L4Of(sp).TCP && !chained {

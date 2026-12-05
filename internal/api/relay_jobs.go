@@ -152,7 +152,10 @@ func (s *Server) handleDeployRelay(w http.ResponseWriter, r *http.Request) {
 		if n == 0 && rl.IsNAT() && !rl.RoleRelay {
 			// no relay inbound: nothing to pick
 		} else if n == 0 {
-			if port, explicit = relay.PickListenPort(rl), false; port == 0 {
+			if port, explicit = relay.PickListenPort(rl), false; port == 0 && relay.HasPortRange(rl) {
+				writeProblems(w, relay.RangeShortMsg(rl, "中转", 1, 0), nil)
+				return
+			} else if port == 0 {
 				writeProblems(w, "没有别的可用端口了：请在「NAT 端口」里多填几个 1024 以上的内网端口", nil)
 				return
 			}
@@ -247,6 +250,11 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 		next := rl
 		next.ListenPort = port
 		req.Relay.SubKey, req.Relay.SubPort = rl.SubKey, relay.PickSubPort(next)
+	}
+	if len(req.Options.Fwd) > 0 {
+		next := rl
+		next.ListenPort, next.SubPort = port, req.Relay.SubPort
+		req.Options.Fwd = relay.PickFwdPorts(next, req.Options.Fwd)
 	}
 	secrets := append(creds.Secrets(), rl.Key, rl.SubKey)
 	if sec != nil {
@@ -360,7 +368,10 @@ func (s *Server) subDeployed(ctx context.Context, req relay.DeployRequest, res r
 			return err
 		}
 	}
-	return s.st.SetRelaySubState(ctx, req.Relay.ID, relay.HopHash(res.Spec, req.Options.Hop), relay.KeptDests(req.Relay.SubDests, res.Spec))
+	if err := s.st.SetRelayFwd(ctx, req.Relay.ID, res.Spec.SubFwd, relay.KeptFwd(req.Relay, res.Spec)); err != nil {
+		return err
+	}
+	return s.st.SetRelaySubState(ctx, req.Relay.ID, relay.HopHash(res.Spec, req.Options.Hop, res.Spec.SubFwd), relay.KeptDests(req.Relay.SubDests, res.Spec))
 }
 
 const alertSubBlocked = "sub_relay_blocked"
@@ -370,8 +381,13 @@ const alertSubBlocked = "sub_relay_blocked"
 // nothing but the phones would notice. The same goes for a NAT machine that
 // has no port for it.
 func (s *Server) subReachable(ctx context.Context, req relay.DeployRequest, res relay.DeployResult) {
+	s.fwdReachable(ctx, req, res)
 	if len(req.Options.Hop) > 0 && res.Spec.SubPort == 0 {
-		_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, relay.NoSubPortMsg))
+		msg := relay.NoSubPortMsg
+		if relay.HasPortRange(res.Spec) {
+			msg = relay.RangeShortMsg(res.Spec, "订阅中转", 1, 0) + "。在那之前，订阅里经由这台中转的节点仍是直接连接"
+		}
+		_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, msg))
 		return
 	}
 	if !res.SubBlocked {
@@ -380,6 +396,32 @@ func (s *Server) subReachable(ctx context.Context, req relay.DeployRequest, res 
 	}
 	_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn,
 		fmt.Sprintf("「%s」的%s。在此之前，订阅里经由它的节点用不了。放行后点「重新部署」，这条提醒就会消失。", req.Relay.Name, relay.SubBlockedHint(res.Spec)))
+}
+
+const alertFwdBlocked = "sub_fwd_blocked"
+
+// fwdReachable is subReachable for the 转发端口.
+func (s *Server) fwdReachable(ctx context.Context, req relay.DeployRequest, res relay.DeployResult) {
+	missing := 0
+	for _, f := range res.Spec.SubFwd {
+		if f.Port == 0 {
+			missing++
+		}
+	}
+	switch {
+	case missing > 0:
+		msg := relay.NoFwdPortMsg(missing)
+		if relay.HasPortRange(res.Spec) {
+			n := len(res.Spec.SubFwd)
+			msg = relay.RangeShortMsg(res.Spec, "转发端口", n, n-missing) + "。在那之前，Quantumult X、Shadowrocket 和分享链接里经由这台中转的部分节点仍是直接连接"
+		}
+		_ = s.st.RaiseAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, msg))
+	case len(res.FwdBlocked) > 0:
+		_ = s.st.RaiseAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID), model.AlertWarn,
+			fmt.Sprintf("「%s」的%s。在此之前，Quantumult X、Shadowrocket 和分享链接里经由它的节点用不了。放行后点「重新部署」，这条提醒就会消失。", req.Relay.Name, relay.FwdBlockedHint(res.Spec, res.FwdBlocked)))
+	default:
+		_ = s.st.ClearAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID))
+	}
 }
 
 // pruneGeneratedNodes removes the generated nodes left on a server that is
@@ -530,7 +572,9 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = s.st.SetDeployedHash(bg, id, "")
 			_ = s.st.SetRelaySubState(bg, id, "", nil)
+			_ = s.st.SetRelayFwd(bg, id, nil, nil)
 			_ = s.st.ClearAlert(bg, alertSubBlocked, pushRef(id))
+			_ = s.st.ClearAlert(bg, alertFwdBlocked, pushRef(id))
 			run.SetResult(map[string]any{"removed": false, "detached": []int64{}})
 			return nil
 		})

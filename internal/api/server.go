@@ -184,6 +184,8 @@ type Server struct {
 	hostKick       chan struct{}
 
 	reqs *requestCollector // 待处理请求 (v0.25)
+
+	stat *statusMon // 服务器实时状态 (serverstatus.go; tests shorten its durations)
 }
 
 // New creates a Server.
@@ -240,6 +242,7 @@ func New(opts Options) *Server {
 		upEvery:       upgradeTickInterval,
 		fo:            newFailoverState(),
 		reqs:          newRequestCollector(),
+		stat:          newStatusMon(),
 		sets:          newRuleSetFiles(),
 	}
 	if ls, err := rulelists.Open(srv.ruleListPath()); err != nil {
@@ -377,6 +380,7 @@ func (s *Server) Handler() http.Handler {
 	// /api/relays routes above stay as aliases with superset responses).
 	priv("GET /api/servers", s.handleListServers)
 	priv("GET /api/servers/catalog", s.handleServerCatalog)
+	priv("GET /api/servers/status", s.handleServerStatus)
 	priv("POST /api/servers/probe", s.handleProbeRelay)
 	priv("POST /api/servers", s.handleCreateRelay)
 	priv("GET /api/servers/binaries", s.handleRelayBinaries)

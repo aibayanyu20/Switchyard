@@ -136,21 +136,25 @@ func hopConfig(r model.Relay, listen string, users []HopUser) (obj, []any) {
 	return in, append(rules, obj{"inbound": []string{subHopTag}, "action": "reject"})
 }
 
-// hopHash is the 订阅中转 part of FullHash ("" = none).
-func hopHash(r model.Relay, users []HopUser) string {
+// hopHash is the 订阅中转 and 转发端口 part of FullHash ("" = none). The
+// forwards do not depend on the subscribers' keys.
+func hopHash(r model.Relay, users []HopUser, fwd []HopFwd) string {
 	if len(users) == 0 {
-		return ""
+		return fwdHash(r, fwd)
 	}
 	port := strconv.Itoa(r.SubPort)
-	if !subPortOK(r) { // the next deploy chooses one, if these have any
-		port = fmt.Sprintf("none%v", r.NATPorts)
+	if subOutsideOnly(r) && FreeInRange(r) == 0 {
+		// outside the 放行的端口区间, but it has no room: the port stays
+	} else if !subPortOK(r) { // the next deploy chooses one, if these have any
+		port = fmt.Sprintf("none%v", r.NATPorts) + rangeTag(r)
 	}
-	return fmt.Sprintf("|hop:%s:%s:%+v", port, r.SubKey, users)
+	return fmt.Sprintf("|hop:%s:%s:%+v", port, r.SubKey, users) + fwdHash(r, fwd)
 }
 
-// HopHash fingerprints the 订阅中转 of r ("" = none): Relay.SubHash.
-func HopHash(r model.Relay, users []HopUser) string {
-	h := hopHash(r, users)
+// HopHash fingerprints the 订阅中转 and 转发端口 of r ("" = none):
+// Relay.SubHash.
+func HopHash(r model.Relay, users []HopUser, fwd []HopFwd) string {
+	h := hopHash(r, users, fwd)
 	if !r.RoleRelay || h == "" {
 		return ""
 	}
@@ -161,7 +165,7 @@ func HopHash(r model.Relay, users []HopUser) string {
 // subPortOK: nothing else of r uses SubPort, and clients can reach it.
 func subPortOK(r model.Relay) bool {
 	p := r.SubPort
-	if p < minRelayPort || p == r.ListenPort || p == r.SSHPort || (r.IsNAT() && !NATHas(r, p)) {
+	if p < minRelayPort || p == r.ListenPort || p == r.SSHPort || (r.IsNAT() && !NATHas(r, p)) || !InPortRange(r, p) {
 		return false
 	}
 	for _, sp := range r.Inbounds {
@@ -169,39 +173,58 @@ func subPortOK(r model.Relay) bool {
 			return false
 		}
 	}
+	for _, f := range r.SubFwd {
+		if p == f.Port {
+			return false
+		}
+	}
 	return true
 }
 
-// subPortCands are up to n ports SubPort could be.
+// subOutsideOnly: SubPort is in use and could stay but for the 放行的端口区间.
+func subOutsideOnly(r model.Relay) bool {
+	return r.SubPort > 0 && HasPortRange(r) && !InPortRange(r, r.SubPort) && subPortOK(withoutRange(r))
+}
+
+// subPortCands are up to n ports SubPort could be. Ports kept for removed
+// 转发端口 come last: old nodes of clients may still dial them.
 func subPortCands(r model.Relay, n int) []int {
 	var out []int
 	old := r.SubPort
-	add := func(p int) {
+	add := func(p int, kept bool) {
 		r.SubPort = p
-		if p != old && len(out) < n && subPortOK(r) {
+		if p != old && len(out) < n && keptFor(r, nil, -1, p) == kept && !slices.Contains(out, p) && subPortOK(r) {
 			out = append(out, p)
 		}
 	}
+	var cands []int
 	if r.IsNAT() {
 		for _, m := range r.NATPorts {
-			add(m.Local)
+			cands = append(cands, m.Local)
 		}
-		return out
+	} else {
+		cands = portCands(r, 8*n)
 	}
-	for i := 0; i < 8*n && len(out) < n; i++ {
-		add(RandomPort())
+	for _, kept := range []bool{false, true} {
+		for _, p := range cands {
+			add(p, kept)
+		}
 	}
 	return out
 }
 
 // PickSubPort keeps SubPort (a port the user may have opened by hand) or
-// chooses one; 0 = a NAT machine without a free port.
+// chooses one; 0 = no free port (a NAT machine or a full 放行的端口区间). A
+// port outside the range moves only when the range has a free one.
 func PickSubPort(r model.Relay) int {
 	if subPortOK(r) {
 		return r.SubPort
 	}
 	if c := subPortCands(r, 1); len(c) > 0 {
 		return c[0]
+	}
+	if subOutsideOnly(r) {
+		return r.SubPort
 	}
 	return 0
 }
@@ -223,29 +246,50 @@ func repickSubPort(ctx context.Context, ex Executor, spec *model.Relay, pr Probe
 		return nil, nil
 	}
 	old := spec.SubPort
-	if cands := subPortCands(*spec, 8); len(cands) > 0 {
-		out, _, _, err := runRoot(ctx, ex, portsBusyScript(cands), nil, stepTimeout)
-		if err != nil {
-			return nil, err
-		}
-		kv := parseKV(out)
-		for _, c := range cands {
-			if n := strconv.Itoa(c); kv["busy_tcp_"+n] != "1" && kv["busy_udp_"+n] != "1" {
-				spec.SubPort = c
-				return []string{fmt.Sprintf("订阅中转的端口 %d 已被占用，已自动换用端口 %d", old, c)}, nil
-			}
-		}
+	oldBusy := false
+	for _, ps := range pr.Ports {
+		oldBusy = oldBusy || (ps.Port == old && ps.Busy())
+	}
+	ranged := HasPortRange(*spec)
+	n := 8
+	if ranged {
+		n = 128 // tried in batches
+	}
+	c, err := firstFree(ctx, ex, subPortCands(*spec, n), map[int]bool{})
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case c > 0 && !oldBusy && ranged && old > 0 && !InPortRange(*spec, old):
+		spec.SubPort = c
+		return []string{fmt.Sprintf("订阅中转的端口 %d 不在放行的端口区间里，已换用区间里的端口 %d", old, c)}, nil
+	case c > 0:
+		spec.SubPort = c
+		return []string{fmt.Sprintf("订阅中转的端口 %d 已被占用，已自动换用端口 %d", old, c)}, nil
+	case !oldBusy && subOutsideOnly(*spec):
+		return nil, nil // outside the range, but nowhere to move to: it works today
 	}
 	spec.SubPort = 0
+	switch {
+	case ranged && FreeInRange(*spec) > 0:
+		return []string{RangeBusyMsg(*spec, "订阅中转", 1) + "。在那之前，订阅里经由这台中转的节点仍是直接连接"}, nil
+	case ranged:
+		return []string{RangeShortMsg(*spec, "订阅中转", 1, 0) + "。在那之前，订阅里经由这台中转的节点仍是直接连接"}, nil
+	}
 	return []string{NoSubPortMsg}, nil
 }
 
-// subPorts is what the system step probes for the 订阅中转.
+// subPorts is what the system step probes (and the firewall opens) for the
+// 订阅中转 and the 转发端口.
 func subPorts(r model.Relay) []PortL4 {
-	if !r.RoleRelay || r.SubPort == 0 {
+	if !r.RoleRelay {
 		return nil
 	}
-	return []PortL4{{Port: r.SubPort, TCP: true, UDP: true}}
+	var out []PortL4
+	if r.SubPort > 0 {
+		out = append(out, PortL4{Port: r.SubPort, TCP: true, UDP: true})
+	}
+	return append(out, fwdPorts(r)...)
 }
 
 // SubBlockedHint is what to do when the 订阅中转 port cannot be reached.
@@ -253,5 +297,5 @@ func SubBlockedHint(r model.Relay) string {
 	if r.IsNAT() {
 		return fmt.Sprintf("订阅中转的端口连不上，请到服务商后台确认这个映射已添加：外网 %d → 内网 %d（TCP+UDP）", r.PublicPort(r.SubPort), r.SubPort)
 	}
-	return fmt.Sprintf("订阅中转的端口连不上，请到云厂商控制台的「安全组/防火墙」放行 TCP 和 UDP 端口 %d", r.SubPort)
+	return fmt.Sprintf("订阅中转的端口连不上，请到云厂商控制台的「安全组/防火墙」放行 TCP 和 UDP 端口 %d", r.SubPort) + rangeBlockedNote(r, []int{r.SubPort})
 }

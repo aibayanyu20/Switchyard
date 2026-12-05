@@ -206,6 +206,12 @@ func BuildServerConfigOpts(r model.Relay, sec model.ServerSecrets, ipv6 bool, op
 	if hopIn != nil {
 		inbounds = append(inbounds, hopIn)
 	}
+	var fwdRule obj
+	if r.RoleRelay {
+		var fwdIns []any
+		fwdIns, fwdRule = fwdConfig(opts.Fwd, listen)
+		inbounds = append(inbounds, fwdIns...)
+	}
 	var exitTags []string
 	var providers []any
 	for _, sp := range SortedInbounds(r) {
@@ -276,6 +282,10 @@ func BuildServerConfigOpts(r model.Relay, sec model.ServerSecrets, ipv6 bool, op
 	if hopIn != nil {
 		rules, _ := route["rules"].([]any)
 		route["rules"] = append(hopRules, rules...)
+	}
+	if fwdRule != nil {
+		rules, _ := route["rules"].([]any)
+		route["rules"] = append([]any{fwdRule}, rules...)
 	}
 	cfg := map[string]any{
 		"log":       map[string]any{"level": "warn", "timestamp": true},
@@ -519,10 +529,10 @@ func marshalSorted(o obj) (json.RawMessage, error) {
 // shown as pending).
 func FullHash(r model.Relay, opts ServerOptions) string {
 	base := SpecHash(r)
-	if len(opts.Users) == 0 && opts.StatsSecret == "" && len(opts.Hop) == 0 {
+	if len(opts.Users) == 0 && opts.StatsSecret == "" && len(opts.Hop) == 0 && len(opts.Fwd) == 0 {
 		return base
 	}
-	sum := sha256.Sum256([]byte(base + "|" + UsersHash(opts.Users, opts.StatsSecret != "") + hopHash(r, opts.Hop)))
+	sum := sha256.Sum256([]byte(base + "|" + UsersHash(opts.Users, opts.StatsSecret != "") + hopHash(r, opts.Hop, opts.Fwd)))
 	return hex.EncodeToString(sum[:])
 }
 

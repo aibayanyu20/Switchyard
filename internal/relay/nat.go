@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"switchyard/internal/model"
@@ -55,16 +56,31 @@ func NATHas(r model.Relay, local int) bool {
 // CAP_NET_BIND_SERVICE).
 const minRelayPort = 1024
 
-// PickListenPort returns a new port for the relay inbound of r: random, or
-// on a NAT machine a forwarded port nothing else uses (the current one is
-// skipped too; 0 = none left).
+// PickListenPort returns a new port for the relay inbound of r: random (from
+// the 放行的端口区间 when there is one), or on a NAT machine a forwarded port
+// nothing else uses (the current one is skipped too; 0 = none left).
 func PickListenPort(r model.Relay) int {
 	if !r.IsNAT() {
-		return RandomPort()
+		if !HasPortRange(r) {
+			return RandomPort()
+		}
+		used := usedPorts(r)
+		used[r.ListenPort] = true
+		if p := PickPort(r, func(p int) bool { return !used[p] }); p > 0 {
+			return p
+		}
+		// only ports kept for removed 转发端口 are left: take one of them
+		r.SubFwdKept = nil
+		used = usedPorts(r)
+		used[r.ListenPort] = true
+		return PickPort(r, func(p int) bool { return !used[p] })
 	}
 	used := map[int]bool{r.ListenPort: true, r.SubPort: true}
 	for _, sp := range r.Inbounds {
 		used[sp.Port] = true
+	}
+	for _, f := range r.SubFwd {
+		used[f.Port] = true
 	}
 	for _, m := range r.NATPorts {
 		if natUsable(r, m) && m.Local >= minRelayPort && !used[m.Local] {
@@ -75,14 +91,18 @@ func PickListenPort(r model.Relay) int {
 }
 
 // nextNATPort is the forwarded port after r.ListenPort usable for the relay
-// inbound (0 = none left).
+// inbound (0 = none left). The 订阅中转 and the 转发端口 keep theirs unless
+// no other is left: before their first deploy nothing listens there yet, so
+// the busy check cannot tell.
 func nextNATPort(r model.Relay) int {
-	seen := !NATHas(r, r.ListenPort)
-	for _, m := range r.NATPorts {
-		if seen && m.Local != r.ListenPort && natUsable(r, m) && m.Local >= minRelayPort {
-			return m.Local
+	for pass := range 2 {
+		seen := !NATHas(r, r.ListenPort)
+		for _, m := range r.NATPorts {
+			if seen && m.Local != r.ListenPort && natUsable(r, m) && m.Local >= minRelayPort && (pass > 0 || !subUses(r, m.Local)) {
+				return m.Local
+			}
+			seen = seen || m.Local == r.ListenPort
 		}
-		seen = seen || m.Local == r.ListenPort
 	}
 	return 0
 }
@@ -149,11 +169,11 @@ func assignNATPorts(r *model.Relay) {
 	}
 	pick := func(l4 PortL4) int {
 		// a free port, else one another protocol uses with the other of TCP and
-		// UDP, else the one of the 订阅中转: subscriptions have it
+		// UDP, else one of the 订阅中转 or a 转发端口: subscriptions have it
 		for pass := range 3 {
 			for _, m := range r.NATPorts {
 				t, u := tcp[m.Local], udp[m.Local]
-				if !natUsable(*r, m) || (pass == 0 && (t || u)) || (l4.TCP && t) || (l4.UDP && u) || (pass < 2 && r.RoleRelay && m.Local == r.SubPort) {
+				if !natUsable(*r, m) || (pass == 0 && (t || u)) || (l4.TCP && t) || (l4.UDP && u) || (pass < 2 && r.RoleRelay && subUses(*r, m.Local)) {
 					continue
 				}
 				return m.Local
@@ -244,5 +264,22 @@ func OpenPortsHint(r model.Relay) string {
 	if r.IsNAT() {
 		return "请到服务商后台的「端口映射 / NAT 转发」里确认这些映射都已添加：" + natPortsText(r)
 	}
-	return "请到云厂商控制台的「安全组/防火墙」放行：" + SecurityGroupText(r)
+	var ports []int
+	for _, x := range ServerPorts(r) {
+		ports = append(ports, x.Port)
+	}
+	return "请到云厂商控制台的「安全组/防火墙」放行：" + SecurityGroupText(r) + rangeBlockedNote(r, ports)
+}
+
+// subUses: port p is the 订阅中转 or a 转发端口 of r, or kept for one.
+func subUses(r model.Relay, p int) bool {
+	if p > 0 && p == r.SubPort {
+		return true
+	}
+	for _, f := range slices.Concat(r.SubFwd, r.SubFwdKept) {
+		if f.Port > 0 && f.Port == p {
+			return true
+		}
+	}
+	return false
 }

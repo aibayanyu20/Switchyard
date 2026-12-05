@@ -462,26 +462,26 @@ func (s *Store) DeleteRuleProfile(ctx context.Context, id int64) error {
 
 const subCols = `id, name, note, token_sealed, token_hash, rule_profile_id, enabled, expires_at, quota_bytes,
 	quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed,
-	last_fetch_at, last_fetch_ua, last_fetch_ip, created_at, updated_at`
+	last_fetch_at, last_fetch_ua, last_fetch_ip, created_at, updated_at, ipv6_proxy`
 
 func scanSubscriber(sc interface{ Scan(...any) error }) (model.Subscriber, error) {
 	var (
 		x                  model.Subscriber
 		prof               sql.NullInt64
-		en, inc, all       int
+		en, inc, all, v6   int
 		exp, lf            sql.NullString
 		ps, c, u           string
 		secrets, tokenBlob []byte
 	)
 	if err := sc.Scan(&x.ID, &x.Name, &x.Note, &tokenBlob, &x.TokenHash, &prof, &en, &exp, &x.QuotaBytes,
-		&x.QuotaResetDay, &ps, &x.PausedReason, &inc, &all, &secrets, &lf, &x.LastFetchUA, &x.LastFetchIP, &c, &u); err != nil {
+		&x.QuotaResetDay, &ps, &x.PausedReason, &inc, &all, &secrets, &lf, &x.LastFetchUA, &x.LastFetchIP, &c, &u, &v6); err != nil {
 		return x, err
 	}
 	if prof.Valid {
 		v := prof.Int64
 		x.RuleProfileID = &v
 	}
-	x.Enabled, x.IncludeExternal, x.AllServers = en != 0, inc != 0, all != 0
+	x.Enabled, x.IncludeExternal, x.AllServers, x.IPv6Proxy = en != 0, inc != 0, all != 0, v6 != 0
 	x.ExpiresAt, x.LastFetchAt = nullTime(exp), nullTime(lf)
 	x.PeriodStart, x.CreatedAt, x.UpdatedAt = parseTime(ps), parseTime(c), parseTime(u)
 	x.TokenSealed, x.SecretsSealed = tokenBlob, secrets
@@ -602,11 +602,11 @@ func (s *Store) SaveSubscriber(ctx context.Context, x model.Subscriber) (model.S
 				return err
 			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO subscribers (id, name, note, token_sealed, token_hash, rule_profile_id, enabled, expires_at,
-				quota_bytes, quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed, created_at, updated_at)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				quota_bytes, quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed, created_at, updated_at, ipv6_proxy)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				id, x.Name, x.Note, x.TokenSealed, x.TokenHash, profArg(x.RuleProfileID), b2i(x.Enabled), optTimeStr(x.ExpiresAt),
 				x.QuotaBytes, x.QuotaResetDay, fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers),
-				blobArg(x.SecretsSealed), t, t)
+				blobArg(x.SecretsSealed), t, t, b2i(x.IPv6Proxy))
 			if err != nil {
 				if strings.Contains(err.Error(), "FOREIGN KEY") {
 					return fmt.Errorf("%w: rule profile", ErrNotFound)
@@ -616,9 +616,9 @@ func (s *Store) SaveSubscriber(ctx context.Context, x model.Subscriber) (model.S
 			x.ID, _ = res.LastInsertId()
 		} else {
 			res, err := tx.ExecContext(ctx, `UPDATE subscribers SET name=?, note=?, rule_profile_id=?, enabled=?, expires_at=?, quota_bytes=?,
-				quota_reset_day=?, period_start=?, paused_reason=?, include_external=?, all_servers=?, updated_at=? WHERE id=?`,
+				quota_reset_day=?, period_start=?, paused_reason=?, include_external=?, all_servers=?, ipv6_proxy=?, updated_at=? WHERE id=?`,
 				x.Name, x.Note, profArg(x.RuleProfileID), b2i(x.Enabled), optTimeStr(x.ExpiresAt), x.QuotaBytes, x.QuotaResetDay,
-				fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers), t, x.ID)
+				fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers), b2i(x.IPv6Proxy), t, x.ID)
 			if err != nil {
 				if strings.Contains(err.Error(), "FOREIGN KEY") {
 					return fmt.Errorf("%w: rule profile", ErrNotFound)

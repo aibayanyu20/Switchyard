@@ -46,10 +46,14 @@ type serverFields struct {
 	ExitDNS          *string         `json:"exitDns"`
 	// NATPorts (v0.21): the forwarded ports of a NAT machine ([] = normal).
 	NATPorts *[]model.NATPort `json:"natPorts"`
+	// PortRange (v0.29): 放行的端口区间 ("" = none).
+	PortRange *string `json:"portRange"`
+	// KeepDirect (v0.29, 保留直连节点; absent on create = on).
+	KeepDirect *bool `json:"keepDirect"`
 }
 
 func (f serverFields) present() bool {
-	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil || f.NATPorts != nil
+	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil || f.NATPorts != nil || f.PortRange != nil || f.KeepDirect != nil
 }
 
 // inboundView is an InboundSpec plus its generated node and public facts.
@@ -80,6 +84,11 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 	r := v.Relay
 	v.PendingDeploy = s.pendingDeployOf(context.Background(), r)
 	v.SecurityGroupPorts = relay.SecurityGroupText(r)
+	v.PortsOutsideRange = relay.OutsideRange(r)
+	if v.PortsOutsideRange == nil {
+		v.PortsOutsideRange = []string{}
+	}
+	v.PortRangeFree = relay.FreeInRange(r)
 	v.PublicListenPort = r.PublicPort(r.ListenPort)
 	v.Inbounds = []inboundView{}
 	if r.ViaRelayID != nil {
@@ -155,14 +164,27 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 			relay.DropUnmappedPorts(rl)
 		}
 	}
+	if f.PortRange != nil {
+		v, err := relay.NormalizePortRange(*f.PortRange)
+		if err != nil {
+			return []string{"放行的端口区间无效：" + err.Error()}
+		}
+		rl.PortRange = v
+	}
 	if rl.RoleRelay && rl.ListenPort == 0 && !rl.IsNAT() {
-		rl.ListenPort = relay.RandomPort()
+		rl.ListenPort = relay.PickListenPort(*rl)
 	}
 	if f.FirewallAuto != nil {
 		rl.FirewallAuto = *f.FirewallAuto
 	}
 	if f.ExitAllowPrivate != nil {
 		rl.ExitAllowPrivate = *f.ExitAllowPrivate
+	}
+	if prev == nil {
+		rl.KeepDirect = true
+	}
+	if f.KeepDirect != nil {
+		rl.KeepDirect = *f.KeepDirect
 	}
 	if f.ExitDNS != nil {
 		v := strings.TrimSpace(*f.ExitDNS)
@@ -215,8 +237,8 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 					p = append(p, fmt.Sprintf("未知的协议模板 %q", x.CatalogID))
 					continue
 				}
-				if rl.IsNAT() && x.Port == 0 {
-					merged.Port = 0 // the preset's 443 is not a forwarded port
+				if (rl.IsNAT() || relay.HasPortRange(*rl)) && x.Port == 0 {
+					merged.Port = 0 // the preset's 443 is not a forwarded port, nor in the 放行的端口区间
 				}
 				sp = merged
 			}
@@ -341,6 +363,14 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 func (s *Server) saveServerFields(ctx context.Context, prev, next model.Relay) (model.Relay, error) {
 	cfg := store.ServerConfig{RoleRelay: next.RoleRelay, Inbounds: next.Inbounds, ViaRelayID: next.ViaRelayID,
 		FirewallAuto: next.FirewallAuto, ExitAllowPrivate: next.ExitAllowPrivate, ExitDNS: next.ExitDNS, NATPorts: next.NATPorts}
+	if next.PortRange != prev.PortRange {
+		pr := next.PortRange
+		cfg.PortRange = &pr
+	}
+	if next.KeepDirect != prev.KeepDirect {
+		kd := next.KeepDirect
+		cfg.KeepDirect = &kd
+	}
 	if next.RoleRelay && next.ListenPort != prev.ListenPort {
 		lp := next.ListenPort
 		cfg.ListenPort = &lp

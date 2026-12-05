@@ -14,6 +14,7 @@ import type {
   ServerCreateInput,
   ServerInfo,
   ServerRealityCheckResponse,
+  ServerStatusResponse,
   ServerTestResponse,
   ServerUpdateInput,
 } from './types'
@@ -46,6 +47,8 @@ export const serversApi = {
     http.post<ServerRealityCheckResponse>(`/servers/${id}/reality-check`, { targets, credentials }, { silent: true }),
   job: (jobId: string) => http.get<{ job: RelayJob }>(`/servers/jobs/${encodeURIComponent(jobId)}`, { silent: true }),
   cancelJob: (jobId: string) => http.post<{ job: RelayJob }>(`/servers/jobs/${encodeURIComponent(jobId)}/cancel`, {}, { silent: true }),
+  /** 实时状态 of every server that can have one; `live` keeps the SSH sessions running (~45 s lease) */
+  status: (live = true) => http.get<ServerStatusResponse>(`/servers/status${live ? '?live=1' : ''}`, { silent: true }),
   binaries: () => http.get<RelayBinaries>('/servers/binaries'),
   /** share links / QR / sing-box JSON of a node (generated or imported) */
   share: (nodeId: number) => http.get<NodeShareResponse>(`/nodes/${nodeId}/share`),

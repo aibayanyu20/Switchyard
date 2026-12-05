@@ -40,6 +40,8 @@ type ServerOptions struct {
 	StatsSecret string
 	// Hop are the subscribers on the 订阅中转 inbound (subhop.go).
 	Hop []HopUser
+	// Fwd are the 转发端口 (subfwd.go), with their ports.
+	Fwd []HopFwd
 }
 
 // SubscriberUserName is the server user name of subscriber id.

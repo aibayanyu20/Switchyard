@@ -6,6 +6,7 @@ import {
   renewFormState,
   renewInput,
   renewValid,
+  ipv6ProxyHint,
   subscriberFormDirty,
   subscriberFormInput,
   subscriberFormProblems,
@@ -103,4 +104,32 @@ test('fastestNodeId', () => {
   assert.equal(fastestNodeId([9, 1], nodes), 1, 'unknown ids skipped')
   assert.equal(fastestNodeId([9], nodes), 9, 'nothing known → first id')
   assert.equal(fastestNodeId([], nodes), undefined)
+})
+
+test('subscriber form: 我的网络有 IPv6', () => {
+  const f = subscriberFormState(null)
+  assert.equal(f.ipv6Proxy, false, 'off for a new user')
+  assert.equal(subscriberFormInput(f).ipv6Proxy, false)
+  const s = sub()
+  assert.equal(subscriberFormState(s).ipv6Proxy, false, 'absent (older server) = off')
+  const on = subscriberFormState(sub({ ipv6Proxy: true }))
+  assert.equal(on.ipv6Proxy, true)
+  assert.equal(subscriberFormDirty(on, sub({ ipv6Proxy: true })), false)
+  on.ipv6Proxy = false
+  assert.equal(subscriberFormDirty(on, sub({ ipv6Proxy: true })), true)
+  assert.equal(subscriberFormInput(on).ipv6Proxy, false)
+  const off = ipv6ProxyHint(false)
+  assert.equal(off.type, 'info')
+  assert.match(off.text, /默认关闭/)
+  assert.match(off.text, /IPv4/)
+  assert.doesNotMatch(off.text, /不受影响/, 'not true for every client')
+  assert.match(off.text, /Clash、Shadowrocket 或 Quantumult X/, 'names the clients that may go around the proxy')
+  assert.match(off.text, /sing-box 不会绕过代理/)
+  assert.match(off.text, /服务器地址是 IPv6，Shadowrocket 就会自己打开 IPv6/)
+  const warn = ipv6ProxyHint(true)
+  assert.equal(warn.type, 'warning')
+  assert.match(warn.text, /真的有 IPv6/)
+  assert.match(warn.text, /服务器也能上 IPv6/)
+  assert.match(warn.text, /微信/)
+  assert.match(warn.text, /sing-box/)
 })

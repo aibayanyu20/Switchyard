@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -40,6 +41,33 @@ func globalTarget(ref model.OutboundRef, nodes map[int64]model.Node) string {
 	return subscribe.OutProxy
 }
 
+// forwardedProxy is the node of inbound sp of exit server r by way of its
+// 转发端口 on relay rl (Outbound nil = not there (yet)).
+// pending: rl is not deployed as it should be (another deploy may find a port).
+func forwardedProxy(rl, r model.Relay, sp model.InboundSpec, view model.ServerSecrets, name string, ob, wr json.RawMessage, pending bool) *subscribe.Fwd {
+	want := relay.HopFwd{Exit: r.ID, Key: sp.Key, Host: strings.ToLower(r.DialAddress()), DestPort: r.PublicPort(sp.Port)}
+	f := &subscribe.Fwd{NoPort: !pending && relay.FwdNoPort(rl, want)}
+	host, port, ok := relay.FwdEndpoint(rl, want)
+	if !ok {
+		return f
+	}
+	o, err := relay.ForwardedOutbound(ob, host, port)
+	if err != nil {
+		return f
+	}
+	if len(wr) > 0 {
+		// ShadowTLS: the wrapper dials the server
+		if wr, err = relay.ForwardedOutbound(wr, host, port); err != nil {
+			return f
+		}
+	}
+	f.Outbound, f.Wrapper = o, wr
+	if links := ForwardedShareLinks(r, sp, view, name, host, port); len(links) > 0 {
+		f.Link = links[0].Text
+	}
+	return f
+}
+
 // buildProfile assembles everything subscriber x gets. base / token build
 // the rule-set URLs.
 func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, token string) (subscribe.Profile, error) {
@@ -64,14 +92,17 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 	// never deployed is not on the server yet
 	creds := s.storedCreds(x)
 	p.Name = x.Name
+	p.IPv6Proxy = x.IPv6Proxy // 「我的网络有 IPv6」
 	vias := map[int64]*subscribe.Via{}
+	byRelay := map[int64]model.Relay{}
 	for _, r := range rls {
+		byRelay[r.ID] = r
 		if !r.RoleRelay {
 			continue
 		}
-		v := &subscribe.Via{ID: r.ID, Name: r.Name}
+		v := &subscribe.Via{ID: r.ID, Name: r.Name, Pending: s.hopPending(ctx, r)}
 		if ob, ok := relay.HopOutbound(r, creds); ok {
-			v.Outbound, v.Pending = ob, s.hopPending(ctx, r)
+			v.Outbound = ob
 		}
 		v.NoPort = s.hopNoPort(ctx, r)
 		vias[r.ID] = v
@@ -101,11 +132,17 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 				}
 			}
 			px := subscribe.Proxy{Name: name, Outbound: ob, Wrapper: wr, ServerID: r.ID, ServerName: r.Name, NodeID: nodeID}
-			if r.ViaRelayID != nil {
-				px.Via = vias[*r.ViaRelayID]
-			}
 			if links, _ := ShareLinks(r, sp, view, name); len(links) > 0 {
 				px.Link = links[0].Text
+			}
+			if r.ViaRelayID != nil {
+				px.Via = vias[*r.ViaRelayID]
+				if px.Via != nil {
+					px.Fwd = forwardedProxy(byRelay[*r.ViaRelayID], r, sp, view, name, ob, wr, px.Via.Pending)
+					// the direct twin is px as it is: the exit's own address
+					// and public port, as before 经由中转
+					px.KeepDirect = r.KeepDirect
+				}
 			}
 			if sp.Security == "tls" && sp.TLSMode != "acme" && sp.Protocol != "naive" && sec.Cert != nil {
 				px.CertSHA256 = relay.CertDERSHA256(sec.Cert.CertPEM)

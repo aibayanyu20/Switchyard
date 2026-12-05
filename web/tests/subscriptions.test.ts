@@ -134,12 +134,33 @@ test('nodes behind a relay: what each client does', () => {
   const text = (key: string, v: Parameters<typeof viaNodesHint>[1]) => viaNodesHint(guide(key), v)
   assert.equal(text('quanx', { viaNodeCount: 0 }), null)
   assert.equal(text('quanx', {}), null)
-  assert.match(text('quanx', { viaNodeCount: 2 })!.text, /有 2 个节点.*Quantumult X 的订阅带不了中转/)
+  // no chains: the 转发端口 of the relay
+  assert.deepEqual(text('quanx', { viaNodeCount: 2 }), { type: 'info', text: '有 2 个节点要经由中转：Quantumult X 会连中转的「转发端口」，由中转转到出口服务器。' })
+  assert.match(text('shadowrocket', { viaNodeCount: 1, viaFwdPending: ['香港'] })!.text, /「香港」还没有部署给 Shadowrocket（小火箭） 用的转发端口/)
+  assert.match(text('quanx', { viaNodeCount: 1, viaFwdPending: ['东京'], viaFwdNoPort: ['香港'] })!.text, /「香港」没有空闲端口给 Quantumult X 转发.*NAT 端口/)
+  assert.equal(text('quanx', { viaNodeCount: 1, viaPending: ['香港'] })!.type, 'info') // the 订阅中转 is for Clash / sing-box
   assert.deepEqual(text('clash', { viaNodeCount: 1, viaPending: [], viaNoPort: [], viaDirect: { singbox: 1 } }), { type: 'info', text: '有 1 个节点要经由中转，这个客户端会自动先连中转。' })
   assert.match(text('clash', { viaNodeCount: 1, viaPending: ['香港', '东京'] })!.text, /「香港」「东京」还没有/)
   assert.match(text('clash', { viaNodeCount: 1, viaPending: ['东京'], viaNoPort: ['香港'] })!.text, /「香港」没有空闲端口/)
   const part = text('singbox', { viaNodeCount: 3, viaDirect: { singbox: 1 } })!
   assert.equal(part.type, 'warning')
   assert.match(part.text, /其中 1 个.*sing-box/)
-  assert.match(text('quanx', { viaNodeCount: 1, viaPending: ['香港'] })!.text, /带不了中转/)
+  assert.equal(text('clash', { viaNodeCount: 1, viaFwdPending: ['香港'] })!.type, 'info') // Clash chains
+})
+
+test('nodes behind a relay: the kept direct twins (保留直连节点) are no warning', () => {
+  const guide = (key: string) => CLIENT_GUIDES.find(g => g.key === key)!
+  const text = (key: string, v: Parameters<typeof viaNodesHint>[1]) => viaNodesHint(guide(key), v)
+  assert.deepEqual(text('clash', { viaNodeCount: 2, viaKeepDirect: 2 }), { type: 'info', text: '有 2 个节点要经由中转，这个客户端会自动先连中转。另外还各有一个名字后面带「直连」的节点，直接连服务器，不需要中转的地方可以手动选它。' })
+  assert.match(text('quanx', { viaNodeCount: 3, viaKeepDirect: 1 })!.text, /转发端口.*另外其中 1 个还各有一个名字后面带「直连」的节点/)
+  assert.doesNotMatch(text('quanx', { viaNodeCount: 3, viaKeepDirect: 0 })!.text, /直连/)
+  // VLESS + ShadowTLS: ShadowTLS has no 转发端口, so clients without chains get one twin, not two
+  const st = { viaNodeCount: 2, viaKeepDirect: 2, viaKeepDirectFwd: 1 }
+  assert.match(text('shadowrocket', st)!.text, /另外其中 1 个还各有/)
+  assert.match(text('clash', st)!.text, /另外还各有/)
+  assert.doesNotMatch(text('quanx', { viaNodeCount: 2, viaKeepDirect: 2, viaKeepDirectFwd: 0 })!.text, /直连/)
+  // a real fallback still warns, without the twins
+  const w = text('quanx', { viaNodeCount: 1, viaKeepDirect: 1, viaFwdPending: ['香港'] })!
+  assert.equal(w.type, 'warning')
+  assert.doesNotMatch(w.text, /「直连」/)
 })

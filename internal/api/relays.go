@@ -52,6 +52,10 @@ type relayView struct {
 	SSHViaName         string        `json:"sshViaName"` // v0.27: name of sshViaId
 	SecurityGroupPorts string        `json:"securityGroupPorts"`
 	GeneratedNodeCount int           `json:"generatedNodeCount"`
+	// v0.29 放行的端口区间: what clients dial outside it (it is not moved by
+	// itself), and how many ports of it are free (-1 = no range applies).
+	PortsOutsideRange []string `json:"portsOutsideRange"`
+	PortRangeFree     int      `json:"portRangeFree"`
 }
 
 func (s *Server) viewRelay(r model.Relay, nodes []model.Node) relayView {
@@ -720,6 +724,9 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	_, err = s.st.UpdateRelay(ctx, rl)
 	if err == nil {
 		err = s.st.SetRelaySubState(ctx, id, hop, dests)
+	}
+	if err == nil && moved {
+		err = s.st.SetRelayFwd(ctx, id, nil, nil)
 	}
 	if err == nil && moved { // whatever runs there was not put there by a deploy
 		err = s.st.SetDeployedHash(ctx, id, "")

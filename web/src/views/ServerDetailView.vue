@@ -33,11 +33,12 @@ import { useStatusStore } from '@/stores/status'
 import { exitDnsLabel } from '@/utils/exitDns'
 import { feedback } from '@/utils/feedback'
 import { formatNatPorts, isNat, natPortsTextProblem, parseNatPorts, serverNatMappings } from '@/utils/natPorts'
+import { hasPortRange, normalizePortRange, outsideRangeHint, parsePortRange, portRangeSummary } from '@/utils/portRange'
 import { formatTime } from '@/utils/format'
 import { formatFingerprint, nodesViaRelay, relayCardState, relayDisplayAddress } from '@/utils/relay'
 import { sectionFromQuery, serverDeployLabel, serverTestMessage } from '@/utils/serverDetail'
 import { emptyServerInfo, expiryBadge } from '@/utils/serverInfo'
-import { hasRelayRole, isExitServer, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips } from '@/utils/servers'
+import { hasRelayRole, isExitServer, keepDirectHint, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips, subForwardRows } from '@/utils/servers'
 import { quotaFormOf, quotaFormProblem } from '@/utils/traffic'
 
 /**
@@ -92,6 +93,8 @@ watch(s, (v) => {
 
 const exit = computed(() => (s.value ? isExitServer(s.value) : false))
 const relayRole = computed(() => (s.value ? hasRelayRole(s.value) && s.value.roleRelay !== false : false))
+// v0.29 转发端口 of the last deploy
+const forwards = computed(() => (s.value ? subForwardRows(s.value, id => relaysStore.byId(id)) : []))
 const busyJob = computed(() => !!s.value?.activeJobId)
 const state = computed(() => (s.value ? relayCardState(s.value) : null))
 const chips = computed(() => (s.value ? serverRoleChips(s.value) : []))
@@ -157,6 +160,20 @@ async function saveNat() {
     resetNat()
     void nodesStore.load()
   }
+}
+
+// ---- 放行的端口区间 (v0.29) ----
+const rangeDraft = ref('')
+const rangeProblem = computed(() => parsePortRange(rangeDraft.value).problem)
+const rangeDirty = computed(() => !!s.value && (!!rangeProblem.value || normalizePortRange(rangeDraft.value) !== (s.value.portRange ?? '')))
+const rangeHint = computed(() => (s.value ? outsideRangeHint(s.value) : ''))
+async function saveRange() {
+  if (rangeProblem.value)
+    return
+  const v = normalizePortRange(rangeDraft.value)
+  await patch('range', { portRange: v })
+  if (!error.value)
+    rangeDraft.value = v
 }
 
 // ---- 套餐与流量: 购买与到期 (v0.11) ----
@@ -242,6 +259,7 @@ watch([() => props.id, () => !!s.value], ([id, has], old) => {
   if (!has || (old && old[0] === id && old[1]))
     return
   dnsDraft.value = s.value?.exitDns ?? ''
+  rangeDraft.value = s.value?.portRange ?? ''
   resetNat()
   resetInfo()
   infoSaved.value = false
@@ -484,6 +502,17 @@ async function cancelProtocols() {
                   :options="[{ value: 0, label: '不经过中转（直接连接）' }, ...viaChoices]"
                   @update:value="(v: any) => patch('via', { viaRelayId: v ? Number(v) : null })"
                 />
+                <div v-if="s.viaRelayId" class="sy-row justify-between gap-3 mt-2">
+                  <div class="min-w-0">
+                    <div class="text-body font-500">
+                      订阅里同时保留直连节点
+                    </div>
+                    <div class="text-caption text-sy-muted">
+                      {{ keepDirectHint(s) }}
+                    </div>
+                  </div>
+                  <a-switch :checked="s.keepDirect ?? true" :loading="busy === 'direct'" aria-label="订阅里同时保留直连节点" @change="(v: any) => patch('direct', { keepDirect: !!v })" />
+                </div>
               </div>
             </div>
             <div v-else class="text-body-sm text-sy-muted">
@@ -514,6 +543,18 @@ async function cancelProtocols() {
               <template v-if="relayRole">
                 <div class="text-body-sm">
                   中转地址：<span class="mono">{{ s.listenPort ? relayDisplayAddress(s) : '部署后分配端口' }}</span>
+                </div>
+                <div v-if="forwards.length" class="grid gap-1 text-body-sm">
+                  <div>转发端口（给 Quantumult X、Shadowrocket 和分享链接用，TCP+UDP）：</div>
+                  <div v-for="f in forwards" :key="f.tag" class="text-sy-muted">
+                    <template v-if="f.port">
+                      <span class="mono">{{ f.publicPort }}</span> → {{ f.label }}
+                    </template>
+                    <span v-else class="text-sy-warn">{{ f.label }}：没有空闲端口，{{ hasPortRange(s) ? '请把「放行的端口区间」放大' : '请在「NAT 端口」里多填一个' }}后重新部署</span>
+                  </div>
+                </div>
+                <div v-if="portRangeSummary(s)" class="text-body-sm text-sy-muted">
+                  {{ portRangeSummary(s) }}，转发端口和订阅中转的端口都从这里面选
                 </div>
                 <div class="sy-row text-body-sm text-sy-muted">
                   经中转延迟 <LatencyBadge :ms="s.deployedAt ? s.lastDelayMs : null" />
@@ -612,6 +653,42 @@ async function cancelProtocols() {
                     </a-button>
                   </div>
                 </template>
+              </div>
+              <div v-if="!natOn" class="grid gap-2">
+                <div class="min-w-0">
+                  <div class="text-body font-500">
+                    放行的端口区间
+                  </div>
+                  <div class="text-caption text-sy-muted">
+                    云服务器安全组里已经放行的端口区间，比如 30000-30100。填了以后，面板自动选的端口（转发端口、订阅中转端口、新协议的端口）都会从这里面选。不填就随机选。
+                  </div>
+                </div>
+                <a-input
+                  v-model:value="rangeDraft"
+                  class="mono"
+                  placeholder="例如：30000-30100"
+                  aria-label="放行的端口区间"
+                  :status="rangeProblem ? 'error' : undefined"
+                  :disabled="busy === 'range' || busyJob"
+                  @press-enter="saveRange"
+                />
+                <div v-if="rangeProblem" class="text-caption text-sy-bad">
+                  {{ rangeProblem }}
+                </div>
+                <template v-else-if="rangeDirty">
+                  <div class="text-caption text-sy-muted">
+                    保存后，转发端口和订阅中转如果不在区间里，下次部署时会自动换到区间里（订阅用户更新订阅即可）；已经在用的协议端口不会自动改。安全组规则请同时放行 TCP 和 UDP。
+                  </div>
+                  <div class="sy-row gap-2">
+                    <a-button type="primary" size="small" :loading="busy === 'range'" :disabled="busyJob" @click="saveRange">
+                      保存
+                    </a-button>
+                    <a-button size="small" :disabled="busy === 'range'" @click="rangeDraft = s.portRange ?? ''">
+                      撤销修改
+                    </a-button>
+                  </div>
+                </template>
+                <a-alert v-if="rangeHint && !rangeDirty" type="info" show-icon :title="rangeHint" />
               </div>
               <div v-if="exit" class="grid gap-2">
                 <div class="min-w-0">

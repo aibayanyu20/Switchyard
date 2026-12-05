@@ -865,6 +865,8 @@ export interface Relay {
   viaRelayName?: string
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
+  /** v0.29 保留直连节点: with viaRelayId, subscriptions also get each node direct ("<name> · 直连"), for manual choice */
+  keepDirect?: boolean
   /** v0.13 出口 DNS: '' = the server's system resolver */
   exitDns?: string
   /** desired protocols differ from what is deployed (「有改动未部署」) */
@@ -886,6 +888,25 @@ export interface Relay {
   sshViaName?: string
   /** local port of 订阅中转, where subscribers reach exits behind this relay (0 = not deployed yet) */
   subPort?: number
+  /** v0.29 转发端口 of the last deploy, for Quantumult X / Shadowrocket / share links */
+  subFwd?: SubForward[]
+  // ---- v0.29 放行的端口区间 ----
+  /** e.g. "30000-30100, 40000" ('' = none; ignored on NAT machines): the ports the panel picks come from it */
+  portRange?: string
+  /** what clients dial outside the range, e.g. "VLESS Reality（443）" (not moved by itself) */
+  portsOutsideRange?: string[]
+  /** free ports of the range; -1 = no range applies */
+  portRangeFree?: number
+}
+
+/** One 转发端口 of a relay: `port` (local, TCP+UDP) is passed on to `host:destPort`, inbound `key` of server `exit`. */
+export interface SubForward {
+  exit: number
+  key: string
+  /** 0 = a NAT machine had no free port for it */
+  port: number
+  host: string
+  destPort: number
 }
 
 /** One forwarded port of a NAT machine: clients dial `public`, the server listens on `local`. */
@@ -1260,6 +1281,8 @@ export interface ServerCreateInput extends Partial<RelayCreateInput> {
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
   exitDns?: string
+  /** v0.29 放行的端口区间 ('' = none) */
+  portRange?: string
   /** v0.11 bookkeeping, create only (edits: serversApi.saveInfo) */
   info?: ServerInfo
 }
@@ -1272,8 +1295,12 @@ export interface ServerUpdateInput extends RelayUpdateInput {
   viaRelayId?: number | null
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
+  /** v0.29 保留直连节点 */
+  keepDirect?: boolean
   /** '' = the server's system resolver */
   exitDns?: string
+  /** v0.29 放行的端口区间 ('' = none) */
+  portRange?: string
 }
 
 export interface ServerTestResponse extends RelayTestResponse {
@@ -1332,6 +1359,8 @@ export interface Subscriber {
   includeExternal: boolean
   allServers: boolean
   serverIds: number[] | null
+  /** v0.29「我的网络有 IPv6」: Clash / Shadowrocket send IPv6 through the rules too (off: IPv6 stays outside the TUN) */
+  ipv6Proxy?: boolean
   periodUp: number
   periodDown: number
   serverCount: number
@@ -1345,6 +1374,16 @@ export interface Subscriber {
   viaNoPort?: string[]
   /** v0.28: how many of viaNodeCount stay direct in a client that chains the others */
   viaDirect?: Partial<Record<SubFormat, number>>
+  /** v0.29: how many of viaNodeCount clients without chains dial at a 转发端口 of the relay */
+  viaFwdReady?: number
+  /** v0.29: relays that have not got the 转发端口 of some of them yet */
+  viaFwdPending?: string[]
+  /** v0.29: NAT relays without a free port for some of them */
+  viaFwdNoPort?: string[]
+  /** v0.29: how many of viaNodeCount also come as a direct twin「· 直连」(保留直连节点), to pick by hand */
+  viaKeepDirect?: number
+  /** v0.29: those of viaKeepDirect that clients without chains get too (only next to a node at a 转发端口) */
+  viaKeepDirectFwd?: number
   token: string
   /** auto (by User-Agent), clash, shadowrocket, quanx, singbox, links; absent when the token cannot be opened */
   urls?: Partial<Record<'auto' | SubFormat, string>> | null
@@ -1369,6 +1408,7 @@ export interface SubscriberInput {
   includeExternal?: boolean
   allServers?: boolean
   serverIds?: number[]
+  ipv6Proxy?: boolean
 }
 
 export interface SubscriberRenewInput {
@@ -1840,7 +1880,7 @@ export interface UsageRefreshResult {
 }
 
 export type AlertKind = 'quota_near' | 'quota_used' | 'expire_near' | 'expired' | 'sharing' | 'server_quota' | 'host_quota'
-  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring' | 'push_failed' | 'sub_relay_blocked'
+  | 'agent_stale' | 'cert_expiring' | 'ext_failed' | 'ext_low' | 'server_expiring' | 'push_failed' | 'sub_relay_blocked' | 'sub_fwd_blocked'
 
 export interface Alert {
   id: number
@@ -2261,4 +2301,41 @@ export interface NodeTrafficPoint {
 export interface NodeTrafficSeriesResponse {
   step: number
   points: NodeTrafficPoint[] | null
+}
+
+// ---- 服务器实时状态 (GET /api/servers/status) ----
+
+/** one server's live probe; bytes, bytes/s, seconds, percent */
+export interface ServerLiveStatus {
+  /** a sample in the last 10 s */
+  online: boolean
+  /** not online, but a session is starting (page just opened, lease renewed): show 连接中, not 离线 */
+  connecting?: boolean
+  /** last sample (RFC 3339); null = none yet (still connecting or never reached) */
+  at: string | null
+  /** last connection error (Chinese); omitted while online */
+  error?: string
+  cpu: number
+  /** total - available */
+  memUsed: number
+  memTotal: number
+  /** bytes of / */
+  diskUsed: number
+  diskTotal: number
+  /** since boot */
+  rxTotal: number
+  txTotal: number
+  rxRate: number
+  txRate: number
+  /** seconds; while online it already counts the time since the sample */
+  uptime: number
+  load1: number
+  /** seen live (os_id / amd64…); absent on older answers */
+  os?: string
+  arch?: string
+}
+
+/** a server is absent when no live data can exist (disabled, no saved credentials, host key not trusted) */
+export interface ServerStatusResponse {
+  servers: Record<string, ServerLiveStatus>
 }

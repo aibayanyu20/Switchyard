@@ -235,22 +235,35 @@ export interface ClientGuide {
 }
 
 /** what a client does with the nodes that go through a relay; null = there are none */
-export function viaNodesHint(g: Pick<ClientGuide, 'key' | 'name' | 'chain'>, s: Pick<Subscriber, 'viaNodeCount' | 'viaPending' | 'viaNoPort' | 'viaDirect'>): { type: 'info' | 'warning', text: string } | null {
+export function viaNodesHint(
+  g: Pick<ClientGuide, 'key' | 'name' | 'chain'>,
+  s: Pick<Subscriber, 'viaNodeCount' | 'viaPending' | 'viaNoPort' | 'viaDirect' | 'viaFwdPending' | 'viaFwdNoPort'> & Partial<Pick<Subscriber, 'viaKeepDirect' | 'viaKeepDirectFwd'>>,
+): { type: 'info' | 'warning', text: string } | null {
   const count = s.viaNodeCount ?? 0
   if (!count)
     return null
   const names = (l: readonly string[]): string => `「${l.join('」「')}」`
   const warn = (text: string) => ({ type: 'warning' as const, text })
-  if (!g.chain)
-    return warn(`有 ${count} 个节点要经由中转，${g.name} 的订阅带不了中转，这些节点会直接连接，在国内可能连不上。请改用 Clash 或 sing-box。`)
+  // 保留直连节点: an extra node to pick by hand, not a fallback
+  // clients without chains list a twin only next to a node at a 转发端口 (ShadowTLS has none)
+  const kept = (g.chain ? s.viaKeepDirect : (s.viaKeepDirectFwd ?? s.viaKeepDirect)) ?? 0
+  const twins = kept ? `另外${kept === count ? '' : `其中 ${kept} 个`}还各有一个名字后面带「直连」的节点，直接连服务器，不需要中转的地方可以手动选它。` : ''
+  if (!g.chain) {
+    // no chains: the client dials a 转发端口 of the relay, which passes it on to the exit (internal/relay/subfwd.go)
+    if (s.viaFwdNoPort?.length)
+      return warn(`中转${names(s.viaFwdNoPort)}没有空闲端口给 ${g.name} 转发，经由它的部分节点会直接连接，可能连不上。请在它的「NAT 端口」里多填几个 1024 以上的端口（不是 NAT 机器的话，把它的「放行的端口区间」放大），再点「立即部署」，完成后更新订阅。`)
+    if (s.viaFwdPending?.length)
+      return warn(`中转${names(s.viaFwdPending)}还没有部署给 ${g.name} 用的转发端口，经由它的节点现在是直接连接，可能连不上。如果它没有正在部署，请到它的页面点「立即部署」，完成后再更新订阅。`)
+    return { type: 'info', text: `有 ${count} 个节点要经由中转：${g.name} 会连中转的「转发端口」，由中转转到出口服务器。${twins}` }
+  }
   if (s.viaNoPort?.length)
-    return warn(`中转${names(s.viaNoPort)}没有空闲端口给订阅用，经由它的节点会直接连接，可能连不上。请在它的「NAT 端口」里多填一个 1024 以上的端口，再点「立即部署」，完成后更新订阅。`)
+    return warn(`中转${names(s.viaNoPort)}没有空闲端口给订阅用，经由它的节点会直接连接，可能连不上。请在它的「NAT 端口」里多填一个 1024 以上的端口（不是 NAT 机器的话，把它的「放行的端口区间」放大），再点「立即部署」，完成后更新订阅。`)
   if (s.viaPending?.length)
     return warn(`中转${names(s.viaPending)}还没有给订阅准备好，经由它的节点现在可能连不上。如果它没有正在部署，请到它的页面点「立即部署」，完成后再更新订阅。`)
   const direct = s.viaDirect?.[g.key as SubFormat] ?? 0
   if (direct)
-    return warn(`有 ${count} 个节点要经由中转，其中 ${direct} 个的协议在 ${g.name} 里不能经由中转去连域名，会直接连接，可能连不上。请给服务器加一个 VLESS Reality，或把它的地址改成 IP。`)
-  return { type: 'info', text: `有 ${count} 个节点要经由中转，这个客户端会自动先连中转。` }
+    return warn(`有 ${count} 个节点要经由中转，其中 ${direct} 个的协议在 ${g.name} 里不能经由中转去连域名，中转也还没有它们的转发端口，会直接连接，可能连不上。请到中转的页面点「立即部署」，或给服务器加一个 VLESS Reality，或把它的地址改成 IP。`)
+  return { type: 'info', text: `有 ${count} 个节点要经由中转，这个客户端会自动先连中转。${twins}` }
 }
 
 export const CLIENT_GUIDES: readonly ClientGuide[] = [
@@ -362,6 +375,7 @@ export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   agent_stale: '用量采集中断',
   push_failed: '用户改动没送到',
   sub_relay_blocked: '订阅中转用不了',
+  sub_fwd_blocked: '转发端口用不了',
   cert_expiring: '证书快过期',
   server_expiring: '服务器快到期',
   ext_failed: '外部订阅更新失败',

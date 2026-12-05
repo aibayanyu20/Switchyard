@@ -194,9 +194,11 @@ func TestChainSingBox(t *testing.T) {
 	singBoxCheck(t, body)
 }
 
-// The other formats stay direct and say so; the key of the relay is not there.
+// The other formats stay direct without a 转发端口 and say so; the key of the
+// relay is not there.
 func TestChainUnsupported(t *testing.T) {
-	for target, want := range map[string]string{TargetShadowrocket: "Shadowrocket 的订阅带不了中转「香港」", TargetQuanX: "Quantumult X 带不了中转「香港」", TargetLinks: "分享链接带不了中转「香港」"} {
+	for _, target := range []string{TargetShadowrocket, TargetQuanX, TargetLinks} {
+		want := "中转「香港」还没有部署这个节点的转发端口"
 		body, _, warns, err := Render(chainProfile(true), target)
 		if err != nil {
 			t.Fatal(err)
@@ -213,4 +215,89 @@ func TestChainUnsupported(t *testing.T) {
 			t.Errorf("%s has the relay:\n%s", target, s)
 		}
 	}
+}
+
+// withFwd gives the trojan and hy2 nodes of chainProfile a 转发端口 at
+// 8.8.4.4 (the node at a host name: hy2).
+func withFwd(p Profile) Profile {
+	p.Proxies = append([]Proxy(nil), p.Proxies...)
+	p.Proxies[0].Fwd = &Fwd{Outbound: []byte(`{"type":"trojan","server":"8.8.4.4","server_port":20010,"password":"pw1","tls":{"enabled":true,"server_name":"t.example.com"}}`),
+		Link: "trojan://pw1@8.8.4.4:20010?sni=t.example.com#x"}
+	p.Proxies[2].Outbound = []byte(strings.Replace(string(p.Proxies[2].Outbound), "5.6.7.8", "jp.example.com", 1))
+	p.Proxies[2].Fwd = &Fwd{Outbound: []byte(`{"type":"hysteria2","server":"8.8.4.4","server_port":20011,"password":"pw2","tls":{"enabled":true,"server_name":"switchyard.invalid","alpn":["h3"],"certificate_public_key_sha256":["AAAA"]}}`),
+		Link: "hysteria2://pw2@8.8.4.4:20011?insecure=1#z"}
+	p.Proxies[3].Fwd = &Fwd{NoPort: true}
+	return p
+}
+
+// Formats without chains dial the 转发端口; the key of the relay is not there.
+func TestChainForward(t *testing.T) {
+	for _, target := range []string{TargetShadowrocket, TargetQuanX, TargetLinks} {
+		body, _, warns, err := Render(withFwd(chainProfile(true)), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(body)
+		if target == TargetLinks {
+			b, _ := base64.StdEncoding.DecodeString(s)
+			s = string(b)
+			if !strings.Contains(s, "trojan://pw1@8.8.4.4:20010?sni=t.example.com#") || !strings.Contains(s, "hysteria2://pw2@8.8.4.4:20011") || strings.Contains(s, "t.example.com:443") {
+				t.Errorf("links:\n%s", s)
+			}
+		}
+		if target == TargetQuanX && (!strings.Contains(s, "trojan=8.8.4.4:20010") || !strings.Contains(s, "tls-host=t.example.com") || strings.Contains(s, "t.example.com:443")) {
+			t.Errorf("quanx:\n%s", s)
+		}
+		if proxyWarn(warns, "东京 · Trojan", "中转") || proxyWarn(warns, "大阪 · Hy2", "中转") {
+			t.Errorf("%s: %+v", target, warns)
+		}
+		if strings.Contains(s, "9.9.9.9") || strings.Contains(s, "dXNlcmtl") {
+			t.Errorf("%s has the relay:\n%s", target, s)
+		}
+	}
+	// no port: direct, and the reason (ShadowTLS has no link, so: quanx skips it; links say it)
+	p := withFwd(chainProfile(true))
+	p.Proxies[0].Fwd = &Fwd{NoPort: true}
+	if _, _, warns, _ := Render(p, TargetQuanX); !proxyWarn(warns, "东京 · Trojan", "没有空闲端口转发这个节点") {
+		t.Errorf("%+v", warns)
+	}
+}
+
+// Clash and sing-box keep the chain, but take the 转发端口 for what the relay
+// cannot carry for them, and while it is not ready.
+func TestChainForwardClash(t *testing.T) {
+	m, _, warns := renderChainDoc(t, withFwd(chainProfile(true)))
+	if m["东京 · Trojan"]["dialer-proxy"] != "中转 · 香港" || m["东京 · Trojan"]["server"] != "t.example.com" {
+		t.Errorf("trojan: %+v", m["东京 · Trojan"])
+	}
+	if hy := m["大阪 · Hy2"]; hy["dialer-proxy"] != nil || hy["server"] != "8.8.4.4" || hy["port"] != 20011 || proxyWarn(warns, "大阪 · Hy2", "") {
+		t.Errorf("hy2 at a name: %+v %+v", hy, warns)
+	}
+	m, _, warns = renderChainDoc(t, withFwd(chainProfile(false)))
+	if tr := m["东京 · Trojan"]; tr["dialer-proxy"] != nil || tr["server"] != "8.8.4.4" || proxyWarn(warns, "东京 · Trojan", "") {
+		t.Errorf("relay not ready: %+v %+v", tr, warns)
+	}
+	if !proxyWarn(warns, "大阪 · STLS", "还没有准备好") {
+		t.Errorf("no forward for ShadowTLS: %+v", warns)
+	}
+	body, _, warns, err := Render(withFwd(chainProfile(true)), TargetSingBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		Outbounds []map[string]any `json:"outbounds"`
+	}
+	json.Unmarshal(body, &d)
+	for _, o := range d.Outbounds {
+		if o["tag"] == "大阪 · Hy2" && (o["server"] != "jp.example.com" || o["detour"] != "中转 · 香港") { // sing-box lets the relay look it up
+			t.Errorf("sing-box hy2: %+v", o)
+		}
+		if o["tag"] == "东京 · Trojan" && o["detour"] != "中转 · 香港" {
+			t.Errorf("sing-box trojan: %+v", o)
+		}
+	}
+	if proxyWarn(warns, "大阪 · Hy2", "") {
+		t.Errorf("%+v", warns)
+	}
+	singBoxCheck(t, body)
 }

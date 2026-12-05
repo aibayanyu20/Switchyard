@@ -98,6 +98,9 @@ func (s *Server) serverOptionsP(ctx context.Context, rl model.Relay, persist boo
 		return opts, err
 	}
 	opts.Hop = hop
+	if opts.Fwd, err = s.hopForwards(ctx, rl); err != nil {
+		return opts, err
+	}
 	if !rl.IsExit() {
 		return opts, nil
 	}
@@ -194,6 +197,41 @@ func (s *Server) hopUsers(ctx context.Context, rl model.Relay, persist bool) ([]
 	return out, nil
 }
 
+// hopForwards are the 转发端口 rl needs, with the ports of its last deploy
+// (or of the one before that left them out: SubFwdKept): one per inbound of
+// every exit server whose nodes go through rl and that an active subscriber
+// may use.
+func (s *Server) hopForwards(ctx context.Context, rl model.Relay) ([]relay.HopFwd, error) {
+	if !rl.RoleRelay {
+		return nil, nil
+	}
+	servers, err := s.st.ListRelays(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var exits []model.Relay
+	for _, r := range servers {
+		if r.IsExit() && r.ViaRelayID != nil && *r.ViaRelayID == rl.ID && r.ID != rl.ID && r.Enabled && r.DeployedAt != nil {
+			exits = append(exits, r)
+		}
+	}
+	if len(exits) == 0 {
+		return nil, nil
+	}
+	subs, err := s.st.ListSubscribers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	var want []relay.HopFwd
+	for _, r := range exits { // in id order
+		if slices.ContainsFunc(subs, func(x model.Subscriber) bool { return x.Active(now) && x.UsesServer(r.ID) }) {
+			want = append(want, relay.ExitForwards(r)...)
+		}
+	}
+	return relay.WithFwdPorts(rl, want), nil
+}
+
 func (s *Server) serverOptions(ctx context.Context, rl model.Relay) (relay.ServerOptions, error) {
 	return s.serverOptionsP(ctx, rl, true)
 }
@@ -208,12 +246,12 @@ func (s *Server) pendingDeployOf(ctx context.Context, r model.Relay) bool {
 		return true
 	}
 	if r.DeployedHash == "" {
-		return r.DeployedAt != nil && len(opts.Hop) > 0 // a relay deployed before there were hashes
+		return r.DeployedAt != nil && (len(opts.Hop) > 0 || len(opts.Fwd) > 0) // a relay deployed before there were hashes
 	}
 	if r.DeployedHash == relay.SpecHash(r) {
 		// Deployed without subscribers; the statistics switch alone does not
 		// make such a server pending.
-		return len(opts.Users) > 0 || len(opts.Hop) > 0
+		return len(opts.Users) > 0 || len(opts.Hop) > 0 || len(opts.Fwd) > 0
 	}
 	return r.DeployedHash != relay.FullHash(r, opts)
 }
@@ -243,6 +281,19 @@ type subscriberView struct {
 	// ViaDirect: how many of ViaNodes stay direct in a client (key: target)
 	// that chains the others.
 	ViaDirect map[string]int `json:"viaDirect"`
+	// ViaFwdReady: how many of ViaNodes clients without chains (Quantumult X,
+	// Shadowrocket, links) dial at a 转发端口 of the relay.
+	ViaFwdReady int `json:"viaFwdReady"`
+	// ViaFwdPending: the relays that have not got the 转发端口 of some of
+	// them yet; ViaFwdNoPort: NAT machines without a free port for some.
+	ViaFwdPending []string `json:"viaFwdPending"`
+	ViaFwdNoPort  []string `json:"viaFwdNoPort"`
+	// ViaKeepDirect (v0.29): how many of ViaNodes also come as a direct twin
+	// (保留直连节点), to pick by hand. Not a fallback: no warning.
+	ViaKeepDirect int `json:"viaKeepDirect"`
+	// ViaKeepDirectFwd: those of ViaKeepDirect that clients without chains
+	// get as well: they list a twin only next to a node at a 转发端口.
+	ViaKeepDirectFwd int `json:"viaKeepDirectFwd"`
 }
 
 // subBase is the public base URL of the subscription port.
@@ -300,7 +351,10 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 		return nil, err
 	}
 	pending, noPort := map[int64]string{}, map[int64]string{}
+	byID, relayPending := map[int64]model.Relay{}, map[int64]bool{}
 	for _, rl := range rls {
+		byID[rl.ID] = rl
+		relayPending[rl.ID] = s.hopPending(ctx, rl)
 		if s.hopNoPort(ctx, rl) {
 			noPort[rl.ID] = rl.Name
 		} else if rl.RoleRelay && (!relay.HopReady(rl) || s.hopPending(ctx, rl)) {
@@ -310,7 +364,8 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 	base := s.subBase(st, r)
 	out := make([]subscriberView, 0, len(subs))
 	for _, x := range subs {
-		v := subscriberView{Subscriber: x, Active: x.Active(s.now()), ViaPending: []string{}, ViaNoPort: []string{}, ViaDirect: map[string]int{}}
+		v := subscriberView{Subscriber: x, Active: x.Active(s.now()), ViaPending: []string{}, ViaNoPort: []string{}, ViaDirect: map[string]int{},
+			ViaFwdPending: []string{}, ViaFwdNoPort: []string{}}
 		v.Token = s.subToken(x)
 		if v.Token != "" {
 			v.URLs = subURLs(base, v.Token)
@@ -326,13 +381,37 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 					continue
 				}
 				n := v.ViaNodes
+				via := byID[*rl.ViaRelayID]
+				addName := func(l *[]string) {
+					if !slices.Contains(*l, via.Name) {
+						*l = append(*l, via.Name)
+					}
+				}
 				for _, sp := range rl.Inbounds {
 					if !relay.MultiUser(sp) {
 						continue
 					}
 					v.ViaNodes++
+					if rl.KeepDirect {
+						v.ViaKeepDirect++
+					}
+					want := relay.HopFwd{Exit: rl.ID, Key: sp.Key, Host: strings.ToLower(rl.DialAddress()), DestPort: rl.PublicPort(sp.Port)}
+					_, _, fwd := relay.FwdEndpoint(via, want)
+					switch {
+					case fwd:
+						v.ViaFwdReady++
+						if rl.KeepDirect {
+							v.ViaKeepDirectFwd++
+						}
+					case sp.Protocol == "shadowtls": // no client without chains has it
+					case !v.Active: // forwards are for active subscribers: it comes back (with its port) with them
+					case relay.FwdNoPort(via, want) && !relayPending[via.ID]:
+						addName(&v.ViaFwdNoPort)
+					default:
+						addName(&v.ViaFwdPending)
+					}
 					for _, t := range []string{subscribe.TargetClash, subscribe.TargetSingBox} {
-						if subscribe.LooksUpItself(sp.Protocol, rl.DialAddress(), t) {
+						if !fwd && subscribe.LooksUpItself(sp.Protocol, rl.DialAddress(), t) {
 							v.ViaDirect[t]++
 						}
 					}
@@ -396,6 +475,7 @@ type subscriberBody struct {
 	IncludeExternal *bool    `json:"includeExternal"`
 	AllServers      *bool    `json:"allServers"`
 	ServerIDs       *[]int64 `json:"serverIds"`
+	IPv6Proxy       *bool    `json:"ipv6Proxy"`
 }
 
 func (b subscriberBody) apply(x *model.Subscriber) []string {
@@ -451,6 +531,9 @@ func (b subscriberBody) apply(x *model.Subscriber) []string {
 	}
 	if b.AllServers != nil {
 		x.AllServers = *b.AllServers
+	}
+	if b.IPv6Proxy != nil {
+		x.IPv6Proxy = *b.IPv6Proxy
 	}
 	if b.ServerIDs != nil {
 		x.ServerIDs = append([]int64{}, (*b.ServerIDs)...)

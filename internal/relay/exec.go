@@ -97,6 +97,13 @@ type Dialer interface {
 	Dial(ctx context.Context, t Target, c Credentials, wantFP string) (ex Executor, fingerprint string, err error)
 }
 
+// PlainDialer is implemented by dialers that can log in without the
+// privilege check of Dial (for commands that need no root, such as the
+// 实时状态 stream). The executor's Run must then not be asked for root.
+type PlainDialer interface {
+	DialPlain(ctx context.Context, t Target, c Credentials, wantFP string) (ex Executor, fingerprint string, err error)
+}
+
 // shq single-quotes s for sh.
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 

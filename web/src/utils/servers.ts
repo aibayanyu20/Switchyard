@@ -499,3 +499,40 @@ export function legacyDownloadUrl(l: Pick<LegacyInstall, 'domain' | 'downloadDir
   const dir = l?.downloadDir?.split('/').filter(Boolean).pop()
   return l?.domain && dir ? `http://${l.domain}/${dir}/` : ''
 }
+
+// ---- v0.29 转发端口 ----
+
+export interface SubForwardRow {
+  /** fwd-<exit>-<key> (mirrors relay.FwdTag) */
+  tag: string
+  /** local port on the relay; 0 = no free port was left */
+  port: number
+  /** the port clients dial (the same one unless NAT) */
+  publicPort: number
+  /** 「东京 · VLESS Reality」 */
+  label: string
+}
+
+/** The 转发端口 of relay r, for its detail page; server looks up the exit servers. */
+export function subForwardRows(
+  r: Pick<Relay, 'subFwd' | 'natPorts'>,
+  server: (id: number) => Pick<Relay, 'name' | 'inbounds'> | undefined,
+): SubForwardRow[] {
+  return (r.subFwd ?? []).map((f) => {
+    const exit = server(f.exit)
+    const inbound = exit?.inbounds?.find(i => i.key === f.key)
+    return {
+      tag: `fwd-${f.exit}-${f.key}`,
+      port: f.port,
+      publicPort: f.port ? (r.natPorts?.find(p => p.local === f.port)?.public ?? f.port) : 0,
+      label: `${exit?.name ?? `服务器 ${f.exit}`} · ${inbound?.label || f.key}`,
+    }
+  })
+}
+
+/** the text under 「订阅里同时保留直连节点」 (保留直连节点, v0.29) of an exit behind a relay */
+export function keepDirectHint(s: Pick<Relay, 'keepDirect'>): string {
+  if (s.keepDirect ?? true)
+    return '除了经由中转的节点，订阅里再给一个直接连这台服务器的节点，名字后面带「直连」。在不需要中转的地方可以手动选它；自动选择仍然只用经由中转的节点。改了之后让订阅用户更新订阅即可，不用重新部署。'
+  return '订阅里只有经由中转的节点。打开后，会再给一个直接连这台服务器的节点（名字后面带「直连」），在不需要中转的地方可以手动选它。'
+}

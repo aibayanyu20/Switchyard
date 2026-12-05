@@ -5,11 +5,12 @@ import { subscribersApi } from '@/api'
 import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { feedback } from '@/utils/feedback'
-import { subscriberFormDirty, subscriberFormInput, subscriberFormProblems, subscriberFormState } from '@/utils/subscriberForm'
+import { ipv6ProxyHint, subscriberFormDirty, subscriberFormInput, subscriberFormProblems, subscriberFormState } from '@/utils/subscriberForm'
 import { isExitServer } from '@/utils/servers'
 
 /**
- * v0.18 新建 / 编辑订阅用户 form (name, note, 规则方案, servers, quota + reset day, expiry, 外部订阅节点).
+ * v0.18 新建 / 编辑订阅用户 form (name, note, 规则方案, servers, quota + reset day, expiry, 外部订阅节点,
+ * v0.29 我的网络有 IPv6).
  * No buttons of its own: the container (SubscriberEditModal footer / SubscriberDrawer edit mode)
  * calls the exposed submit(). The form is filled from `subscriber` when mounted / when the id changes.
  */
@@ -50,6 +51,7 @@ const resetOptions = [
 ]
 
 const problems = computed(() => subscriberFormProblems(form))
+const ipv6Hint = computed(() => ipv6ProxyHint(form.ipv6Proxy))
 const dirty = computed(() => subscriberFormDirty(form, props.subscriber, store.profiles[0]?.id))
 
 function onDate(_d: unknown, s: string | string[] | null) {
@@ -141,6 +143,17 @@ defineExpose({ submit, reset, saving, dirty })
       <a-alert v-if="form.includeExternal" type="warning" show-icon class="mt-2" title="机场一般不允许把订阅分享给别人，被发现可能会封号。请确认对方是你自己或家人。" />
       <div v-else class="text-caption text-sy-faint mt-1">
         默认关闭：这个人只拿到你自己服务器的节点
+      </div>
+    </a-form-item>
+
+    <a-form-item>
+      <label class="sy-row cursor-pointer">
+        <a-switch v-model:checked="form.ipv6Proxy" size="small" />
+        <span class="text-body-sm">我的网络有 IPv6（IPv6 也走代理）</span>
+      </label>
+      <a-alert v-if="form.ipv6Proxy" :type="ipv6Hint.type" show-icon class="mt-2" :title="ipv6Hint.text" />
+      <div v-else class="text-caption text-sy-faint mt-1">
+        {{ ipv6Hint.text }}
       </div>
     </a-form-item>
 

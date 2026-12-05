@@ -317,6 +317,8 @@ type DeployResult struct {
 	DelayMs        int    `json:"delayMs"`
 	// SubBlocked: the 订阅中转 port cannot be reached from here.
 	SubBlocked bool `json:"subBlocked"`
+	// FwdBlocked are the 转发端口 (local) that cannot be reached from here.
+	FwdBlocked []int `json:"fwdBlocked,omitempty"`
 	// v0.9 servers: one entry per exit inbound (empty for relay-only).
 	Inbounds []InboundResult `json:"inbounds"`
 	// Spec is what was deployed (ports after re-picking); not in JSON.
@@ -423,6 +425,8 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	res := DeployResult{DelayMs: -1, Inbounds: []InboundResult{}}
 	r := req.Relay
+	r.RoleRelay = true // a record without exit inbounds is a relay
+	r.SubFwd = req.Options.Fwd
 	run.AddSecrets(append(req.Credentials.Secrets(), r.Key, r.SubKey)...)
 	run.AddSecrets(req.Options.Secrets()...)
 	if req.ListenPort < 1024 || req.ListenPort > 65535 {
@@ -461,8 +465,24 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 		found := false
 		cur := r
 		cur.ListenPort = port
+		ranged := !r.IsNAT() && HasPortRange(r)
+		var inRange []int // 放行的端口区间: free ones of it
+		if ranged {
+			used := usedPorts(cur)
+			for _, c := range portCands(r, 0) {
+				if !used[c] && !subUses(r, c) {
+					inRange = append(inRange, c)
+				}
+			}
+		}
 		for range 5 {
 			cand := RandomPort()
+			if ranged {
+				if len(inRange) == 0 {
+					break
+				}
+				cand, inRange = inRange[0], inRange[1:]
+			}
 			if r.IsNAT() {
 				if cand = nextNATPort(cur); cand == 0 {
 					break
@@ -491,9 +511,16 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	if err != nil {
 		return res, err
 	}
+	fwdMsgs, err := repickFwdPorts(ctx, ex, &r, pr)
+	if err != nil {
+		return res, err
+	}
+	subMsgs = append(subMsgs, fwdMsgs...)
+	opts := req.Options
+	opts.Fwd = r.SubFwd
 	ports := strconv.Itoa(port) // what to open
-	if r.SubPort > 0 {
-		ports += "、" + strconv.Itoa(r.SubPort)
+	for _, p := range subPorts(r) {
+		ports += "、" + strconv.Itoa(p.Port)
 	}
 	for _, w := range pr.Warnings {
 		if w.Code == CodePortBusy {
@@ -541,7 +568,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	// --- config
 	run.Begin(StepConfig, "正在写入配置")
 	cfg, err := BuildServerConfigOpts(model.Relay{RoleRelay: true, ListenPort: port, Key: r.Key, SubPort: r.SubPort, SubKey: r.SubKey},
-		model.ServerSecrets{}, pr.IPv6, req.Options)
+		model.ServerSecrets{}, pr.IPv6, opts)
 	if err != nil {
 		return res, newErr(CodeInternal, "生成配置失败：%s", err.Error())
 	}
@@ -587,7 +614,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 		run.End(StepFirewall, StepSkipped, fmt.Sprintf("已跳过：你选择自己处理防火墙，请放行 TCP+UDP 端口 %s", ports)+closed)
 	case pr.Firewall == "ufw" || pr.Firewall == "firewalld":
 		script := firewallScript(pr.Firewall, port)
-		if r.SubPort > 0 {
+		if len(subPorts(r)) > 0 {
 			script = firewallSetScript(pr.Firewall, append([]PortL4{{Port: port, TCP: true, UDP: true}}, subPorts(r)...))
 		}
 		_, errOut, code, err := runRoot(ctx, ex, script, nil, stepTimeout)
@@ -613,7 +640,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	run.End(StepNodes, StepSkipped, "只做中转，不生成节点")
 	res.Spec = r
 	res.Spec.ListenPort = port
-	res.ConfigHash = FullHash(res.Spec, req.Options)
+	res.ConfigHash = FullHash(res.Spec, opts)
 
 	// --- verify (a): TCP from the control plane
 	run.Begin(StepVerify, "正在从本机连接中转端口")
@@ -633,6 +660,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	if sp := r.SubPort; sp > 0 {
 		res.SubBlocked = dialTCP(net.JoinHostPort(r.DialAddress(), strconv.Itoa(r.PublicPort(sp))), tcpVerifyWait) != nil
 	}
+	res.FwdBlocked = fwdBlocked(r, dialTCP)
 	if err := dialTCP(addr, tcpVerifyWait); err != nil {
 		run.SetResult(res)
 		if r.IsNAT() || r.SSHViaID != nil {
@@ -640,7 +668,7 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 				Hint: OpenPortsHint(res.Spec)}
 		}
 		open := strconv.Itoa(port)
-		if res.SubBlocked {
+		if res.SubBlocked || len(res.FwdBlocked) > 0 {
 			open = ports
 		}
 		return res, &Error{Code: CodeUnreachablePort,
@@ -655,6 +683,9 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	}
 	if res.SubBlocked {
 		st, msg = StepWarn, msg+"；"+SubBlockedHint(res.Spec)
+	}
+	if len(res.FwdBlocked) > 0 {
+		st, msg = StepWarn, msg+"；"+FwdBlockedHint(res.Spec, res.FwdBlocked)
 	}
 	run.End(StepVerify, st, msg)
 	run.SetResult(res)

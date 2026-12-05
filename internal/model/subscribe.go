@@ -35,6 +35,13 @@ type Subscriber struct {
 	LastFetchIP     string     `json:"lastFetchIp"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
+
+	// IPv6Proxy (v0.29, 「我的网络有 IPv6」): Clash and Shadowrocket take
+	// all IPv6 into the TUN and through the rules, for a network that
+	// really has IPv6 (off: IPv6 stays outside the TUN, see
+	// subscribe.Profile.IPv6Proxy).
+	IPv6Proxy bool `json:"ipv6Proxy"`
+
 	// server-side only
 	TokenSealed   []byte `json:"-"`
 	TokenHash     string `json:"-"`
@@ -255,7 +262,7 @@ const (
 // Alert is one reminder on the usage workbench.
 type Alert struct {
 	ID         int64      `json:"id"`
-	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring (v0.11) host_quota (v0.16) push_failed sub_relay_blocked (v0.28)
+	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring (v0.11) host_quota (v0.16) push_failed sub_relay_blocked (v0.28) sub_fwd_blocked (v0.29)
 	Ref        string     `json:"ref"`  // "subscriber:3", "server:2", "ext:1", "host"
 	Level      string     `json:"level"`
 	Message    string     `json:"message"`

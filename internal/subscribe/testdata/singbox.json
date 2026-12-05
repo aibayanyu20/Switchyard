@@ -13,7 +13,8 @@
         "tag": "dns-local",
         "type": "https"
       }
-    ]
+    ],
+    "strategy": "ipv4_only"
   },
   "experimental": {
     "cache_file": {
@@ -182,7 +183,10 @@
   ],
   "route": {
     "auto_detect_interface": true,
-    "default_domain_resolver": "dns-local",
+    "default_domain_resolver": {
+      "server": "dns-local",
+      "strategy": "prefer_ipv4"
+    },
     "final": "机场A",
     "rule_set": [
       {
@@ -203,6 +207,30 @@
       }
     ],
     "rules": [
+      {
+        "action": "reject",
+        "mode": "and",
+        "no_drop": true,
+        "rules": [
+          {
+            "inbound": [
+              "tun-in"
+            ]
+          },
+          {
+            "ip_version": 6
+          },
+          {
+            "invert": true,
+            "port": 53
+          },
+          {
+            "invert": true,
+            "ip_is_private": true
+          }
+        ],
+        "type": "logical"
+      },
       {
         "action": "sniff"
       },

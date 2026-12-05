@@ -1219,6 +1219,20 @@ type HopDest struct {
 	Port int    `json:"port"`
 }
 
+// HopFwd is a 转发端口 of a relay (v0.29): whatever reaches Port on the relay
+// (TCP and UDP) is passed on to Host:DestPort, the address clients dial for
+// inbound Key of exit server Exit. Clients that cannot dial through a relay
+// (Quantumult X, Shadowrocket, share links) get the node of that inbound
+// with the relay's address and this port; the exit still signs the
+// subscriber in, so the relay holds no secret of anybody.
+type HopFwd struct {
+	Exit     int64  `json:"exit"`
+	Key      string `json:"key"`
+	Port     int    `json:"port"` // local port on the relay; 0 = none was free
+	Host     string `json:"host"` // lower case
+	DestPort int    `json:"destPort"`
+}
+
 // Relay is a VPS owned by the user on which Switchyard deploys a sing-box
 // shadowsocks-2022 server over SSH. Nodes with RelayID go through it, and
 // "relay:<id>" may be used as an exit. Key and Credentials never leave the
@@ -1257,6 +1271,10 @@ type Relay struct {
 	ViaRelayID       *int64        `json:"viaRelayId"`       // generated nodes are dialled through this relay (中转 + 出口)
 	FirewallAuto     bool          `json:"firewallAuto"`     // open the ports in ufw/firewalld on deploy
 	ExitAllowPrivate bool          `json:"exitAllowPrivate"` // false: exit inbounds may not reach private/LAN IPs
+	// KeepDirect (v0.29, 保留直连节点): with ViaRelayID, subscriptions also
+	// get each node of this exit as it is, "<name> · 直连", to pick by hand
+	// where no relay is needed. On for new and existing exits.
+	KeepDirect bool `json:"keepDirect"`
 	// ExitDNS (v0.13): resolver the exit uses for destinations, e.g.
 	// "1.1.1.1", "tls://8.8.8.8", "https://1.1.1.1/dns-query". "" = the
 	// server's own system resolver (/etc/resolv.conf).
@@ -1273,8 +1291,22 @@ type Relay struct {
 	// SubPort (v0.28): the local port of the 订阅中转 inbound, where
 	// subscribers with their own keys reach exits that go through this relay
 	// (0 = never deployed). It is kept while nobody needs it.
-	SubPort       int  `json:"subPort"`
-	PendingDeploy bool `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
+	SubPort int `json:"subPort"`
+	// SubFwd (v0.29) are the 转发端口 of the last deploy (always an array in
+	// JSON); the next one keeps their ports where it can.
+	SubFwd []HopFwd `json:"subFwd"`
+	// SubFwdKept are 转发端口 a deploy left out because nobody active needed
+	// them then (a paused subscriber, an exit switched off for a while): a
+	// later deploy gives such a forward its old port back, so the security
+	// group and the clients' nodes stay right. Server-side only; cleared with
+	// SubFwd (uninstall, another host).
+	SubFwdKept []HopFwd `json:"-"`
+	// PortRange (v0.29): 放行的端口区间, the ports the user opened in the
+	// cloud firewall, e.g. "30000-30100, 40000" (normalized; "" = none). The
+	// ports the panel picks itself (转发端口, 订阅中转, new protocols, the
+	// relay port) come from it. Ignored on NAT machines.
+	PortRange     string `json:"portRange"`
+	PendingDeploy bool   `json:"pendingDeploy"` // computed by the API: desired spec differs from the deployed one
 	// Info (v0.11) is the user's own bookkeeping (purchase, expiry,
 	// renewal). It never affects deploys or routing.
 	Info ServerInfo `json:"info"`

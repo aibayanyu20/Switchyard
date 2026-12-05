@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -28,12 +29,19 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	kept := map[string]bool{}
 	hops := r.newHops()
 	for _, p := range r.allProxies() {
-		if m, ok := clashProxy(p, w); ok {
-			if h := hops.of(p, w); h != "" {
-				m["dialer-proxy"] = h
+		q, chain, relayed := hops.way(p, w)
+		if m, ok := clashProxy(q, w); ok {
+			if chain {
+				m["dialer-proxy"] = hops.name(p.Via)
 			}
 			proxies = append(proxies, m)
 			kept[p.Name] = true
+			if d, ok := twin(p); ok && relayed {
+				if m, ok := clashProxy(d, w); ok {
+					proxies = append(proxies, m)
+					kept[d.Name] = true
+				}
+			}
 		}
 	}
 	for _, p := range hops.list {
@@ -55,6 +63,9 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 		for _, p := range r.allProxies() {
 			if kept[p.Name] {
 				all = append(all, p.Name)
+			}
+			if kept[p.Twin] {
+				all = append(all, p.Twin)
 			}
 		}
 		groups = append(groups, map[string]any{"name": "GLOBAL", "type": "select", "proxies": append(all, "DIRECT", "REJECT")})
@@ -102,17 +113,32 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 		{"allow-lan", false},
 		{"mode", "rule"},
 		{"log-level", "info"},
+		// IPv6 stays out of the TUN: mihomo counts a ULA as global, so with
+		// IPv6 on the TUN gets fdfe:dcba:9876::1 and the route ::/0, and a
+		// DIRECT dial to an AAAA address fails after the handshake inside
+		// the TUN already completed — the app never falls back to IPv4
+		// (WeChat pictures on macOS). So dns.ipv6 is off (no AAAA answers:
+		// DIRECT and fake-ip only ever get IPv4) and tun.route-address limits
+		// the IPv6 routes to the fake-ip range; mihomo splits route-address by
+		// family, IPv4 keeps its automatic routes. The top-level ipv6 stays on:
+		// off, mihomo refuses to dial any IPv6 address, the server of a node
+		// at an IPv6-only machine included. No tun.enable: a client that does
+		// not turn TUN on is unaffected. Profile.IPv6Proxy (a network with
+		// real IPv6) drops route-address: all of IPv6 goes through the rules.
 		{"ipv6", true},
 		{"unified-delay", true},
 		{"profile", map[string]any{"store-selected": true}},
 		{"dns", map[string]any{
-			"enable": true, "ipv6": true, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
+			"enable": true, "ipv6": false, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
+			"fake-ip-range6":          clashFakeIP6,
 			"nameserver":              []string{"https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"},
 			"proxy-server-nameserver": []string{"https://doh.pub/dns-query"},
 		}},
-		{"proxies", nonNilList(proxies)},
-		{"proxy-groups", groups},
 	}
+	if !r.p.IPv6Proxy {
+		doc = append(doc, yamlKV{"tun", map[string]any{"route-address": []string{clashFakeIP6}}})
+	}
+	doc = append(doc, yamlKV{"proxies", nonNilList(proxies)}, yamlKV{"proxy-groups", groups})
 	if len(providers) > 0 {
 		doc = append(doc, yamlKV{"rule-providers", providers})
 	}
@@ -250,6 +276,30 @@ func orderedMap(m map[string]any) *yaml.Node {
 	return n
 }
 
+// ipv6Server: p (or its wrapper, which dials the server) is at an IPv6
+// address.
+func ipv6Server(p Proxy) bool {
+	for _, ob := range []json.RawMessage{p.Outbound, p.Wrapper} {
+		var o struct {
+			Server string `json:"server"`
+		}
+		if json.Unmarshal(ob, &o) == nil {
+			if ip := net.ParseIP(strings.Trim(o.Server, "[]")); ip != nil && ip.To4() == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// singBoxTUN6 is the IPv6 address of the sing-box TUN: with it auto_route
+// takes ::/0 too, and the first route rule refuses public IPv6.
+const singBoxTUN6 = "fdfe:dcba:9876::1/126"
+
+// clashFakeIP6 is the fake-ip range for AAAA answers and the only IPv6 range
+// routed into the TUN, for a client that turns IPv6 back on.
+const clashFakeIP6 = "fdfe:dcba:9877::/64"
+
 // ---------------------------------------------------------------------------
 // Shadowrocket (.conf: rules and groups; nodes come from the links subscription)
 // ---------------------------------------------------------------------------
@@ -258,18 +308,28 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s — 由 Switchyard 生成\n", r.p.Name)
 	b.WriteString("# 这是规则配置。节点请另外添加「节点订阅」（同一个订阅地址），两者的节点名一致。\n")
-	b.WriteString("[General]\nbypass-system = true\nipv6 = true\nprefer-ipv6 = false\ndns-server = system\nskip-proxy = 192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localhost,*.local\n")
-	if r.p.RuleSetURL != nil {
-		fmt.Fprintf(&b, "update-url = %s\n", r.ruleSetURL("", "shadowrocket-conf"))
-	}
 	usable := map[string]bool{}
+	v6 := false
 	for _, p := range r.allProxies() {
-		if p.Link != "" {
+		if q, fwd := forwarded(p); q.Link != "" { // the nodes come from the links subscription
 			usable[p.Name] = true
-			noChain(p, w)
+			v6 = v6 || ipv6Server(q)
+			viaWarn(p, w)
+			if d, ok := twin(p); ok && fwd && d.Link != "" {
+				usable[d.Name] = true
+				v6 = v6 || ipv6Server(d)
+			}
 		} else {
 			w.proxy(p.Name, "没有分享链接，Shadowrocket 的节点订阅里不会出现这个节点")
 		}
+	}
+	// IPv6 off as in renderClash, unless a node is at an IPv6 address (it
+	// might not be dialled then) or the network has real IPv6
+	// (Profile.IPv6Proxy: IPv6 then goes through the rules)
+	v6 = v6 || r.p.IPv6Proxy
+	fmt.Fprintf(&b, "[General]\nbypass-system = true\nipv6 = %t\nprefer-ipv6 = false\ndns-server = system\nskip-proxy = 192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,localhost,*.local\n", v6)
+	if r.p.RuleSetURL != nil {
+		fmt.Fprintf(&b, "update-url = %s\n", r.ruleSetURL("", "shadowrocket-conf"))
 	}
 	b.WriteString("\n[Proxy Group]\n")
 	for _, g := range r.groups {
@@ -406,14 +466,21 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	var srv []string
 	kept := map[string]bool{}
 	for _, p := range r.allProxies() {
-		if l, ok := quanxProxy(p, w); ok {
+		q, fwd := forwarded(p)
+		if l, ok := quanxProxy(q, w); ok {
 			if hasLineBreak(l) {
 				w.proxy(p.Name, "节点参数含有换行等控制字符，Quantumult X 配置里已跳过这个节点")
 				continue
 			}
 			srv = append(srv, l)
 			kept[p.Name] = true
-			noChain(p, w)
+			viaWarn(p, w)
+			if d, ok := twin(p); ok && fwd {
+				if l, ok := quanxProxy(d, w); ok && !hasLineBreak(l) {
+					srv = append(srv, l)
+					kept[d.Name] = true
+				}
+			}
 		}
 	}
 	var b strings.Builder
@@ -460,13 +527,17 @@ func renderQuanX(r *resolved, w *warner) []byte {
 
 func renderLinks(r *resolved, w *warner) []byte {
 	var lines []string
-	for _, p := range r.allProxies() {
+	for _, x := range r.allProxies() {
+		p, fwd := forwarded(x)
 		if p.Link == "" {
 			w.proxy(p.Name, "这个节点没有通用分享链接，链接订阅里不包含它")
 			continue
 		}
-		noChain(p, w)
+		viaWarn(x, w)
 		lines = append(lines, renameLink(p.Link, p.Name))
+		if d, ok := twin(x); ok && fwd && d.Link != "" {
+			lines = append(lines, renameLink(d.Link, d.Name))
+		}
 	}
 	return []byte(base64.StdEncoding.EncodeToString([]byte(strings.Join(lines, "\n"))))
 }
@@ -475,12 +546,43 @@ func renderLinks(r *resolved, w *warner) []byte {
 // base64 JSON links carry the name inside; they are left alone).
 func renameLink(link, name string) string {
 	if strings.HasPrefix(link, "vmess://") {
-		return link
+		return renameVMess(link, name)
 	}
 	if i := strings.IndexByte(link, '#'); i >= 0 {
 		link = link[:i]
 	}
 	return link + "#" + fragmentEscape(name)
+}
+
+// renameVMess sets the name ("ps") inside a vmess:// link, whose name lives
+// in its base64 JSON, not in a #fragment. A link it cannot read stays as is.
+func renameVMess(link, name string) string {
+	raw := strings.TrimPrefix(link, "vmess://")
+	var b []byte
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if d, err := enc.DecodeString(raw); err == nil {
+			b = d
+			break
+		}
+	}
+	if b == nil {
+		return link
+	}
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if dec.Decode(&m) != nil {
+		return link
+	}
+	if ps, _ := m["ps"].(string); ps == name {
+		return link
+	}
+	m["ps"] = name
+	out, err := json.Marshal(m)
+	if err != nil {
+		return link
+	}
+	return "vmess://" + base64.StdEncoding.EncodeToString(out)
 }
 
 func fragmentEscape(s string) string {
@@ -512,18 +614,18 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 	// two outbounds share a tag.
 	hops := r.newHops()
 	used := hops.used
-	for _, p := range r.allProxies() {
+	add := func(p Proxy, chain bool) bool {
 		var o map[string]any
 		if err := json.Unmarshal(p.Outbound, &o); err != nil {
 			w.proxy(p.Name, "节点数据无法解析，已跳过")
-			continue
+			return false
 		}
 		o["tag"] = p.Name
 		if len(p.Wrapper) > 0 {
 			var wr map[string]any
 			if err := json.Unmarshal(p.Wrapper, &wr); err != nil {
 				w.proxy(p.Name, "节点数据无法解析，已跳过")
-				continue
+				return false
 			}
 			t := uniqueName(p.Name+" (stls)", used)
 			used[t] = true
@@ -534,11 +636,21 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		} else {
 			outs = append(outs, o)
 		}
-		if h := hops.of(p, w); h != "" {
-			o["detour"] = h
+		if chain {
+			o["detour"] = hops.name(p.Via)
 			delete(o, "domain_resolver") // the relay resolves the server's name
 		}
 		kept[p.Name] = true
+		return true
+	}
+	for _, x := range r.allProxies() {
+		p, chain, relayed := hops.way(x, w)
+		if !add(p, chain) {
+			continue
+		}
+		if d, ok := twin(x); ok && relayed {
+			add(d, false)
+		}
 	}
 	for _, p := range hops.list {
 		var o map[string]any
@@ -578,6 +690,22 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 	all := append(groups, outs...)
 	all = append(all, map[string]any{"type": "direct", "tag": "direct"})
 	rules := []any{
+		// IPv6 to the internet is refused at once (an RST, ICMP for UDP) so
+		// the app falls back to IPv4 at once: the TUN takes all of IPv6
+		// (fdfe:dcba:9876::1/126 below), so on a network with real IPv6
+		// nothing goes out around the proxy, and on a ULA-only one (macOS
+		// at home) a DIRECT dial is never answered after the handshake
+		// (see renderClash). It must come before sniff: a TCP flow is
+		// matched there before the handshake only up to the first sniff.
+		// no_drop: otherwise after 50 rejects in 30s sing-box drops
+		// silently and apps hang. DNS (port 53, hijacked below), the
+		// mixed inbound and private/ULA addresses keep the normal rules.
+		map[string]any{"type": "logical", "mode": "and", "rules": []any{
+			map[string]any{"inbound": []string{"tun-in"}},
+			map[string]any{"ip_version": 6},
+			map[string]any{"port": 53, "invert": true},
+			map[string]any{"ip_is_private": true, "invert": true},
+		}, "action": "reject", "no_drop": true},
 		map[string]any{"action": "sniff"},
 		map[string]any{"protocol": "dns", "action": "hijack-dns"},
 	}
@@ -672,7 +800,10 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 	if !ok || fin == "" {
 		fin = GroupSelect
 	}
-	route := map[string]any{"rules": rules, "final": fin, "auto_detect_interface": true, "default_domain_resolver": "dns-local"}
+	// dns.strategy (ipv4_only, below) is for the apps; the servers of the
+	// nodes may have IPv6 addresses only
+	route := map[string]any{"rules": rules, "final": fin, "auto_detect_interface": true,
+		"default_domain_resolver": map[string]any{"server": "dns-local", "strategy": "prefer_ipv4"}}
 	if r.p.Final == OutBlock || r.p.Final == OutDrop {
 		route["final"] = GroupSelect
 		rules = append(rules, map[string]any{"action": "reject"})
@@ -689,9 +820,12 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 				map[string]any{"type": "https", "tag": "dns-local", "server": "223.5.5.5"},
 			},
 			"final": dnsFinal,
+			// no AAAA answers: apps only reach IPv6 by a literal address, which
+			// the first route rule refuses
+			"strategy": "ipv4_only",
 		},
 		"inbounds": []any{
-			map[string]any{"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}, "auto_route": true, "strict_route": true},
+			map[string]any{"type": "tun", "tag": "tun-in", "address": []string{"172.19.0.1/30", singBoxTUN6}, "auto_route": true, "strict_route": true},
 			map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890},
 		},
 		"outbounds": all,
