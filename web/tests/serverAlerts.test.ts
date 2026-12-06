@@ -171,6 +171,29 @@ test('alerts: 从家里到这台服务器', () => {
   assert.equal(none.text, '这台服务器没有能从家里直接测的 TCP 端口')
 })
 
+test('alerts: v0.31.2 经中转测 (kind via)', () => {
+  const via = (rounds: ServerPingRound[], p: Partial<ServerPing> = {}) => ping(rounds, { kind: 'via', port: 26727, viaRelayId: 4, viaRelayName: '搬瓦工美国加州', ...p })
+  const lost = find(cardAlerts(row({}, { ping: via([round(null, 3, '连接超时')], { error: '连接超时' }) })), 'ping-lost')!
+  assert.equal(lost.level, 'error')
+  assert.equal(lost.title, '经 搬瓦工美国加州 连不上')
+  assert.equal(lost.text, '最近一轮测 TCP 26727 都没有应答：连接超时')
+  assert.equal(find(cardAlerts(row({}, { ping: via([round(371)]) })), 'ping-lost'), undefined)
+  // a skipped round: forwarding not allowed is a setting to fix (warning), no session is a hint
+  const skip = (error: string): ServerPingRound => ({ at: '2026-12-05T10:00:00Z', ms: null, sent: 0, lost: 0, error })
+  const fwd = find(cardAlerts(row({}, { ping: via([skip('中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测')], { ms: null, loss: null }) })), 'ping-skip')!
+  assert.equal(fwd.level, 'warning')
+  assert.equal(fwd.title, '经 搬瓦工美国加州 没测成')
+  assert.match(fwd.text, /AllowTcpForwarding/)
+  const conn = find(cardAlerts(row({}, { ping: via([skip('到中转机的 SSH 连接还没建立，这一轮没测')], { ms: null, loss: null }) })), 'ping-skip')!
+  assert.equal(conn.level, 'info')
+  // never 从家里连不上 for a skipped round
+  assert.equal(find(cardAlerts(row({}, { ping: via([skip('x')]) })), 'ping-lost'), undefined)
+  // kind none because of the 主中转
+  const none = find(cardAlerts(row({}, { ping: { kind: 'none', every: 30, ms: null, loss: null, rounds: [], viaRelayId: 4, viaRelayName: '搬瓦工美国加州', error: '主中转「搬瓦工美国加州」没有保存 SSH 登录（或还没确认主机指纹），没法经它测' } })), 'ping-none')!
+  assert.equal(none.title, '没法经中转测延迟')
+  assert.match(none.text, /没有保存 SSH 登录/)
+})
+
 test('alerts: 本期流量 — 采集失败 (error), 快用完 / 已超出 (warning)', () => {
   const err = find(cardAlerts(row({}, { usage: usage({ lastError: 'ssh: timeout' }) })), 'quota-error')!
   assert.equal(err.level, 'error')

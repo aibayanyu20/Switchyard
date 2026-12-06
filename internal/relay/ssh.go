@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -312,6 +313,10 @@ type sshExecutor struct {
 	sudoPW string
 	done   chan struct{}
 	once   sync.Once
+
+	// opens: direct-tcpip opens (DialTCP) the server has not answered yet,
+	// including ones whose caller gave up (forward.go).
+	opens atomic.Int32
 }
 
 func (e *sshExecutor) keepalive() {

@@ -2120,7 +2120,10 @@ Poll every 3 s while the page is visible.
   "load5": 0.04, "load15": 0.01, "os": "ubuntu", "arch": "amd64"}},
  "ping": {"3": {"kind": "relay", "port": 32001, "every": 30, "ms": 58, "loss": 0,
   "rounds": [{"at": "2026-12-04T09:59:30Z", "ms": 61, "sent": 3, "lost": 0},
-             {"at": "2026-12-04T10:00:00Z", "ms": 58, "sent": 3, "lost": 0}]}}}
+             {"at": "2026-12-04T10:00:00Z", "ms": 58, "sent": 3, "lost": 0}]},
+          "7": {"kind": "via", "port": 26727, "viaRelayId": 3, "viaRelayName": "搬瓦工美国加州",
+  "every": 30, "ms": 371, "loss": 0,
+  "rounds": [{"at": "2026-12-04T10:00:00Z", "ms": 371, "sent": 3, "lost": 0, "relayMs": 62}]}}}
 ```
 
 - Keys are server ids. A server is **absent** when no live data can exist
@@ -2157,6 +2160,34 @@ direct from home, never through a proxy. Nothing runs on the servers.
 whether or not SSH credentials are saved. Disabled and address-less
 servers are absent. What is dialled, first match wins:
 
+0. `kind: "via"` (v0.31.2): an exit (at least one inbound) with a 主中转
+   (`viaRelayId` set) is measured the way its traffic goes, **home → relay → exit**, and never
+   directly from home (such an exit is often not reachable from there at
+   all). Over the SSH connection the 实时状态 session keeps to the relay
+   (no new login, nothing runs on the relay), the relay opens a TCP
+   connection to the exit (SSH `direct-tcpip`, like `ssh -W`) at the
+   exit's address (`serverAddress`, else `host`; a host name is resolved
+   by the relay) : the public port of its first TCP inbound, the place the
+   relay's forwarding points at. The time of one attempt is from the
+   channel-open request to its confirmation = home → relay round trip +
+   the relay's TCP connect to the exit, **including the relay's lookup of
+   a host name** (sshd resolves it on every open, and may pick another IP
+   family than sing-box's domain strategy); the channel is closed at once.
+   Once per relay per round, up to 3 `keepalive@openssh.com` requests on
+   the same connection are timed one after the other: the home → relay leg
+   (`relayMs`, shared by every exit behind that relay). It is the leg of
+   the SSH connection: when the relay's SSH goes through another server
+   (`sshViaId`) or uses another address than its nodes, both the leg and
+   the total include that path. Extra relays (`viaExtraIds`) are not
+   measured. A server that is also a deployed relay (relay role,
+   `listenPort` > 0) keeps `kind: "relay"` (its relay port is what chains
+   through it dial), and a server without inbounds is no exit: rules 1–4
+   apply to both whatever `viaRelayId` says. Requirements, else `kind: "none"` with `error` (and
+   `viaRelayId` / `viaRelayName`): the relay exists, is enabled, deployed
+   with the relay role, has saved SSH credentials and a trusted host key;
+   the exit is deployed and has a TCP inbound. The private-address rule of
+   4. does not apply (the relay dials the address, not home). Exits
+   without a 主中转 are unchanged.
 1. `kind: "relay"`: a deployed relay (relay role, `listenPort` > 0,
    `deployedAt` set) → the address above : the public relay port (NAT
    mapping honoured). This is the port home devices dial via this relay.
@@ -2183,7 +2214,24 @@ servers are absent. What is dialled, first match wins:
 
 Schedule: one round every 30 s, 3 attempts per round (ssh: 1), 300 ms apart,
 2 s timeout per attempt, at most 8 servers at once; a host name is resolved
-once per round (first IPv4, else IPv6; not part of the time). Rounds run
+once per round (first IPv4, else IPv6; not part of the time). `via`: the
+keepalive and the channel open have 2 s each; the exits behind one relay
+are queued per relay: at most 2 channels through one relay at once, and an
+exit holds one of the 8 shared slots only while it dials (waiting for the
+relay never delays the other servers). When the relay's session is still
+connecting (the page was just opened) the relay's exits wait up to 8 s
+for it, once per round; without a live session their rounds are
+**skipped** (`sent: 0`, `error` 「到中转机的 SSH 连接还没建立，这一轮没测」 or
+「这一轮没测，连不上中转机：<the session's error>」), never dialled from home.
+The first timeout ends an exit's round (`sent` = the attempts made, 1–3):
+the relay's sshd keeps a timed-out open pending until its own connect
+gives up (minutes), and at most 12 such pending opens per relay are
+allowed (beyond that a round is skipped:
+「中转机上还有好几个之前的测试连接没结束（出口一直不回应），这一轮没测」).
+When the session ends during a round (the lease ended, a restart or a
+reconnect closed the connection), the attempts it broke are not counted;
+with none left the round is skipped
+(「到中转机的 SSH 连接刚断开（离开了「我的服务器」或正在重连），这一轮没测」). Rounds run
 only while the 实时状态 lease is live (the same `?live=1` lease above:
 45 s plus 60 s grace); the first one ≤ 2 s after the page opens. A plain
 GET without `live=1` still returns the stored rounds. The last 30 rounds (15 min) are
@@ -2192,19 +2240,39 @@ over.
 
 - `kind`, `port` (the dialled public port; omitted for `none`), `every`
   (seconds between rounds, 30).
+- `viaRelayId`, `viaRelayName` (v0.31.2, omitted otherwise): `kind: "via"`
+  the 主中转 measured through; `kind: "none"` the 主中转 that is why nothing
+  is measured (`viaRelayName` omitted when it no longer exists).
 - `ms`: the **last** round's median of the answered attempts, integer ≥ 1;
   `null` when the last round got no answer or there is no round yet.
 - `loss`: percent with one decimal, Σ`lost` / Σ`sent` × 100 over the
-  returned `rounds`; `null` when `rounds` is empty.
+  returned `rounds`; `null` when `rounds` is empty or every round was
+  skipped (Σ`sent` = 0).
 - `rounds`: oldest first, at most 30, only those of the last 30 × `every`
   (data from an earlier visit does not show as recent); always an array.
-  Each `{at, ms, sent, lost, error?}`: `at` RFC 3339 UTC (round start),
-  `ms` integer or `null` (none answered), `sent` 3 (ssh 1), `lost` 0…`sent`.
+  Each `{at, ms, sent, lost, error?, relayMs?}`: `at` RFC 3339 UTC (round
+  start), `ms` integer or `null` (none answered), `sent` 3 (ssh 1; `via`
+  1–3, see above; 0 = the round was skipped, `via` only, `error` says
+  why, `ms` null), `lost` 0…`sent`. `relayMs` (`via` only, omitted when
+  unknown): median of the relay's keepalives that round, the home → relay
+  part of `ms`; relay → exit ≈ `ms` − `relayMs`. Both are medians of
+  different requests, so `relayMs` can come out ≥ `ms` on a fast path (the
+  UI then shows 「中转到出口 <1 ms」).
 - `error` (round and entry; omitted when empty): 「连接超时」, 「连接被重置」,
   「网络不可达」, 「域名解析失败」, 「连接失败」 (anything else), or
   「端口没有程序在监听（网络是通的）」: a refused connection counts as
   **answered** (the path works, its time is used). On the entry: the last
-  round's `error`, or the reason of `kind: "none"`.
+  round's `error`, or the reason of `kind: "none"`. `via` adds
+  「中转机没有应答（家里到中转这一段不通）」 (the relay's keepalive got no reply:
+  every exit behind it gets `sent: 1, lost: 1`, no channel opened; the UI
+  does not count this as the exit being 离线) and, as a skipped round (`sent: 0`, not loss),
+  「中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测」 (the relay's sshd
+  refused the channel: administratively prohibited; sshd applies a changed
+  `AllowTcpForwarding` only to new logins, so it shows / clears after the
+  status session reconnects, e.g. when 我的服务器 is opened again) and the
+  skipped-round texts above; the other texts are
+  the relay's own connect result (refused at the exit is answered, a
+  timeout is lost).
 - Colour thresholds are the UI's (Go returns raw numbers).
 
 ### Endpoints (canonical prefix; `/api/relays/*` are aliases)

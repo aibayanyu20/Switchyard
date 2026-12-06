@@ -261,6 +261,7 @@ func New(opts Options) *Server {
 		srv.lists = ls
 	}
 	srv.jobs.OnDone = srv.jobDone
+	srv.ping.fwd = srv.stat.forwarder // 经中转测延迟 uses the 实时状态 sessions
 	srv.activityFastEvery = activityFastInterval
 	srv.activityFastLease = activityFastLeaseTime
 	srv.actKick = make(chan struct{}, 1)

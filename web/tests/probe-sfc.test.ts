@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { PING_TIP_NOWRAP_MAX } from '../src/utils/probeDashboard.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8')
@@ -122,7 +123,37 @@ test('r12: table actions on one line, tick tooltip wraps between parts only', ()
   assert.match(style(t), /\.sy-st-acts \{[^}]*white-space: nowrap/)
   const ps = read('src/components/servers/PingStrip.vue')
   assert.match(ps, /tipText\.value\.split\(' · '\)/)
-  assert.match(ps, /whiteSpace: 'nowrap'/)
+  // short parts never wrap inside (v0.31.2: long reasons may, see below)
+  assert.match(ps, /\? 'normal' : 'nowrap'/)
+})
+
+test('v0.31.2 fix: a tooltip part longer than one line wraps inside the 340 px box', () => {
+  const ps = read('src/components/servers/PingStrip.vue')
+  assert.match(ps, /maxWidth: '340px'/)
+  assert.match(ps, /maxWidth: '100%', whiteSpace: tipWraps\(part\) \? 'normal' : 'nowrap', overflowWrap: 'anywhere'/)
+  assert.match(ps, /return part\.length > PING_TIP_NOWRAP_MAX/)
+  // short parts (连接超时, 58 ms, 丢包 0/3, 家里到中转 160 ms) stay on one line; the AllowTcpForwarding reason wraps
+  assert.ok('家里到中转 160 ms'.length <= PING_TIP_NOWRAP_MAX)
+  assert.ok('中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测'.length > PING_TIP_NOWRAP_MAX)
+  // the help: phones have no mouse, and whose SSH connection is borrowed is said
+  assert.match(ps, /手机上点一下竖条/)
+  assert.match(ps, /面板借用自己和「\$\{name\}」之间/)
+  assert.match(ps, /解析域名的时间/)
+})
+
+test('v0.31.2: the strip names the relay for kind via on one fixed line', () => {
+  const ps = read('src/components/servers/PingStrip.vue')
+  assert.match(ps, /const path = computed\(\(\) => pingPathLabel\(props\.ping\)\)/)
+  assert.match(ps, /<span v-if="path" class="sy-ps-path[^"]*" :title="path">\{\{ path \}\}<\/span>/)
+  assert.match(style(ps), /\.sy-ps-path \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/)
+  // the help explains the path; a skipped round reads 没测成, not 无应答
+  assert.match(ps, /p\.kind === 'via'/)
+  assert.match(ps, /家里 → \$\{name\} → 这台/)
+  assert.match(ps, /return '没测成'/)
+  // the table: the relay in the inline numbers' title
+  assert.match(ps, /:title="ping\.kind === 'via' \? path : undefined"/)
+  const card = read('src/components/servers/ServerCard.vue')
+  assert.match(card, /'没法经中转测'/)
 })
 
 test('r13: the card body renders no message lines; they are behind the alert icon', () => {

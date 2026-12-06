@@ -4,7 +4,7 @@
 
 import type { Relay, ServerPing, UsageServerRow } from '../api/types.ts'
 import type { ProbeState } from './serverStatus.ts'
-import { expiryBox, highLoad, pingAllLost, pingPortLabel, quotaMeter, quotaNearlyFull } from './probeDashboard.ts'
+import { expiryBox, highLoad, pingAllLost, pingPortLabel, pingSkipped, pingViaName, quotaMeter, quotaNearlyFull } from './probeDashboard.ts'
 import { serverDeployLabel } from './serverDetail.ts'
 
 export type AlertLevel = 'error' | 'warning' | 'info'
@@ -43,9 +43,9 @@ const INFO = { kind: 'info', label: '购买与到期' } as const
 
 /**
  * Every message of one server, most severe first (error > warning > info, then the order below).
- * error: 卸载失败 / 部署失败 / 连不上 / 已离线 / 从家里连不上 / 采集失败 / 已过期;
- * warning: 有改动未部署 / 检测提醒 / 负载高 / 流量快用完 / 即将到期 (≤ 7 天, 没开自动续费);
- * info: 未部署, 没有实时状态 (停用 / 没存 SSH 凭据 / 没信任指纹), 没法从家里测, 其他状态说明.
+ * error: 卸载失败 / 部署失败 / 连不上 / 已离线 / 从家里连不上 (经中转测的: 经 <中转> 连不上) / 采集失败 / 已过期;
+ * warning: 有改动未部署 / 检测提醒 / 负载高 / 中转机不许转发 (AllowTcpForwarding) / 流量快用完 / 即将到期 (≤ 7 天, 没开自动续费);
+ * info: 未部署, 没有实时状态 (停用 / 没存 SSH 凭据 / 没信任指纹), 没法从家里测 / 没法经中转测, 经中转这一轮没测成, 其他状态说明.
  * While a job runs the deploy messages wait (the job line says what happens). Each action shows
  * once: on the most severe message that has it.
  */
@@ -106,14 +106,23 @@ export function cardAlerts(i: AlertInput): ServerAlert[] {
   // ---- 从家里到这台服务器 ----
   const pg = i.ping
   if (pg) {
+    const last = pg.rounds.at(-1)
     if (pg.kind === 'none') {
-      out.push({ key: 'ping-none', level: 'info', title: '没法从家里测延迟', text: pg.error || '没有可以从家里直接测的端口', sig: pg.error ?? '' })
+      // an exit with a 主中转 is never measured from home: say it is the relay path that cannot be measured
+      out.push({ key: 'ping-none', level: 'info', title: pg.viaRelayId ? '没法经中转测延迟' : '没法从家里测延迟', text: pg.error || '没有可以从家里直接测的端口', sig: pg.error ?? '' })
     }
-    else if (pingAllLost(pg.rounds.at(-1))) {
+    else if (pingSkipped(last)) {
+      // kind via: no connection to the relay this round, or its sshd does not allow forwarding (a setting to fix)
+      const why = last?.error || pg.error || '这一轮没测'
+      const fix = /AllowTcpForwarding/.test(why)
+      out.push({ key: 'ping-skip', level: fix ? 'warning' : 'info', title: `经 ${pingViaName(pg)} 没测成`, text: why, sig: why })
+    }
+    else if (pingAllLost(last)) {
       const port = pingPortLabel(pg)
-      const why = pg.error || pg.rounds.at(-1)?.error || ''
+      const why = pg.error || last?.error || ''
+      const title = pg.kind === 'via' ? `经 ${pingViaName(pg)} 连不上` : '从家里连不上'
       // the reason changes from round to round (连接超时 / 连接失败): not a new message, the key alone
-      out.push({ key: 'ping-lost', level: 'error', title: '从家里连不上', text: `${port ? `最近一轮测 ${port} ` : '最近一轮'}都没有应答${why ? `：${why}` : ''}` })
+      out.push({ key: 'ping-lost', level: 'error', title, text: `${port ? `最近一轮测 ${port} ` : '最近一轮'}都没有应答${why ? `：${why}` : ''}` })
     }
   }
 

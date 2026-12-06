@@ -2404,20 +2404,27 @@ export interface ServerLiveStatus {
  * the first TCP exit port of a deployed exit, the SSH port (when not logged in through another
  * server), or nothing (`error` says why).
  */
-export type ServerPingKind = 'relay' | 'inbound' | 'ssh' | 'none'
+/** via (v0.31.2): an exit with a 主中转, measured home → relay → exit over the relay's SSH connection */
+export type ServerPingKind = 'relay' | 'inbound' | 'ssh' | 'via' | 'none'
 
 export interface ServerPingRound {
   at: string
   /** median ms of the answered attempts; null = none answered */
   ms: number | null
+  /** 0 = the round was skipped (kind via: no connection to the relay, forwarding not allowed); `error` says why */
   sent: number
   lost: number
   error?: string
+  /** kind via: the home → relay part of `ms` (SSH keepalive round trip); absent when unknown */
+  relayMs?: number
 }
 
 export interface ServerPing {
   kind: ServerPingKind
   port?: number
+  /** kind via: the 主中转 measured through; kind none: the 主中转 that is why nothing is measured */
+  viaRelayId?: number
+  viaRelayName?: string
   /** seconds between rounds */
   every: number
   /** last round */

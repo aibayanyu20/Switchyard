@@ -100,9 +100,9 @@ export function loadParts(st: Pick<ServerLiveStatus, 'load1' | 'load5' | 'load15
 
 export type PingTone = 'ok' | 'warn' | 'bad' | 'none'
 
-/** ok < 150 ms, warn < 300 ms, bad from 300 ms or any lost attempt; none = no round */
+/** ok < 150 ms, warn < 300 ms, bad from 300 ms or any lost attempt; none = no round or a skipped one */
 export function pingTone(r: ServerPingRound | null | undefined): PingTone {
-  if (!r)
+  if (!r || pingSkipped(r))
     return 'none'
   if (r.lost > 0 || r.ms === null)
     return 'bad'
@@ -117,6 +117,11 @@ export function pingSlots(p: ServerPing | null | undefined, n = 30): (ServerPing
   return [...Array.from<null>({ length: n - rounds.length }).fill(null), ...rounds]
 }
 
+/** the round was not measured (sent 0, kind via: no connection to the relay, forwarding not allowed) */
+export function pingSkipped(r: ServerPingRound | null | undefined): boolean {
+  return !!r && r.sent === 0
+}
+
 /** every attempt of the round lost */
 export function pingAllLost(r: ServerPingRound | null | undefined): boolean {
   return !!r && r.sent > 0 && (r.ms === null || r.lost >= r.sent)
@@ -127,7 +132,7 @@ export function pingAllLost(r: ServerPingRound | null | undefined): boolean {
  * full height at 300 ms (secondary to colour); all lost is full height (hatched); no round is a stub
  */
 export function pingTickHeight(r: ServerPingRound | null | undefined, max = 18): number {
-  if (!r)
+  if (!r || pingSkipped(r))
     return 3
   if (pingAllLost(r))
     return max
@@ -143,18 +148,34 @@ function hms(iso: string): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
-/** tooltip of one tick: 「10:00:00 · 58 ms · 丢包 0/3」 */
+/**
+ * tooltip of one tick: 「10:00:00 · 58 ms · 丢包 0/3」; through a relay (kind via) also
+ * 「家里到中转 160 ms · 中转到出口 211 ms」 (the second is the total minus the first); a skipped
+ * round 「10:00:00 · 没测 · <why>」
+ */
 export function pingTickText(r: ServerPingRound | null | undefined): string {
   if (!r)
     return '没有数据'
   const parts = [hms(r.at)]
+  if (pingSkipped(r)) {
+    parts.push('没测', r.error ?? '')
+    return parts.filter(Boolean).join(' · ')
+  }
+  const leg = typeof r.relayMs === 'number' ? r.relayMs : null
   if (r.ms === null) {
     parts.push('无应答', `丢包 ${r.lost}/${r.sent}`)
+    if (leg !== null)
+      parts.push(`家里到中转 ${leg} ms`)
     if (r.error)
       parts.push(r.error)
   }
   else {
     parts.push(`${r.ms} ms`)
+    // two medians of different measurements: the leg can come out at or above the total
+    if (leg !== null) {
+      const rest = r.ms - leg
+      parts.push(`家里到中转 ${Math.min(leg, r.ms)} ms`, rest >= 1 ? `中转到出口 ${rest} ms` : '中转到出口 <1 ms')
+    }
     if (r.error)
       parts.push(r.error)
     else parts.push(`丢包 ${r.lost}/${r.sent}`)
@@ -181,14 +202,36 @@ export function pingPortLabel(p: Pick<ServerPing, 'kind' | 'port'>): string {
   return p.kind === 'ssh' ? `SSH 端口 ${p.port}` : `TCP ${p.port}`
 }
 
+/** tooltip parts longer than this may wrap inside themselves (PingStrip) */
+export const PING_TIP_NOWRAP_MAX = 14
+
+/** kind via: the round's error when the relay itself did not answer (the exit may be fine) */
+export const PING_ERR_VIA_RELAY = '中转机没有应答（家里到中转这一段不通）'
+
+/** the relay's name for kind via (「中转」 when the backend sent none) */
+export function pingViaName(p: Pick<ServerPing, 'viaRelayName'>): string {
+  return p.viaRelayName?.trim() || '中转'
+}
+
+/** the strip's header: 「经 搬瓦工美国加州 · TCP 26727」 for kind via, else pingPortLabel */
+export function pingPathLabel(p: Pick<ServerPing, 'kind' | 'port' | 'viaRelayName'>): string {
+  const port = pingPortLabel(p)
+  if (p.kind !== 'via')
+    return port
+  return [`经 ${pingViaName(p)}`, port].filter(Boolean).join(' · ')
+}
+
 /** screen-reader summary of the strip */
 export function pingAria(p: ServerPing): string {
+  const what = p.kind === 'via' ? `从家里经 ${pingViaName(p)} 到这台服务器` : '从家里到这台服务器'
   if (p.kind === 'none')
-    return `从家里到这台服务器：${p.error || '没有可以测的端口'}`
+    return `${what}：${p.error || '没有可以测的端口'}`
   if (!p.rounds.length)
-    return '从家里到这台服务器：测量中'
+    return `${what}：测量中`
+  if (pingSkipped(p.rounds.at(-1)))
+    return `${what}：最近一轮没测${p.error ? `（${p.error}）` : ''}`
   const now = p.ms === null ? '无应答' : `${p.ms} 毫秒`
-  return `从家里到这台服务器：现在 ${now}，最近 15 分钟丢包 ${lossText(p.loss)}`
+  return `${what}：现在 ${now}，最近 15 分钟丢包 ${lossText(p.loss)}`
 }
 
 // ---------------------------------------------------------------------------
@@ -281,11 +324,16 @@ export function quotaNearlyFull(u: UsageServerRow | null | undefined): boolean {
 export type ChipKey = 'fav' | 'offline' | 'load' | 'expiring' | 'quota' | 'problem' | 'new'
 export const CHIP_KEYS: readonly ChipKey[] = ['fav', 'offline', 'load', 'expiring', 'quota', 'problem', 'new']
 
-/** 离线: the live status says so, or (no live data at all) the last ping round got no answer */
+/**
+ * 离线: the live status says so, or (no live data at all) the last ping round got no answer; not when
+ * only the relay in front of it did not answer (kind via: the relay is the one that is down)
+ */
 export function rowOffline(r: Pick<ServerRowModel, 'badge' | 'probe' | 'ping'>): boolean {
   if (r.badge === 'offline')
     return true
   const last = r.ping?.rounds.at(-1)
+  if (r.ping?.kind === 'via' && last?.error === PING_ERR_VIA_RELAY)
+    return false
   return r.probe.kind === 'none' && !!last && last.sent > 0 && last.lost === last.sent
 }
 
@@ -493,9 +541,10 @@ export function sortValue(r: ServerRowModel, key: SortKey): number | string | nu
     case 'rate':
       return data?.online && r.live ? (r.live.rxRate || 0) + (r.live.txRate || 0) : null
     case 'ping': {
-      // every attempt lost = worst (+∞); only a server with no measurement at all goes last
+      // every attempt lost = worst (+∞); a server with no measurement at all, or whose last round
+      // was not measured (kind via, sent 0), goes last
       const p = r.ping
-      if (!p || (p.ms === null && p.loss === null))
+      if (!p || (p.ms === null && p.loss === null) || pingSkipped(p.rounds.at(-1)))
         return null
       return p.ms ?? Number.POSITIVE_INFINITY
     }

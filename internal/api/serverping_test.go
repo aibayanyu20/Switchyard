@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -53,7 +54,7 @@ func TestPingTarget(t *testing.T) {
 		{"IPv6 literal", model.Relay{Host: "[2001:db8::1]", DeployedAt: dep, Inbounds: []model.InboundSpec{vless}}, pingKindInbound, "2001:db8::1", "", 443},
 		{"never deployed, ssh via another server: none (not UDP text)", model.Relay{Host: "203.0.113.6", SSHViaID: &via,
 			Inbounds: []model.InboundSpec{vless}}, pingKindNone, "", pingReasonUndeployed, 0},
-		{"private host behind sshVia: never dialled", model.Relay{Host: "10.0.0.5", SSHViaID: &via, ViaRelayID: &via, DeployedAt: dep,
+		{"private host behind sshVia: never dialled", model.Relay{Host: "10.0.0.5", SSHViaID: &via, DeployedAt: dep,
 			Inbounds: []model.InboundSpec{vless}}, pingKindNone, "", pingReasonPrivate, 0},
 		{"CGNAT host behind sshVia", model.Relay{Host: "100.100.1.2", SSHViaID: &via, DeployedAt: dep,
 			Inbounds: []model.InboundSpec{vless}}, pingKindNone, "", pingReasonPrivate, 0},
@@ -67,10 +68,102 @@ func TestPingTarget(t *testing.T) {
 			pingKindSSH, "192.168.1.20", "", 22},
 	}
 	for _, c := range cases {
-		kind, host, port, reason := pingTarget(c.r)
-		if kind != c.kind || host != c.host || port != c.port || reason != c.reason {
-			t.Errorf("%s: got %s %s %d %q", c.name, kind, host, port, reason)
+		g := pingTarget(c.r, nil)
+		if g.kind != c.kind || g.host != c.host || g.port != c.port || g.reason != c.reason || g.viaID != 0 {
+			t.Errorf("%s: got %+v", c.name, g)
 		}
+	}
+}
+
+// v0.31.2: an exit with a 主中转 is measured through it, never from home.
+func TestPingTargetVia(t *testing.T) {
+	dep := pingPtr(time.Unix(1_800_000_000, 0))
+	vless := model.InboundSpec{Key: "vless", Protocol: "vless", Port: 443}
+	hy2 := model.InboundSpec{Key: "hy2", Protocol: "hysteria2", Port: 8443}
+	relayOK := model.Relay{ID: 4, Name: "搬瓦工美国加州", Host: "198.51.100.4", Enabled: true, RoleRelay: true, ListenPort: 34127,
+		DeployedAt: dep, Credentials: []byte("sealed"), HostKeyFingerprint: "SHA256:x"}
+	exit := func(edit func(*model.Relay)) model.Relay {
+		r := model.Relay{ID: 7, Host: "nat-us-28tz.aproxy.top", SSHPort: 22, DeployedAt: dep, ViaRelayID: pingPtr(int64(4)),
+			Inbounds: []model.InboundSpec{hy2, vless}, NATPorts: []model.NATPort{{Public: 26727, Local: 443}}}
+		if edit != nil {
+			edit(&r)
+		}
+		return r
+	}
+	with := func(edit func(*model.Relay)) map[int64]model.Relay {
+		v := relayOK
+		v.Credentials = slices.Clone(relayOK.Credentials)
+		if edit != nil {
+			edit(&v)
+		}
+		return map[int64]model.Relay{4: v}
+	}
+	cases := []struct {
+		name          string
+		r             model.Relay
+		all           map[int64]model.Relay
+		kind, host    string
+		port          int
+		reason, name2 string
+	}{
+		{"via: first TCP inbound, NAT public port, relay resolves the name", exit(nil), with(nil),
+			pingKindVia, "nat-us-28tz.aproxy.top", 26727, "", "搬瓦工美国加州"},
+		{"via: serverAddress, IPv6 brackets trimmed", exit(func(r *model.Relay) { r.ServerAddress = "[2001:db8::7]"; r.NATPorts = nil }), with(nil),
+			pingKindVia, "2001:db8::7", 443, "", "搬瓦工美国加州"},
+		{"via: private address is fine (the relay dials it)", exit(func(r *model.Relay) { r.Host = "10.0.0.7"; r.SSHViaID = pingPtr(int64(4)) }), with(nil),
+			pingKindVia, "10.0.0.7", 26727, "", "搬瓦工美国加州"},
+		{"via: extra relays ignored", exit(func(r *model.Relay) { r.ViaExtraIDs = []int64{5, 6} }),
+			map[int64]model.Relay{4: relayOK, 5: {ID: 5, Name: "extra"}, 6: {ID: 6, Name: "extra2"}},
+			pingKindVia, "nat-us-28tz.aproxy.top", 26727, "", "搬瓦工美国加州"},
+		{"relay without SSH credentials", exit(nil), with(func(v *model.Relay) { v.Credentials = nil }),
+			pingKindNone, "", 0, pingReasonViaNoLogin("搬瓦工美国加州"), "搬瓦工美国加州"},
+		{"relay host key not trusted", exit(nil), with(func(v *model.Relay) { v.HostKeyFingerprint = "" }),
+			pingKindNone, "", 0, pingReasonViaNoLogin("搬瓦工美国加州"), "搬瓦工美国加州"},
+		{"relay not deployed", exit(nil), with(func(v *model.Relay) { v.DeployedAt = nil }),
+			pingKindNone, "", 0, pingReasonViaUndeployed("搬瓦工美国加州"), "搬瓦工美国加州"},
+		{"relay without the relay role", exit(nil), with(func(v *model.Relay) { v.RoleRelay = false; v.Inbounds = []model.InboundSpec{vless} }),
+			pingKindNone, "", 0, pingReasonViaUndeployed("搬瓦工美国加州"), "搬瓦工美国加州"},
+		{"relay disabled", exit(nil), with(func(v *model.Relay) { v.Enabled = false }),
+			pingKindNone, "", 0, pingReasonViaOff("搬瓦工美国加州"), "搬瓦工美国加州"},
+		{"relay gone", exit(nil), map[int64]model.Relay{},
+			pingKindNone, "", 0, pingReasonViaGone, ""},
+		{"exit not deployed: no SSH probe from home", exit(func(r *model.Relay) { r.DeployedAt = nil }), with(nil),
+			pingKindNone, "", 0, pingReasonViaExitUndeployed("搬瓦工美国加州"), "搬瓦工美国加州"},
+		{"exit UDP only: no SSH probe from home", exit(func(r *model.Relay) { r.Inbounds = []model.InboundSpec{hy2} }), with(nil),
+			pingKindNone, "", 0, pingReasonViaUDP, "搬瓦工美国加州"},
+	}
+	for _, c := range cases {
+		g := pingTarget(c.r, c.all)
+		if g.kind != c.kind || g.host != c.host || g.port != c.port || g.reason != c.reason || g.viaID != 4 || g.viaName != c.name2 {
+			t.Errorf("%s: got %+v", c.name, g)
+		}
+	}
+	// v0.31.2 review: a server that is also a deployed relay keeps its relay
+	// port (what chains through it dial); one without exit protocols is no
+	// exit, the 主中转 does not change what is measured
+	both := exit(func(r *model.Relay) { r.RoleRelay, r.ListenPort, r.Host = true, 34200, "203.0.113.8" })
+	if g := pingTarget(both, with(nil)); g.kind != pingKindRelay || g.host != "203.0.113.8" || g.port != 34200 || g.viaID != 0 {
+		t.Errorf("exit + relay behind a 主中转: %+v", g)
+	}
+	// not deployed yet: via again (its relay port is not up)
+	both.DeployedAt = nil
+	if g := pingTarget(both, with(nil)); g.kind != pingKindNone || g.reason != pingReasonViaExitUndeployed("搬瓦工美国加州") {
+		t.Errorf("undeployed exit + relay: %+v", g)
+	}
+	relayOnly := exit(func(r *model.Relay) { r.Inbounds, r.NATPorts, r.Host = nil, nil, "203.0.113.8" })
+	if g := pingTarget(relayOnly, with(nil)); g.kind != pingKindSSH || g.host != "203.0.113.8" || g.port != 22 || g.reason != "" || g.viaID != 0 {
+		t.Errorf("relay-only record with a 主中转, not deployed as relay: %+v", g)
+	}
+	relayOnly.RoleRelay, relayOnly.ListenPort = true, 34200
+	if g := pingTarget(relayOnly, with(nil)); g.kind != pingKindRelay || g.port != 34200 {
+		t.Errorf("deployed relay-only record with a 主中转: %+v", g)
+	}
+
+	// the key carries the relay: another 主中转 starts over
+	a := pingTarget(exit(nil), with(nil))
+	b := pingTarget(exit(func(r *model.Relay) { r.ViaRelayID = pingPtr(int64(5)) }), map[int64]model.Relay{5: func() model.Relay { v := relayOK; v.ID = 5; return v }()})
+	if a.key() == b.key() || a.key() != "via|4|nat-us-28tz.aproxy.top|26727" {
+		t.Fatalf("keys %q %q", a.key(), b.key())
 	}
 }
 
@@ -200,11 +293,10 @@ func TestPingRingAndView(t *testing.T) {
 	m := testPingMon(&fakeProbe{})
 	m.now = clk.now
 	r := model.Relay{ID: 3, Host: "203.0.113.1", RoleRelay: true, ListenPort: 34127, DeployedAt: pingPtr(clk.now()), Enabled: true}
-	kind, host, port, _ := pingTarget(r)
-	k := pingKey(kind, host, port)
+	k := pingTarget(r, nil).key()
 
 	// no round yet
-	v := m.view(r)
+	v := m.view(r, nil)
 	if v.Kind != pingKindRelay || v.Port != 34127 || v.Every != 30 || v.MS != nil || v.Loss != nil || v.Rounds == nil || len(v.Rounds) != 0 {
 		t.Fatalf("empty view %+v", v)
 	}
@@ -226,7 +318,7 @@ func TestPingRingAndView(t *testing.T) {
 	if n != 30 || first != 105 {
 		t.Fatalf("ring %d first %d", n, first)
 	}
-	v = m.view(r)
+	v = m.view(r, nil)
 	// 30 × 3 sent, 1 + 3 lost: 4.4 %
 	if len(v.Rounds) != 30 || v.MS != nil || v.Loss == nil || *v.Loss != 4.4 || v.Error != pingErrTimeout {
 		t.Fatalf("view %+v loss %v", v, v.Loss)
@@ -236,27 +328,26 @@ func TestPingRingAndView(t *testing.T) {
 	}
 	// rounds older than keep × every are not returned
 	clk.add(10 * time.Minute)
-	if v = m.view(r); len(v.Rounds) != 11 || v.Loss == nil || *v.Loss != 12.1 {
+	if v = m.view(r, nil); len(v.Rounds) != 11 || v.Loss == nil || *v.Loss != 12.1 {
 		t.Fatalf("aged view %d %v", len(v.Rounds), v.Loss)
 	}
 	clk.add(time.Hour)
-	if v = m.view(r); len(v.Rounds) != 0 || v.Loss != nil || v.MS != nil || v.Error != "" {
+	if v = m.view(r, nil); len(v.Rounds) != 0 || v.Loss != nil || v.MS != nil || v.Error != "" {
 		t.Fatalf("stale view %+v", v)
 	}
 	// a new target drops the old rounds, at once in the view and on the next add
 	clk.add(-time.Hour - 10*time.Minute)
 	r.ListenPort = 34128
-	if v = m.view(r); len(v.Rounds) != 0 || v.Port != 34128 {
+	if v = m.view(r, nil); len(v.Rounds) != 0 || v.Port != 34128 {
 		t.Fatalf("new target view %+v", v)
 	}
-	kind, host, port, _ = pingTarget(r)
-	m.add(3, pingKey(kind, host, port), pingRound{at: clk.now(), ms: 7, sent: 3})
-	if v = m.view(r); len(v.Rounds) != 1 || *v.MS != 7 || *v.Loss != 0 {
+	m.add(3, pingTarget(r, nil).key(), pingRound{at: clk.now(), ms: 7, sent: 3})
+	if v = m.view(r, nil); len(v.Rounds) != 1 || *v.MS != 7 || *v.Loss != 0 {
 		t.Fatalf("after reset %+v", v)
 	}
 	// kind none: reason, no port
 	r.DeployedAt, r.SSHViaID = nil, pingPtr(int64(9))
-	if v = m.view(r); v.Kind != pingKindNone || v.Port != 0 || v.Error != pingReasonUndeployed || len(v.Rounds) != 0 {
+	if v = m.view(r, nil); v.Kind != pingKindNone || v.Port != 0 || v.Error != pingReasonUndeployed || len(v.Rounds) != 0 {
 		t.Fatalf("none view %+v", v)
 	}
 }

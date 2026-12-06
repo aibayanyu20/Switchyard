@@ -178,7 +178,7 @@ function onAlert(kind: AlertActionKind) {
 
 /** no ping (disabled server, older backend): the same panel with grey stubs */
 const pingShown = computed<ServerPing>(() => props.ping ?? { kind: 'none', every: 30, ms: null, loss: null, rounds: [], error: props.server.enabled ? '' : '服务器已停用，不测延迟' })
-const pingIdle = computed(() => (props.server.enabled ? '没法从家里测' : '已停用，不测'))
+const pingIdle = computed(() => (!props.server.enabled ? '已停用，不测' : props.ping?.viaRelayId ? '没法经中转测' : '没法从家里测'))
 
 /**
  * the status line when no job runs: short and neutral, never what the chips and the icon already

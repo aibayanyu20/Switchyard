@@ -15,8 +15,11 @@ import {
   loadText,
   lossText,
   parseFavIds,
+  PING_ERR_VIA_RELAY,
   pingAria,
+  pingPathLabel,
   pingPortLabel,
+  pingSkipped,
   pingSlots,
   pingTickHeight,
   pingTickText,
@@ -25,6 +28,7 @@ import {
   quotaMeter,
   quotaNearlyFull,
   roleMatch,
+  rowOffline,
   searchMatch,
   shortBytes,
   sortValue,
@@ -184,6 +188,54 @@ test('dashboard: ping texts', () => {
   assert.equal(pingPortLabel({ kind: 'relay', port: 32001 }), 'TCP 32001')
   assert.equal(pingPortLabel({ kind: 'none' }), '')
   assert.equal(pingAria({ kind: 'inbound', port: 443, every: 30, ms: 58, loss: 0, rounds: [round(58)] }), '从家里到这台服务器：现在 58 毫秒，最近 15 分钟丢包 0%')
+})
+
+test('dashboard: v0.31.2 kind via (home → 主中转 → exit)', () => {
+  const at = '2026-12-05T10:00:00Z'
+  const hms = new Date(at).toTimeString().slice(0, 8)
+  const via: ServerPing = { kind: 'via', port: 26727, viaRelayId: 4, viaRelayName: '搬瓦工美国加州', every: 30, ms: 371, loss: 0, rounds: [{ ...round(371, 0, 3, at), relayMs: 160 }] }
+  // the header names the relay, the port label stays the port (alerts use it)
+  assert.equal(pingPathLabel(via), '经 搬瓦工美国加州 · TCP 26727')
+  assert.equal(pingPortLabel(via), 'TCP 26727')
+  assert.equal(pingPathLabel({ kind: 'via', port: 26727 }), '经 中转 · TCP 26727')
+  assert.equal(pingPathLabel({ kind: 'inbound', port: 443 }), 'TCP 443')
+  assert.equal(pingPathLabel({ kind: 'none' }), '')
+  // tooltip: total, then the two legs (exit leg = total − relay leg, never negative)
+  assert.equal(pingTickText(via.rounds[0]), `${hms} · 371 ms · 家里到中转 160 ms · 中转到出口 211 ms · 丢包 0/3`)
+  // two medians: the relay leg can come out at or above the total; the split never reads as more than the total
+  assert.equal(pingTickText({ ...round(150, 0, 3, at), relayMs: 160 }), `${hms} · 150 ms · 家里到中转 150 ms · 中转到出口 <1 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(1, 0, 3, at), relayMs: 2 }), `${hms} · 1 ms · 家里到中转 1 ms · 中转到出口 <1 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(150, 0, 3, at), relayMs: 149 }), `${hms} · 150 ms · 家里到中转 149 ms · 中转到出口 1 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(null, 3, 3, at), relayMs: 160, error: '连接超时' }), `${hms} · 无应答 · 丢包 3/3 · 家里到中转 160 ms · 连接超时`)
+  // no relay leg known: as before
+  assert.equal(pingTickText(round(58, 0, 3, at)), `${hms} · 58 ms · 丢包 0/3`)
+  assert.match(pingAria(via), /^从家里经 搬瓦工美国加州 到这台服务器：现在 371 毫秒/)
+
+  // a skipped round (sent 0): a grey stub, not loss
+  const skip: ServerPingRound = { at, ms: null, sent: 0, lost: 0, error: '中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测' }
+  assert.equal(pingSkipped(skip), true)
+  assert.equal(pingSkipped(round(40)), false)
+  assert.equal(pingTone(skip), 'none')
+  assert.equal(pingTickHeight(skip), 3)
+  assert.equal(pingTickText(skip), `${hms} · 没测 · 中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测`)
+  const skipped: ServerPing = { ...via, ms: null, loss: null, rounds: [skip], error: skip.error }
+  assert.match(pingAria(skipped), /最近一轮没测/)
+  // not 离线, and sorts last (no measurement)
+  const r = row({}, { ping: skipped })
+  assert.equal(sortValue(r, 'ping'), null)
+  assert.equal(chipMatch('offline', r, new Set()), false)
+  // a skipped last round after measured ones: still 「no data」 for sorting, not the worst latency
+  const after: ServerPing = { ...via, ms: null, loss: 0, rounds: [{ ...round(371, 0, 3, at), relayMs: 160 }, skip], error: skip.error }
+  assert.equal(sortValue(row({}, { ping: after }), 'ping'), null)
+
+  // only the relay did not answer: the exit is not 离线 (the relay is the one that is down)
+  const relayDown: ServerPing = { ...via, ms: null, loss: 100, rounds: [{ ...round(null, 1, 1, at), error: PING_ERR_VIA_RELAY }], error: PING_ERR_VIA_RELAY }
+  const noLive = row({ hasCredentials: false }, { ping: relayDown })
+  assert.equal(noLive.probe.kind, 'none')
+  assert.equal(rowOffline(noLive), false)
+  // the exit itself not answering through the relay: 离线 as before
+  const exitDown: ServerPing = { ...via, ms: null, loss: 100, rounds: [{ ...round(null, 1, 1, at), error: '连接超时' }], error: '连接超时' }
+  assert.equal(rowOffline(row({ hasCredentials: false }, { ping: exitDown })), true)
 })
 
 test('dashboard: high load and nearly-full quota thresholds', () => {

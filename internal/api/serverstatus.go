@@ -62,6 +62,10 @@ type statusEntry struct {
 	running        bool      // a worker is running for it
 	waiting        bool      // the worker is connecting: no sample and no error yet
 	permAt         time.Time // when err became permanent (zero = it is not)
+	// fwd is the worker's live SSH connection while it is logged in (nil
+	// otherwise): 经中转测延迟 (serverping.go) opens its TCP connections
+	// through it instead of logging in again.
+	fwd relay.Forwarder
 }
 
 type statusWorker struct {
@@ -145,6 +149,7 @@ func (m *statusMon) stopped(id int64) {
 	defer m.mu.Unlock()
 	if e := m.ent[id]; e != nil {
 		e.running, e.waiting = false, false
+		e.fwd = nil
 	}
 }
 
@@ -230,7 +235,9 @@ func (s *Server) statusWorker(ctx context.Context, r model.Relay, gen uint64, wa
 		if oerr != nil {
 			err = errStatusCreds
 		} else {
-			err = relay.StreamServerStatus(ctx, s.dialerFor(ctx, r), r, creds, func(x relay.StatusSample) {
+			err = relay.StreamServerStatusConn(ctx, s.dialerFor(ctx, r), r, creds, func(f relay.Forwarder) {
+				m.setFwd(r.ID, gen, f)
+			}, func(x relay.StatusSample) {
 				got = true
 				m.record(r.ID, gen, x)
 			})
@@ -319,6 +326,32 @@ func (m *statusMon) record(id int64, gen uint64, x relay.StatusSample) {
 	}
 	e.has, e.s, e.at, e.err = true, x, now, ""
 	e.waiting, e.permAt = false, time.Time{}
+}
+
+// setFwd lends out (f) or takes back (nil) the live connection of worker gen.
+func (m *statusMon) setFwd(id int64, gen uint64, f relay.Forwarder) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.ent[id]; e != nil && e.gen == gen {
+		e.fwd = f
+	}
+}
+
+// forwarder is the live SSH connection to server id (经中转测延迟), else
+// nil and: waiting = a session is starting (worth waiting a moment for),
+// msg = the last connection error ("" = none).
+func (m *statusMon) forwarder(id int64) (f relay.Forwarder, waiting bool, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.ent[id]
+	if e == nil {
+		// the lease was just renewed and the session not started yet
+		return nil, m.active(), ""
+	}
+	if e.fwd != nil {
+		return e.fwd, false, ""
+	}
+	return nil, e.running && e.waiting, e.err
 }
 
 // connecting: the worker gen is (re)connecting.
@@ -420,12 +453,13 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	out := map[string]serverStatusView{}
 	ping := map[string]serverPingView{} // v0.31 家到服务器的延迟 (serverping.go)
+	all := pingIndex(rls)
 	for _, rl := range rls {
 		if statusEligible(rl) {
 			out[fmt.Sprint(rl.ID)] = s.stat.view(rl.ID, live)
 		}
 		if pingEligible(rl) {
-			ping[fmt.Sprint(rl.ID)] = s.ping.view(rl)
+			ping[fmt.Sprint(rl.ID)] = s.ping.view(rl, all)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"servers": out, "ping": ping})

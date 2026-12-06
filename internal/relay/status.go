@@ -179,6 +179,14 @@ func StreamStatus(ctx context.Context, ex Executor, onSample func(StatusSample))
 // StatusScript until ctx ends or the session breaks. It always returns a
 // non-nil *Error.
 func StreamServerStatus(ctx context.Context, d Dialer, r model.Relay, c Credentials, onSample func(StatusSample)) error {
+	return StreamServerStatusConn(ctx, d, r, c, nil, onSample)
+}
+
+// StreamServerStatusConn is StreamServerStatus that also lends out the
+// connection (v0.31.2 经中转测延迟): once logged in, onConn (when not nil) is
+// called with it as a Forwarder (when the executor is one), and with nil
+// right before the connection is closed. onConn must not block.
+func StreamServerStatusConn(ctx context.Context, d Dialer, r model.Relay, c Credentials, onConn func(Forwarder), onSample func(StatusSample)) error {
 	if r.HostKeyFingerprint == "" {
 		return newErr(CodeInternal, "还没有确认这台服务器的主机指纹")
 	}
@@ -200,6 +208,10 @@ func StreamServerStatus(ctx context.Context, d Dialer, r model.Relay, c Credenti
 		return newErr(CodeSSHTimeout, "连接失败：%s", truncate(err.Error(), 200))
 	}
 	defer ex.Close()
+	if fw, ok := ex.(Forwarder); ok && onConn != nil {
+		onConn(fw)
+		defer onConn(nil) // runs before ex.Close
+	}
 	return StreamStatus(ctx, ex, onSample)
 }
 

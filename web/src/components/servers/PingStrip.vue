@@ -3,7 +3,7 @@ import type { ServerPing } from '@/api/types'
 import { CheckCircleFilled, CloseCircleFilled, ExclamationCircleFilled, WarningFilled } from '@antdv-next/icons'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import InfoTip from '@/components/ui/InfoTip.vue'
-import { lossText, pingAllLost, pingAria, pingNowTone, pingPortLabel, pingSlots, pingTickHeight, pingTickText, pingTone } from '@/utils/probeDashboard'
+import { lossText, PING_TIP_NOWRAP_MAX, pingAllLost, pingAria, pingNowTone, pingPathLabel, pingPortLabel, pingSkipped, pingSlots, pingTickHeight, pingTickText, pingTone, pingViaName } from '@/utils/probeDashboard'
 
 /**
  * v0.31 「从家里到这台服务器」: one tick per 30 s round (newest at the right), colour by latency
@@ -15,6 +15,9 @@ import { lossText, pingAllLost, pingAria, pingNowTone, pingPortLabel, pingSlots,
  * band above the bars next to a two-line number column). Fixed height: the number line never
  * wraps; why a round failed or why nothing is measured is in the card's message icon
  * (ServerAlerts) and in the tick tooltips, not under the strip.
+ * v0.31.2 kind via: an exit with a 主中转 is measured home → relay → exit; the header names the
+ * relay (「经 搬瓦工美国加州 · TCP 26727」, one line, cut with … when long) and each tick's tooltip
+ * splits the time into 「家里到中转 · 中转到出口」 when known. A skipped round (sent 0) is a grey stub.
  */
 const props = withDefaults(defineProps<{
   ping: ServerPing
@@ -22,7 +25,7 @@ const props = withDefaults(defineProps<{
   slots?: number
   /** table variant: no header, numbers inline */
   compact?: boolean
-  /** the server's nodes normally go through a relay (the tooltip says this is the direct path) */
+  /** the server's nodes normally go through a relay (older backends measure the direct path; kind via does not) */
   via?: boolean
   /** card: the number line when nothing is measured (kind none) */
   idle?: string
@@ -39,18 +42,30 @@ const none = computed(() => props.ping.kind === 'none')
 const hasRounds = computed(() => props.ping.rounds.length > 0)
 const tone = computed(() => pingNowTone(props.ping))
 const port = computed(() => pingPortLabel(props.ping))
+/** the header's right side: 「经 <中转> · TCP 443」 (kind via) or 「TCP 443」 */
+const path = computed(() => pingPathLabel(props.ping))
 const aria = computed(() => pingAria(props.ping))
 const nowText = computed(() => {
   if (!hasRounds.value)
     return '测量中…'
+  if (pingSkipped(props.ping.rounds.at(-1)))
+    return '没测成'
   return props.ping.ms === null ? '无应答' : `${props.ping.ms} ms`
 })
 const lossBad = computed(() => (props.ping.loss ?? 0) > 0)
 
 const help = computed(() => {
+  const p = props.ping
   const what = port.value ? `的 ${port.value}` : ''
-  const per = props.ping.kind === 'ssh' ? '每轮 1 次' : '每轮 3 次'
-  const base = `面板所在的这台网关直接连这台服务器${what}，每 ${props.ping.every || 30} 秒测一轮（${per}），只在打开「我的服务器」时测，不经过代理。`
+  const every = p.every || 30
+  if (p.kind === 'via') {
+    const name = pingViaName(p)
+    return `这台的节点经主中转「${name}」连接，所以延迟也按这条路测：家里 → ${name} → 这台。面板借用自己和「${name}」之间已经登录着的 SSH 连接（不另外登录），让「${name}」去连这台服务器${what}，每 ${every} 秒测一轮（每轮最多 3 次，超时一次就停），只在打开「我的服务器」时测。数字是全程（填的是域名时，还包括「${name}」解析域名的时间）；「家里到中转」用 SSH 心跳单独测（「${name}」的 SSH 要经另一台服务器登录时也经过那台），「中转到出口」是两者之差。鼠标停在竖条上（手机上点一下竖条）能看到每一轮的数字。`
+  }
+  if (p.kind === 'none' && p.viaRelayId)
+    return `这台的节点经主中转连接，延迟也只经主中转测，不从家里直连。现在测不了：${p.error || '主中转不可用'}`
+  const per = p.kind === 'ssh' ? '每轮 1 次' : '每轮 3 次'
+  const base = `面板所在的这台网关直接连这台服务器${what}，每 ${every} 秒测一轮（${per}），只在打开「我的服务器」时测，不经过代理。`
   return props.via ? `${base}节点平时经中转连接，这里测的是家里直连。` : base
 })
 
@@ -59,8 +74,14 @@ const strip = ref<HTMLElement | null>(null)
 const tip = shallowRef<{ forceAlign: () => void } | null>(null)
 const idx = ref<number | null>(null)
 const tipText = computed(() => (idx.value === null ? '' : pingTickText(ticks.value[idx.value]?.r)))
-/** the tooltip wraps between the 「 · 」 parts only (never inside 连接超时) */
+/**
+ * the tooltip wraps between the 「 · 」 parts (never inside 连接超时 or 58 ms); a part too long for one
+ * line (a reason such as 中转机的 SSH 不允许转发…) wraps inside itself, within the 340 px box
+ */
 const tipParts = computed(() => tipText.value.split(' · '))
+function tipWraps(part: string): boolean {
+  return part.length > PING_TIP_NOWRAP_MAX
+}
 const anchorLeft = computed(() => (idx.value === null ? '50%' : `${((idx.value + 0.5) / props.slots) * 100}%`))
 
 function onMove(e: PointerEvent) {
@@ -98,7 +119,7 @@ watch(idx, async (v) => {
   <div class="sy-ps" :class="{ 'sy-ps-compact': compact }">
     <div v-if="!compact" class="sy-ps-head">
       <span class="text-caption text-sy-muted">从家里到这台服务器<InfoTip :text="help" /></span>
-      <span v-if="port" class="text-caption text-sy-faint sy-num">{{ port }}</span>
+      <span v-if="path" class="sy-ps-path text-caption text-sy-faint sy-num" :title="path">{{ path }}</span>
     </div>
     <div class="sy-ps-body" :class="{ 'sy-ps-body-one': !compact }">
       <div
@@ -122,7 +143,7 @@ watch(idx, async (v) => {
         />
         <a-tooltip ref="tip" :open="idx !== null && hasRounds" placement="top" :mouse-enter-delay="0" :styles="{ root: { maxWidth: '340px' } }">
           <template #title>
-            <span v-for="(part, i) in tipParts" :key="i" :style="{ display: 'inline-block', whiteSpace: 'nowrap', marginInlineEnd: i < tipParts.length - 1 ? '.35em' : 0 }">{{ i < tipParts.length - 1 ? `${part} ·` : part }}</span>
+            <span v-for="(part, i) in tipParts" :key="i" :style="{ display: 'inline-block', maxWidth: '100%', whiteSpace: tipWraps(part) ? 'normal' : 'nowrap', overflowWrap: 'anywhere', marginInlineEnd: i < tipParts.length - 1 ? '.35em' : 0 }">{{ i < tipParts.length - 1 ? `${part} ·` : part }}</span>
           </template>
           <span class="sy-ps-anchor" :style="{ left: anchorLeft }" aria-hidden="true" />
         </a-tooltip>
@@ -130,7 +151,7 @@ watch(idx, async (v) => {
       <div v-if="none && compact" class="sy-ps-why text-caption text-sy-faint" :title="ping.error">
         没法测
       </div>
-      <div v-else-if="compact && !none" class="sy-ps-inline sy-num">
+      <div v-else-if="compact && !none" class="sy-ps-inline sy-num" :title="ping.kind === 'via' ? path : undefined">
         <span :class="hasRounds ? 'text-sy-fg' : 'text-sy-faint'">{{ nowText }}</span>
         <template v-if="hasRounds">
           <span class="text-sy-faint"> · </span>
@@ -169,6 +190,15 @@ watch(idx, async (v) => {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  white-space: nowrap;
+}
+.sy-ps-head > :first-child { flex: none; }
+/* 「经 <中转名> · TCP 443」: one line, cut with … (the card height never changes) */
+.sy-ps-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sy-ps-body {
   display: grid;
