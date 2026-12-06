@@ -3,7 +3,9 @@ import type { NodeBatchAction, Node, NodeLiveStat, NodesLive } from '@/api/types
 import type { ListView } from '@/components/common/ListToolbar.vue'
 import type { NodeFilter } from '@/utils/cards'
 import type { RelayFilter } from '@/utils/relay'
-import { DownOutlined, FilterOutlined, GlobalOutlined, PlusOutlined, RightOutlined, ThunderboltOutlined } from '@antdv-next/icons'
+import type { Component } from 'vue'
+import type { NodeSourceKind, SummaryPart } from '@/components/nodes/nodeUtils'
+import { CloudDownloadOutlined, CloudServerOutlined, DownOutlined, EditOutlined, FilterOutlined, GlobalOutlined, LinkOutlined, PlusOutlined, RightOutlined, ThunderboltOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -13,7 +15,7 @@ import AddNodeDialog from '@/components/nodes/AddNodeDialog.vue'
 import NodeCardGrid from '@/components/nodes/NodeCardGrid.vue'
 import NodeFilters from '@/components/nodes/NodeFilters.vue'
 import NodeTable from '@/components/nodes/NodeTable.vue'
-import { groupNodesBySource, orderTwins } from '@/components/nodes/nodeUtils'
+import { groupNodesBySource, groupSummary, groupSummaryText, nodeSourceKind, orderTwins, SOURCE_KIND_TIP, trafficOrder } from '@/components/nodes/nodeUtils'
 import RelaySelect from '@/components/relays/RelaySelect.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
@@ -31,7 +33,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 import { notifyBatch } from '@/utils/batch'
-import { matchNodeFilter, nodeUsage, selectAllState, toggleIds } from '@/utils/cards'
+import { matchNodeFilter, nodeFilterCounts, nodeUsage, selectAllState, toggleIds } from '@/utils/cards'
 import { feedback } from '@/utils/feedback'
 import { layeredNodeRefs } from '@/utils/layers'
 import { matchRelayFilter } from '@/utils/relay'
@@ -51,6 +53,8 @@ const route = useRoute()
 const router = useRouter()
 /** the table is desktop-only */
 const wide = useMediaQuery('(min-width: 992px)')
+/** below 768 the toolbar's filters live in its bottom drawer (full-width controls there) */
+const phone = useMediaQuery('(max-width: 767px)')
 
 const view = ref<ListView>('card')
 const status = ref<NodeFilter>('all')
@@ -90,13 +94,6 @@ provide(NODE_LIVE_KEY, liveMap)
 watch(sortBy, (v) => {
   trafficSnapshot.value = v === 'traffic' ? liveMap.value : null
 })
-
-const filterOptions = [
-  { label: '全部', value: 'all' },
-  { label: '可用', value: 'ok' },
-  { label: '超时', value: 'timeout' },
-  { label: '已停用', value: 'disabled' },
-]
 
 onMounted(() => {
   void nodesStore.load()
@@ -172,26 +169,50 @@ const usage = computed(() => {
   return m
 })
 
-const filtered = computed(() => {
+/** every filter but the status one (the status filter's counts are taken on this list) */
+const narrowed = computed(() => {
   const kw = query.value.trim().toLowerCase()
-  const list = nodes.value.filter(n =>
-    matchNodeFilter(n, status.value)
-    && (source.value === undefined || n.source === source.value)
+  return nodes.value.filter(n =>
+    (source.value === undefined || n.source === source.value)
     && (protocol.value === undefined || n.protocol === protocol.value)
     && matchRelayFilter(n, relayFilter.value)
     && (!kw || n.name.toLowerCase().includes(kw) || n.server.toLowerCase().includes(kw)),
   )
-  if (sortBy.value !== 'traffic')
-    return list
-  // a snapshot of today's bytes at the time the sort is picked / the list changes; a live
-  // re-sort every 2 s would make cards jump under the pointer
-  const today = new Map(list.map(n => [n.id, todayTotal(trafficSnapshot.value?.[nodeRef(n.id)])]))
-  return [...list].sort((a, b) => (today.get(b.id) ?? 0) - (today.get(a.id) ?? 0))
 })
+// r17 「全部 25 · 可用 17 · 超时 3 · 已停用 2」: a count is what clicking it shows
+const counts = computed(() => nodeFilterCounts(narrowed.value))
+const filterOptions = computed(() => [
+  { label: '全部', value: 'all', count: counts.value.all },
+  { label: '可用', value: 'ok', count: counts.value.ok },
+  { label: '超时', value: 'timeout', count: counts.value.timeout },
+  { label: '已停用', value: 'disabled', count: counts.value.disabled },
+])
+const filtered = computed(() => narrowed.value.filter(n => matchNodeFilter(n, status.value)))
 // v0.30: in the default order each 直连 twin sits right after its node behind the relay
-const ordered = computed(() => (sortBy.value === 'default' ? orderTwins(filtered.value) : filtered.value))
+const ordered = computed(() => {
+  const base = orderTwins(filtered.value)
+  if (sortBy.value !== 'traffic')
+    return base
+  // 按今日流量: a snapshot of today's bytes at the time the sort is picked / the list changes (a
+  // live re-sort every 2 s would make cards jump under the pointer); ties keep the grouped order
+  return trafficOrder(groupNodesBySource(base).flatMap(g => g.nodes), n => todayTotal(trafficSnapshot.value?.[nodeRef(n.id)]))
+})
 const visibleIds = computed(() => ordered.value.map(n => n.id))
-const groups = computed(() => groupNodesBySource(ordered.value))
+const groups = computed(() => groupNodesBySource(ordered.value).map(g => ({
+  ...g,
+  kind: nodeSourceKind(g.nodes[0] ?? {}),
+  summary: groupSummary(g.nodes),
+})))
+/** the table lists the nodes in the cards' order (groups by source, manual last); 按今日流量 as sorted */
+const tableNodes = computed(() => (sortBy.value === 'default' ? groups.value.flatMap(g => g.nodes) : ordered.value))
+/** the 「·」 before part i goes with it, or when every part before it goes (no leading 「·」 on a phone) */
+const dotQuiet = (parts: readonly SummaryPart[], i: number) => !!parts[i]?.quiet || parts.slice(0, i).every(p => p.quiet)
+const SOURCE_ICON: Record<NodeSourceKind, Component> = {
+  server: CloudServerOutlined,
+  external: CloudDownloadOutlined,
+  manual: EditOutlined,
+  import: LinkOutlined,
+}
 // 按分组勾选: per-group checkbox state (a group only holds visible nodes)
 const groupSel = computed(() => new Map(groups.value.map(g => [g.source, selectAllState(g.nodes.map(n => n.id), selected.value)])))
 function selectGroup(list: Node[], on: boolean) {
@@ -307,10 +328,6 @@ const addMenu = computed(() => ({
     else void router.push({ name: 'relays' })
   },
 }))
-
-function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null }): string {
-  return `${g.label} · ${g.nodes.length} 个${g.fastestMs !== null ? ` · 最快 ${g.fastestMs} ms` : ''}`
-}
 </script>
 
 <template>
@@ -365,14 +382,16 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
       </a-button>
     </template>
   </EmptyState>
-  <div v-else-if="nodesStore.loaded" class="sy-stack">
+  <div v-else-if="nodesStore.loaded" class="sy-stack sy-nv">
     <ListToolbar
       v-model:view="view"
       v-model:filter="status"
       v-model:selected="selected"
       v-model:query="query"
       title="节点"
-      :count="nodes.length"
+      :count="filtered.length"
+      :total="filtered.length !== nodes.length ? nodes.length : undefined"
+      reserve-count
       :filter-options="filterOptions"
       :visible-ids="visibleIds"
       :hide-view-toggle="!wide"
@@ -392,18 +411,24 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
           </a-button>
         </a-popover>
         <NodeFilters v-else v-model:source="source" v-model:protocol="protocol" v-model:relay="relayFilter" :sources="sources" :protocols="protocols" :relays="relaysStore.relays" />
-        <a-select v-model:value="sortBy" :options="sortOptions" size="small" class="w-[120px]" aria-label="排序" />
-        <span class="flex-1" />
-        <span v-if="filtered.length !== nodes.length" class="text-caption text-sy-faint">显示 {{ filtered.length }} / {{ nodes.length }}</span>
+        <!-- the phone drawer: labelled and full width like the filters above it -->
+        <label v-if="phone" class="grid gap-1">
+          <span class="text-caption text-sy-muted">排序</span>
+          <a-select v-model:value="sortBy" :options="sortOptions" class="w-full" />
+        </label>
+        <template v-else>
+          <a-select v-model:value="sortBy" :options="sortOptions" size="small" class="w-[120px]" aria-label="排序" />
+          <span class="flex-1" />
+        </template>
       </template>
       <template #batch>
-        <a-button size="small" :loading="testing.size > 0" @click="testLatency(selected)">
+        <a-button size="small" :auto-insert-space="false" :loading="testing.size > 0" @click="testLatency(selected)">
           测速
         </a-button>
-        <a-button size="small" :loading="batchBusy === 'enable'" @click="batch('enable')">
+        <a-button size="small" :auto-insert-space="false" :loading="batchBusy === 'enable'" @click="batch('enable')">
           启用
         </a-button>
-        <a-button size="small" :loading="batchBusy === 'disable'" @click="batch('disable')">
+        <a-button size="small" :auto-insert-space="false" :loading="batchBusy === 'disable'" @click="batch('disable')">
           停用
         </a-button>
         <a-popover v-if="relaysStore.relays.length" v-model:open="relayPickOpen" trigger="click" title="经由哪台中转机？">
@@ -414,7 +439,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
                 所选节点的流量会先到中转机，再由中转机连到节点。
               </div>
               <div class="flex justify-end">
-                <a-button type="primary" size="small" :disabled="!relayPick" :loading="batchBusy === 'setRelay'" @click="relayPick && batch('setRelay', relayPick)">
+                <a-button type="primary" size="small" :auto-insert-space="false" :disabled="!relayPick" :loading="batchBusy === 'setRelay'" @click="relayPick && batch('setRelay', relayPick)">
                   设置
                 </a-button>
               </div>
@@ -430,7 +455,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
           </a-button>
         </a-popconfirm>
         <a-popconfirm :title="`删除所选 ${selected.length} 个节点？`" description="正被设备或规则使用的节点会保留并提示原因。" ok-text="删除" :ok-button-props="{ danger: true }" @confirm="batch('delete')">
-          <a-button size="small" danger :loading="batchBusy === 'delete'">
+          <a-button size="small" danger :auto-insert-space="false" :loading="batchBusy === 'delete'">
             删除
           </a-button>
         </a-popconfirm>
@@ -439,51 +464,93 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
 
     <a-empty v-if="!filtered.length" description="没有符合条件的节点" class="py-10" />
     <template v-else-if="shownView === 'card'">
-      <section v-for="g in groups" :key="g.source" class="sy-ng">
-        <header class="sy-ng-head">
-          <a-checkbox
-            :checked="groupSel.get(g.source)?.checked"
-            :indeterminate="groupSel.get(g.source)?.indeterminate"
-            :aria-label="`选择分组「${g.label}」的全部 ${g.nodes.length} 个节点`"
-            class="sy-ng-check"
-            @change="(e: any) => selectGroup(g.nodes, !!e.target.checked)"
+      <!-- 按今日流量: one list, busiest first (full names, no groups) -->
+      <NodeCardGrid
+        v-if="sortBy === 'traffic'"
+        v-model:selected="selected"
+        :nodes="ordered"
+        :usage="usage"
+        :testing="testing"
+        :busy-id="busyId"
+        :now="now"
+        :advanced="prefs.advanced"
+        @edit="openEdit"
+        @remove="remove"
+        @toggle="toggle"
+        @test="n => testLatency([n.id])"
+        @copy="n => copy(n.shareLink, '分享链接')"
+        @rules="openRules"
+      />
+      <template v-else>
+        <section v-for="g in groups" :key="g.source" class="sy-ng" :aria-label="g.label">
+          <header class="sy-ng-head">
+            <a-checkbox
+              :checked="groupSel.get(g.source)?.checked"
+              :indeterminate="groupSel.get(g.source)?.indeterminate"
+              :aria-label="`选择分组「${g.label}」的全部 ${g.nodes.length} 个节点`"
+              class="sy-ng-check"
+              @change="(e: any) => selectGroup(g.nodes, !!e.target.checked)"
+            />
+            <button
+              type="button"
+              class="sy-ng-toggle"
+              :aria-expanded="!collapsed.has(g.source)"
+              :title="`${g.label} · ${groupSummaryText(g.summary)}`"
+              @click="toggleGroup(g.source)"
+            >
+              <RightOutlined class="sy-ng-chev" :class="{ 'sy-ng-chev--open': !collapsed.has(g.source) }" aria-hidden="true" />
+              <component :is="SOURCE_ICON[g.kind]" class="sy-ng-icon" :title="SOURCE_KIND_TIP[g.kind]" aria-hidden="true" />
+              <span class="sr-only">{{ SOURCE_KIND_TIP[g.kind] }}：</span>
+              <span class="sy-ng-label">{{ g.label }}</span>
+              <span class="sy-ng-sum sy-num">
+                <template v-for="(p, i) in g.summary" :key="p.key">
+                  <span v-if="i" class="sy-ng-dot" :class="{ 'sy-ng-quiet': dotQuiet(g.summary, i) }" aria-hidden="true">·</span>
+                  <span :class="{ 'sy-ng-quiet': p.quiet }">{{ p.label ? `${p.label} ` : '' }}<span :class="p.tone ? `sy-ng-t-${p.tone}` : undefined">{{ p.value }}</span></span>
+                </template>
+              </span>
+            </button>
+            <a-button
+              type="text"
+              size="small"
+              class="sy-ng-test"
+              :auto-insert-space="false"
+              :aria-label="`测速分组「${g.label}」`"
+              :disabled="!g.nodes.some(n => n.enabled) || g.nodes.some(n => testing.has(n.id))"
+              @click="testGroup(g.nodes)"
+            >
+              <template #icon>
+                <ThunderboltOutlined />
+              </template>
+              测速
+            </a-button>
+          </header>
+          <NodeCardGrid
+            v-show="!collapsed.has(g.source)"
+            v-model:selected="selected"
+            :nodes="g.nodes"
+            :group-label="g.label"
+            :usage="usage"
+            :testing="testing"
+            :busy-id="busyId"
+            :now="now"
+            :advanced="prefs.advanced"
+            @edit="openEdit"
+            @remove="remove"
+            @toggle="toggle"
+            @test="n => testLatency([n.id])"
+            @copy="n => copy(n.shareLink, '分享链接')"
+            @rules="openRules"
           />
-          <button
-            type="button"
-            class="sy-ng-toggle"
-            :aria-expanded="!collapsed.has(g.source)"
-            @click="toggleGroup(g.source)"
-          >
-            <RightOutlined class="sy-ng-chev" :class="{ 'sy-ng-chev--open': !collapsed.has(g.source) }" aria-hidden="true" />
-            <span class="text-body font-500 truncate">{{ groupTitle(g) }}</span>
-          </button>
-          <a-button type="link" size="small" class="px-0!" :disabled="!g.nodes.some(n => n.enabled) || g.nodes.some(n => testing.has(n.id))" @click="testGroup(g.nodes)">
-            测速
-          </a-button>
-        </header>
-        <NodeCardGrid
-          v-show="!collapsed.has(g.source)"
-          v-model:selected="selected"
-          :nodes="g.nodes"
-          :usage="usage"
-          :testing="testing"
-          :busy-id="busyId"
-          :now="now"
-          :advanced="prefs.advanced"
-          @edit="openEdit"
-          @remove="remove"
-          @toggle="toggle"
-          @test="n => testLatency([n.id])"
-          @copy="n => copy(n.shareLink, '分享链接')"
-          @rules="openRules"
-        />
-      </section>
+        </section>
+      </template>
     </template>
     <a-card v-else variant="borderless" :styles="{ body: { padding: 0 } }">
       <NodeTable
         v-model:selected="selected"
-        :nodes="ordered"
+        :nodes="tableNodes"
         :groups="groups"
+        :usage="usage"
+        :now="now"
         :loading="loading"
         :busy-id="busyId"
         :testing="testing"
@@ -501,38 +568,102 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
 </template>
 
 <style scoped>
+/* one spacing rule: 16 between the toolbar and the groups and between groups (sy-stack), 8 between
+   a group's header and its tiles. The toolbar's own 12px bottom margin would make the first gap 28. */
+.sy-nv > .sy-lt { margin-bottom: 0; }
 .sy-ng {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
+  min-width: 0;
 }
+/* the header's checkbox sits right above the tiles' checkboxes (tile border 1 + padding 12) */
 .sy-ng-head {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  height: 28px;
+  /* both ends line up with the tiles' insides (border 1 + padding 12): the checkbox above theirs,
+     测速's right edge with their ⋯ */
+  padding-inline: 13px;
+  container-type: inline-size;
 }
 .sy-ng-check { flex: none; }
 .sy-ng-toggle {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
   flex: 1 1 auto;
-  padding: 4px 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
   border: 0;
+  border-radius: 4px;
   background: none;
   color: var(--sy-fg);
   font: inherit;
   text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
 }
+.sy-ng-toggle:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 2px; }
 .sy-ng-chev {
+  flex: none;
   font-size: 12px;
-  color: var(--sy-faint);
+  color: var(--sy-muted);
   transition: transform .2s ease-out;
 }
 .sy-ng-chev--open {
   transform: rotate(90deg);
+}
+.sy-ng-icon { flex: none; font-size: 14px; color: var(--sy-faint); }
+.sy-ng-label {
+  flex: 0 1 auto;
+  min-width: 3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.sy-ng-toggle:hover .sy-ng-label { color: var(--sy-accent); }
+/* the summary keeps its width; the label gives way first */
+.sy-ng-sum {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--sy-muted);
+}
+.sy-ng-dot { color: var(--sy-faint); }
+.sy-ng-t-ok { --tone: var(--sy-ok); color: var(--tone); }
+.sy-ng-t-warn { --tone: var(--sy-warn); color: var(--tone); font-weight: 600; }
+.sy-ng-t-bad { --tone: var(--sy-bad); color: var(--tone); font-weight: 600; }
+.sy-ng-t-faint { color: var(--sy-faint); }
+/* light theme: the tone tokens are under 4.5:1 as 13px text on the page background; a step
+   darker (the same hue mixed with fg). Dark theme keeps the tokens (all ≥ 4.5:1). */
+:root[data-theme='light'] .sy-ng-t-ok,
+:root[data-theme='light'] .sy-ng-t-warn,
+:root[data-theme='light'] .sy-ng-t-bad { color: color-mix(in srgb, var(--tone) 80%, var(--sy-fg)); }
+.sy-ng-test.ant-btn { flex: none; height: 24px; color: var(--sy-muted); }
+.sy-ng-test.ant-btn:not(:disabled):hover { color: var(--sy-accent); }
+.sy-ng-test.ant-btn:disabled { color: var(--sy-faint); }
+/* the house ring (antd's own 3px ring is hardly visible on the dark page) */
+.sy-ng-test.ant-btn:focus-visible { outline: 2px solid var(--sy-accent); outline-offset: 1px; }
+/* a phone: the header keeps its one line: the quiet parts (「可用 4/4」 with nothing amiss,
+   「N 个已停用」) go, 测速 is its icon (the button keeps its aria-label) */
+@container (max-width: 480px) {
+  .sy-ng-quiet { display: none; }
+  /* the label keeps a readable start (「某某机场…」, 84px = 6 characters), then the summary gives
+     way: the summary is capped (toggle − chevron 12 − icon 14 − 3 gaps 24 − 84), not the label
+     widened (a min-width left a gap after a short label like 丽萨美国) */
+  .sy-ng-label { min-width: 0; }
+  .sy-ng-sum { max-width: calc(100% - 134px); min-width: 0; overflow: hidden; }
+  .sy-ng-test.ant-btn > :not(.ant-btn-icon) { display: none; }
+  .sy-ng-test.ant-btn { width: 24px; padding: 0; }
 }
 </style>

@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import type { Node } from '@/api/types'
-import { protocolTone } from '@/utils/cards'
+import { computed } from 'vue'
+import { protocolChips } from './nodeUtils'
 
-/** protocol · transport · security chips; the one look for cards, tables and the import preview */
-defineProps<{ node: Pick<Node, 'protocol' | 'transport' | 'security'> }>()
+/**
+ * protocol · transport · security chips; the one look for tiles, tables and the import preview:
+ * neutral (no per-protocol hue: colour is kept for the route and problems), 「TLS」 / 「Reality」.
+ */
+const props = defineProps<{ node: Pick<Node, 'protocol' | 'transport' | 'security'> }>()
+const chips = computed(() => protocolChips(props.node))
 </script>
 
 <template>
   <span class="inline-flex flex-wrap items-center gap-1">
-    <span class="sy-chip mono" :class="`sy-chip-${protocolTone(node.protocol || '')}`">{{ node.protocol || '?' }}</span>
-    <span v-if="node.transport" class="sy-chip mono">{{ node.transport }}</span>
-    <span v-if="node.security" class="sy-chip mono" :class="node.security === 'reality' ? 'sy-chip-signal' : ''">{{ node.security === 'reality' ? 'Reality' : node.security }}</span>
+    <span v-for="c in chips" :key="c.key" class="sy-chip">{{ c.text }}</span>
   </span>
 </template>

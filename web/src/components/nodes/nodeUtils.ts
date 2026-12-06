@@ -1,6 +1,10 @@
 // Pure helpers for the nodes page / import drawer (unit-tested with node:test).
 
-import type { Node, OutboundRef, SubscriptionInfo } from '../../api/types.ts'
+import type { Node, NodeLiveStat, OutboundRef, SubscriptionInfo } from '../../api/types.ts'
+import type { Tone } from '../../utils/status.ts'
+import { formatBytes as fmtBytes, formatRate } from '../../utils/format.ts'
+import { latencyTone } from '../../utils/status.ts'
+import { todayTotal } from '../../utils/traffic.ts'
 
 /** Fastest enabled node with a successful latency test, if any. */
 export function fastestNode(nodes: readonly Node[]): Node | undefined {
@@ -287,4 +291,318 @@ export function nodeRouteChip(n: Pick<Node, 'relayId' | 'directTwin' | 'serverId
     text: `经 ${x}`,
     title: n.serverId ? `经 ${x}：先连 ${x}，再由它转到这台服务器` : `经 ${x}：先连 ${x}，再由它连到这个节点`,
   }
+}
+
+// ---------------------------------------------------------------------------
+// r17 节点 page look: names inside a group, the group summary, the tile's chips, latency and
+// meta line, the status filter counts. Pure; the SFCs only render what these return.
+// ---------------------------------------------------------------------------
+
+/**
+ * The name shown on a tile inside its group: 「搬瓦工美国加州 · Trojan」 under the
+ * 「搬瓦工美国加州」 header reads 「Trojan」. Only a real 「<label> · 」 prefix is cut, and only
+ * when something is left; any other name (renamed, external, manual) stays whole.
+ */
+export function shortNodeName(name: string, groupLabel?: string | null): string {
+  const label = groupLabel?.trim()
+  if (!label)
+    return name
+  const prefix = `${label} · `
+  if (!name.startsWith(prefix))
+    return name
+  const rest = name.slice(prefix.length).trim()
+  return rest || name
+}
+
+/** where a node comes from (the group header icon, the table's 来源 cell) */
+export type NodeSourceKind = 'server' | 'external' | 'manual' | 'import'
+
+export function nodeSourceKind(n: Partial<Pick<Node, 'serverId' | 'extSubId' | 'source'>>): NodeSourceKind {
+  if (n.serverId)
+    return 'server'
+  if (n.extSubId)
+    return 'external'
+  return n.source?.trim() ? 'import' : 'manual'
+}
+
+export const SOURCE_KIND_TIP: Record<NodeSourceKind, string> = {
+  server: '由「我的服务器」生成',
+  external: '外部订阅：跟着订阅自动更新',
+  manual: '手动添加的节点',
+  import: '粘贴导入的订阅或分享链接',
+}
+
+export interface NodeGroupStats {
+  total: number
+  enabled: number
+  /** enabled and tested ok (= the 「可用」 filter) */
+  ok: number
+  /** enabled and timed out (= the 「超时」 filter) */
+  timeout: number
+  /** enabled, never tested */
+  untested: number
+  disabled: number
+  fastestMs: number | null
+}
+
+export function groupStats(nodes: readonly Pick<Node, 'enabled' | 'latencyMs'>[]): NodeGroupStats {
+  const s: NodeGroupStats = { total: nodes.length, enabled: 0, ok: 0, timeout: 0, untested: 0, disabled: 0, fastestMs: null }
+  for (const n of nodes) {
+    if (!n.enabled) {
+      s.disabled++
+      continue
+    }
+    s.enabled++
+    if (n.latencyMs === null || n.latencyMs === undefined) {
+      s.untested++
+    }
+    else if (n.latencyMs < 0) {
+      s.timeout++
+    }
+    else {
+      s.ok++
+      if (s.fastestMs === null || n.latencyMs < s.fastestMs)
+        s.fastestMs = n.latencyMs
+    }
+  }
+  return s
+}
+
+export interface SummaryPart {
+  key: string
+  /** plain text before the value (「最快」) */
+  label?: string
+  value: string
+  /** colours the value only; none = the header's muted text */
+  tone?: Tone | 'faint'
+  /** left out on a narrow header (a phone): it says nothing the other parts do not */
+  quiet?: boolean
+}
+
+/**
+ * The group header's summary, never empty: 「4 个 · 可用 4/4 · 最快 309 ms」, 「2 个 · 全部超时」,
+ * 「2 个 · 未测速」, with 「· 1 个已停用」 when some are off. Only the meaningful part is toned.
+ */
+export function groupSummary(nodes: readonly Pick<Node, 'enabled' | 'latencyMs'>[]): SummaryPart[] {
+  const s = groupStats(nodes)
+  const count: SummaryPart = { key: 'count', value: `${s.total} 个` }
+  const out: SummaryPart[] = [count]
+  if (!s.enabled) {
+    if (s.total)
+      out.push({ key: 'state', value: '全部已停用', tone: 'faint' })
+    return out
+  }
+  if (!s.ok && s.timeout === s.enabled) {
+    out.push({ key: 'state', value: '全部超时', tone: 'bad' })
+  }
+  else if (!s.ok && !s.timeout) {
+    out.push({ key: 'state', value: '未测速', tone: 'faint' })
+  }
+  else {
+    // none usable but some timed out (the rest untested): as bad as 全部超时
+    out.push({ key: 'state', label: '可用', value: `${s.ok}/${s.enabled}`, tone: s.timeout ? (s.ok ? 'warn' : 'bad') : undefined, quiet: !s.timeout })
+    // a phone shows 「可用 3/4」 when something is amiss: its 「/4」 says the size, 「5 个」 can go
+    if (s.timeout)
+      count.quiet = true
+  }
+  if (s.fastestMs !== null)
+    out.push({ key: 'fast', label: '最快', value: `${s.fastestMs} ms`, tone: latencyTone(s.fastestMs) })
+  if (s.disabled)
+    out.push({ key: 'off', value: `${s.disabled} 个已停用`, tone: 'faint', quiet: true })
+  return out
+}
+
+/** one string of the summary (aria / title) */
+export function groupSummaryText(parts: readonly SummaryPart[]): string {
+  return parts.map(p => (p.label ? `${p.label} ${p.value}` : p.value)).join(' · ')
+}
+
+/** 「TLS」 / 「Reality」: one casing on the tile, the table and the import preview */
+export function securityLabel(security: string | null | undefined): string {
+  const s = (security ?? '').trim()
+  return s.toLowerCase() === 'reality' ? 'Reality' : s.toUpperCase()
+}
+
+/**
+ * Chip tones: colour only where it means something. neutral = facts (protocol, transport,
+ * security, 已停用); plain = the 直连 twin (outlined, no hue); accent = the relay route and the
+ * rules link; warn / bad = a problem (the icon carries the hue, the text stays readable).
+ */
+export type NodeChipTone = 'neutral' | 'plain' | 'accent' | 'warn' | 'bad'
+
+export interface NodeChip {
+  key: string
+  text: string
+  tone: NodeChipTone
+  title?: string
+  /** a button chip (the rules link) */
+  act?: 'rules'
+}
+
+/** protocol · transport · security, all neutral (no per-protocol hue) */
+export function protocolChips(n: Pick<Node, 'protocol' | 'transport' | 'security'>): NodeChip[] {
+  const out: NodeChip[] = [{ key: 'protocol', text: n.protocol || '?', tone: 'neutral' }]
+  if (n.transport)
+    out.push({ key: 'transport', text: n.transport, tone: 'neutral' })
+  const sec = securityLabel(n.security)
+  if (sec)
+    out.push({ key: 'security', text: sec, tone: 'neutral' })
+  return out
+}
+
+/** what a tile / row needs to know of the node's relay */
+export interface RouteRelay {
+  name: string
+  enabled: boolean
+  /** ready / deploying / unreachable / failed / new */
+  status: string
+}
+
+/**
+ * The route chip with the relay's health: 「经 X」 accent while the relay is ready, warn when it is
+ * not, bad when it is gone, neutral when it is disabled; 「直连」 outlined. null = no chip.
+ * `statusLabel` is the relay status in words (relayStatusMeta(...).label).
+ */
+export function routeChip(
+  n: Pick<Node, 'relayId' | 'directTwin' | 'serverId'> & Partial<Pick<Node, 'viaTwin'>>,
+  relay: RouteRelay | undefined,
+  relaysLoaded: boolean,
+  statusLabel = '',
+): NodeChip | null {
+  const chip = nodeRouteChip(n, relay?.name)
+  if (!chip)
+    return null
+  if (chip.kind === 'direct')
+    return { key: 'route', text: chip.text, tone: 'plain', title: chip.title }
+  if (!relay) {
+    return relaysLoaded
+      ? { key: 'route', text: chip.text, tone: 'bad', title: `中转机 #${n.relayId} 已不存在：经由它的连接会失败，不会改走直连` }
+      : { key: 'route', text: chip.text, tone: 'accent', title: chip.title }
+  }
+  if (!relay.enabled)
+    return { key: 'route', text: chip.text, tone: 'neutral', title: `中转机「${relay.name}」已停用：经由它的连接会失败，不会改走直连` }
+  if (relay.status !== 'ready')
+    return { key: 'route', text: chip.text, tone: 'warn', title: `中转机${statusLabel}：经由它的连接会失败，不会改走直连` }
+  return { key: 'route', text: chip.text, tone: 'accent', title: chip.title }
+}
+
+export const REMOVED_TIP = '订阅里已经没有这个节点，但还有设备或规则在用，所以先停用保留。改掉引用后可以在外部订阅里刷新或删除。'
+
+/**
+ * A node's state chips in priority order: 已从订阅移除 (warn) or 已停用 (neutral, `disabled`
+ * only: the table has its own switch), then the route chip.
+ */
+export function stateChips(
+  n: Pick<Node, 'enabled'> & Partial<Pick<Node, 'extRemoved'>>,
+  route: NodeChip | null,
+  opts: { disabled?: boolean } = {},
+): NodeChip[] {
+  const out: NodeChip[] = []
+  if (n.extRemoved)
+    out.push({ key: 'removed', text: '已从订阅移除', tone: 'warn', title: REMOVED_TIP })
+  else if (!n.enabled && opts.disabled !== false)
+    out.push({ key: 'off', text: '已停用', tone: 'neutral', title: '节点已停用：设备和规则不会用它' })
+  if (route)
+    out.push(route)
+  return out
+}
+
+/** The tile's one chip line, in priority order (the ones that do not fit go behind 「+N」). */
+export function tileChips(
+  n: Pick<Node, 'enabled' | 'protocol' | 'transport' | 'security'> & Partial<Pick<Node, 'extRemoved'>>,
+  route: NodeChip | null,
+  rules: number,
+): NodeChip[] {
+  return [
+    ...stateChips(n, route),
+    ...protocolChips(n),
+    ...(rules > 0 ? [{ key: 'rules', text: `${rules} 条规则`, tone: 'accent' as const, title: '本节点专属规则', act: 'rules' as const }] : []),
+  ]
+}
+
+/**
+ * How many chips fit one line, decided from the chip widths (not from where they wrapped): all of
+ * them when they fit the whole line, else as many as fit (line − room for 「+N」).
+ */
+export function fitChipCount(widths: readonly number[], line: number, gap: number, moreRoom: number): number {
+  const all = widths.reduce((n, w, i) => n + w + (i ? gap : 0), 0)
+  if (all <= line + 0.5)
+    return widths.length
+  const room = line - moreRoom
+  let used = 0
+  let fit = 0
+  for (const w of widths) {
+    const next = used + (fit ? gap : 0) + w
+    if (next > room + 0.5)
+      break
+    used = next
+    fit++
+  }
+  return fit
+}
+
+export interface LatencyView {
+  state: 'testing' | 'off' | 'none' | 'bad' | 'ms'
+  /** 「309」 / 「超时」 / 「未测速」 / 「—」 / '' while testing */
+  value: string
+  tone: Tone | 'faint'
+}
+
+/** The tile's latency: the number (「ms」 drawn apart), 超时, 未测速, 「—」 when disabled, a spinner. */
+export function latencyView(ms: number | null | undefined, o: { testing?: boolean, enabled?: boolean } = {}): LatencyView {
+  if (o.testing)
+    return { state: 'testing', value: '', tone: 'busy' }
+  if (o.enabled === false)
+    return { state: 'off', value: '—', tone: 'faint' }
+  if (ms === null || ms === undefined)
+    return { state: 'none', value: '未测速', tone: 'faint' }
+  if (ms < 0)
+    return { state: 'bad', value: '超时', tone: 'bad' }
+  return { state: 'ms', value: String(ms), tone: latencyTone(ms) }
+}
+
+export interface MetaPart {
+  key: 'use' | 'today' | 'down' | 'up' | 'conn' | 'tested' | 'idle'
+  text: string
+}
+
+/**
+ * The tile's meta line (always reserved, one line): 「3 台在用 · 今日 3.6 GB · ↓2.1 MB/s ↑96 KB/s」.
+ * Rates only when above 0 (an open but idle node says 「N 个连接」); with no use and no traffic
+ * 「测于 12 分钟前」; 「还没有设备用它」 for an untested, unused node.
+ */
+export function nodeMetaParts(used: number, live: Pick<NodeLiveStat, 'downRate' | 'upRate' | 'connections' | 'today'> | null | undefined, testedAgo: string): MetaPart[] {
+  const out: MetaPart[] = []
+  if (used > 0)
+    out.push({ key: 'use', text: `${used} 台在用` })
+  const today = todayTotal(live)
+  if (today > 0)
+    out.push({ key: 'today', text: `今日 ${fmtBytes(today)}` })
+  const down = live?.downRate ?? 0
+  const up = live?.upRate ?? 0
+  if (down > 0)
+    out.push({ key: 'down', text: formatRate(down) })
+  if (up > 0)
+    out.push({ key: 'up', text: formatRate(up) })
+  if (down <= 0 && up <= 0 && (live?.connections ?? 0) > 0)
+    out.push({ key: 'conn', text: `${live!.connections} 个连接` })
+  if (!out.length && testedAgo)
+    out.push({ key: 'tested', text: `测于 ${testedAgo}` })
+  // never an empty line: an untested, unused node says so (as the ⋯ menu does)
+  if (!out.length)
+    out.push({ key: 'idle', text: '还没有设备用它' })
+  return out
+}
+
+/**
+ * 按今日流量: busiest first; the ties (most nodes: no traffic today) keep the default grouped
+ * order (`base`), enabled before disabled, so the list does not look shuffled.
+ */
+export function trafficOrder<T extends Pick<Node, 'id' | 'enabled'>>(base: readonly T[], today: (n: T) => number): T[] {
+  const at = new Map(base.map((n, i) => [n.id, i]))
+  const bytes = new Map(base.map(n => [n.id, today(n)]))
+  return [...base].sort((a, b) =>
+    (bytes.get(b.id)! - bytes.get(a.id)!)
+    || (Number(b.enabled) - Number(a.enabled))
+    || (at.get(a.id)! - at.get(b.id)!))
 }

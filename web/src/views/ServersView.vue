@@ -375,7 +375,7 @@ async function test(ids: number[]) {
           storage-key="servers"
         >
           <template #batch>
-            <a-button size="small" :loading="[...testing].some(id => selected.includes(id))" @click="test([...selected])">
+            <a-button size="small" :auto-insert-space="false" :loading="[...testing].some(id => selected.includes(id))" @click="test([...selected])">
               检测
             </a-button>
           </template>

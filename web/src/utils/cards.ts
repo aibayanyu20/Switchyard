@@ -52,6 +52,18 @@ export function matchNodeFilter(n: Pick<Node, 'enabled' | 'latencyMs'>, f: NodeF
   }
 }
 
+/** r17 how many nodes each status filter shows (counted on the list the other filters left) */
+export function nodeFilterCounts(nodes: readonly Pick<Node, 'enabled' | 'latencyMs'>[]): Record<NodeFilter, number> {
+  const c: Record<NodeFilter, number> = { all: nodes.length, ok: 0, timeout: 0, disabled: 0 }
+  for (const n of nodes) {
+    for (const f of ['ok', 'timeout', 'disabled'] as const) {
+      if (matchNodeFilter(n, f))
+        c[f]++
+    }
+  }
+  return c
+}
+
 function refId(ref: string): number | null {
   const m = /^node:(\d+)$/.exec(ref)
   return m ? Number(m[1]) : null

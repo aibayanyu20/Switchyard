@@ -17,7 +17,8 @@ const props = withDefaults(defineProps<{
   count: number
   /** all items: given (a filter or search narrows the list), the count reads 「1 / 5」 */
   total?: number
-  filterOptions: Array<{ label: string, value: string }>
+  /** `count`: shown after the label in faint tabular figures (「可用 17」) */
+  filterOptions: Array<{ label: string, value: string, count?: number }>
   /** ids currently visible (select-all acts on these) */
   visibleIds: number[]
   /** localStorage key suffix for the view mode */
@@ -25,7 +26,10 @@ const props = withDefaults(defineProps<{
   /** hide the 卡片/表格 toggle */
   hideViewToggle?: boolean
   searchPlaceholder?: string
-}>(), { hideViewToggle: false, searchPlaceholder: '搜索' })
+  /** keep the room of 「total / total」 for the count, so filtering or typing a search does not
+   *  move the controls after it (「节点 25」 → 「节点 3 / 25」) */
+  reserveCount?: boolean
+}>(), { hideViewToggle: false, searchPlaceholder: '搜索', reserveCount: false })
 
 const view = defineModel<ListView>('view', { required: true })
 const filter = defineModel<string>('filter', { required: true })
@@ -36,6 +40,13 @@ const query = defineModel<string | undefined>('query', { default: undefined })
 const mobile = useMediaQuery('(max-width: 767px)')
 const drawerOpen = ref(false)
 const activeFilterLabel = computed(() => props.filterOptions.find(o => o.value === filter.value)?.label)
+/** digits of the widest count: every count keeps that room, so 「全部 25」 → 「全部 0」 (a search)
+ *  does not move the search box and the rest of the row */
+const countDigits = computed(() => String(Math.max(props.total ?? 0, props.count, ...props.filterOptions.map(o => o.count ?? 0))).length)
+/** the segmented options: a label with its count when one is given */
+const segOptions = computed(() => props.filterOptions.map(o => (o.count === undefined
+  ? { label: o.label, value: o.value }
+  : { value: o.value, label: h('span', { class: 'sy-lt-opt', title: `${o.label} ${o.count} 个` }, [o.label, h('span', { class: 'sy-lt-n', style: `display: inline-block; min-width: ${countDigits.value}ch; margin-inline-start: 4px; font-size: 12px; font-variant-numeric: tabular-nums; text-align: start` }, String(o.count))]) })))
 
 const KEY = `sy-view:${props.storageKey}`
 try {
@@ -57,6 +68,11 @@ const viewOptions = [
 ]
 
 const all = computed(() => selectAllState(props.visibleIds, selected.value))
+/** the widest the count gets (tabular figures: same digits = same width) */
+const countRoom = computed(() => {
+  const n = Math.max(props.count, props.total ?? props.count)
+  return `${n} / ${n}`
+})
 
 function toggleAll(checked: boolean) {
   selected.value = checked ? [...props.visibleIds] : []
@@ -66,9 +82,9 @@ function toggleAll(checked: boolean) {
 <template>
   <div class="sy-lt">
     <div class="sy-lt-row">
-      <span class="sy-lt-title">{{ title }}<span class="sy-lt-count" :title="total !== undefined ? `显示 ${count} 个，共 ${total} 个` : undefined">{{ total !== undefined ? `${count} / ${total}` : count }}</span></span>
+      <span class="sy-lt-title">{{ title }}<span class="sy-lt-count" :class="{ 'sy-lt-count-r': reserveCount }" :title="total !== undefined ? `显示 ${count} 个，共 ${total} 个` : undefined"><span>{{ total !== undefined ? `${count} / ${total}` : count }}</span><span v-if="reserveCount" class="sy-lt-room" aria-hidden="true">{{ countRoom }}</span></span></span>
       <a-segmented v-if="!hideViewToggle && !mobile" v-model:value="view" :options="viewOptions" size="small" />
-      <a-segmented v-if="!mobile" v-model:value="filter" :options="filterOptions" size="small" />
+      <a-segmented v-if="!mobile" v-model:value="filter" :options="segOptions" size="small" />
       <a-input
         v-if="query !== undefined"
         v-model:value="query"
@@ -106,11 +122,11 @@ function toggleAll(checked: boolean) {
     </div>
     <a-drawer v-if="mobile" v-model:open="drawerOpen" title="筛选" placement="bottom" size="auto" root-class="sy-sheet">
       <div class="flex flex-col gap-4">
-        <a-segmented v-model:value="filter" :options="filterOptions" block />
+        <a-segmented v-model:value="filter" :options="segOptions" block />
         <slot name="filters" />
       </div>
       <template #footer>
-        <a-button type="primary" block @click="drawerOpen = false">
+        <a-button type="primary" block :auto-insert-space="false" @click="drawerOpen = false">
           完成
         </a-button>
       </template>
@@ -157,6 +173,10 @@ function toggleAll(checked: boolean) {
   font-variant-numeric: tabular-nums;
   color: var(--sy-muted);
 }
+/* the count and an invisible 「25 / 25」 in one grid cell: the cell is as wide as the widest */
+.sy-lt-count-r { display: inline-grid; }
+.sy-lt-count-r > span { grid-area: 1 / 1; }
+.sy-lt-room { visibility: hidden; }
 .sy-lt-search {
   /* 240px fits 「搜索名称、地址、服务商」 without 「…」; it gives way (down to 120px on a phone)
      before anything after it (筛选, 全选) wraps to a second row */
@@ -164,6 +184,10 @@ function toggleAll(checked: boolean) {
   min-width: 0;
   max-width: 240px;
 }
+/* 「可用 17」: the count in the body font's equal-width figures (inline: the phone drawer is
+   teleported), quieter than the label (render-function nodes: no scope attribute, hence :deep) */
+.sy-lt :deep(.sy-lt-n) { color: var(--sy-faint); }
+.sy-lt :deep(.ant-segmented-item-selected .sy-lt-n) { color: var(--sy-muted); }
 .sy-lt-active {
   margin-inline-start: 4px;
   color: var(--sy-accent);
