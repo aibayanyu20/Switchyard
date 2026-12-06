@@ -29,7 +29,9 @@ const props = withDefaults(defineProps<{
   /** keep the room of 「total / total」 for the count, so filtering or typing a search does not
    *  move the controls after it (「节点 25」 → 「节点 3 / 25」) */
   reserveCount?: boolean
-}>(), { hideViewToggle: false, searchPlaceholder: '搜索', reserveCount: false })
+  /** v0.32: false = no 全选 (lists without selection, e.g. 连接) */
+  selectable?: boolean
+}>(), { hideViewToggle: false, searchPlaceholder: '搜索', reserveCount: false, selectable: true })
 
 const view = defineModel<ListView>('view', { required: true })
 const filter = defineModel<string>('filter', { required: true })
@@ -107,6 +109,7 @@ function toggleAll(checked: boolean) {
         筛选<span v-if="filter !== 'all' && activeFilterLabel" class="sy-lt-active">· {{ activeFilterLabel }}</span>
       </a-button>
       <a-checkbox
+        v-if="selectable"
         :checked="all.checked"
         :indeterminate="all.indeterminate"
         :disabled="!visibleIds.length"

@@ -435,12 +435,15 @@ export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   server_expiring: '服务器快到期',
   ext_failed: '外部订阅更新失败',
   ext_low: '外部订阅快用完',
+  connlog_paused: '连接记录暂停保存',
 }
 
-/** what the alert is about: { kind, id } of its ref ("server:2/trojan" → server 2, "host" → this machine) */
-export function alertRef(ref: string): { kind: 'subscriber' | 'server' | 'ext' | 'host' | '', id: number } {
+/** what the alert is about: { kind, id } of its ref ("server:2/trojan" → server 2, "host" → this machine, "connlog" → 连接 page's 长期保存) */
+export function alertRef(ref: string): { kind: 'subscriber' | 'server' | 'ext' | 'host' | 'connlog' | '', id: number } {
   if (ref === 'host')
     return { kind: 'host', id: 0 }
+  if (ref === 'connlog')
+    return { kind: 'connlog', id: 0 }
   const m = /^(subscriber|server|ext):(\d+)/.exec(ref)
   if (!m)
     return { kind: '', id: 0 }
@@ -459,6 +462,8 @@ export function alertLink(ref: string): { path: string, query?: Record<string, s
       return { path: '/subscriptions', query: { user: String(r.id) } }
     case 'ext':
       return { path: '/subscriptions', query: { tab: 'external', ext: String(r.id) } }
+    case 'connlog':
+      return { path: '/connections', query: { tab: 'closed' } }
     default:
       return null
   }

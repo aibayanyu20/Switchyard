@@ -28,9 +28,12 @@ const (
 	Blocked Kind = "blocked"
 	// Failed: routed, but the connection or the DNS query failed here.
 	Failed Kind = "failed"
+	// Routed (请求日志, v0.32) is only handed to Parser.OnRequest: the request
+	// was routed to Outbound. It is never one of the 待处理请求 kinds.
+	Routed Kind = "routed"
 )
 
-// Valid reports whether k is one of the kinds.
+// Valid reports whether k is one of the 待处理请求 kinds (Routed is not).
 func (k Kind) Valid() bool { return k == Unmatched || k == Blocked || k == Failed }
 
 // Event is one request. User, RuleNet or RuleMAC is the source the matched rule
@@ -50,6 +53,13 @@ type Event struct {
 	Rule     string // the rule as sing-box prints it ("" for DNS)
 	Error    string // Failed
 	Fallback bool   // Rule is the source's fallback rule: nothing about the site
+
+	// InboundUser is the proxy user sing-box names on the inbound line
+	// ("[dev-01] inbound connection to …"), whatever rule matched; Inbound
+	// is the inbound's type ("mixed", "tun", …; "" = not logged). 请求日志
+	// (v0.32) attributes by them; 待处理请求 goes by the rule only.
+	InboundUser string
+	Inbound     string
 }
 
 const (
@@ -59,6 +69,8 @@ const (
 
 type conn struct {
 	at       time.Time
+	user     string // proxy user of the inbound line
+	inbound  string // inbound type
 	source   netip.Addr
 	ip       netip.Addr
 	host     string
@@ -73,6 +85,15 @@ type conn struct {
 // safe for concurrent use.
 type Parser struct {
 	conns map[string]*conn
+	// OnRequest (请求日志, v0.32), when set, is called from Feed with every
+	// request the stream decides, whoever made it and wherever it goes: Kind
+	// Routed (a route rule picked Outbound), Blocked (any reject, also by a
+	// port / protocol rule or the source's fallback; Fallback tells) or Failed
+	// (the connection could not be opened; the DNS queries of clients and
+	// connections the client gave up on are left out). A failed request is
+	// handed over twice: when it was routed and when it failed. Feed's own
+	// result (待处理请求) does not change with it.
+	OnRequest func(Event)
 }
 
 // NewParser returns an empty Parser (one per stream).
@@ -81,7 +102,7 @@ func NewParser() *Parser { return &Parser{conns: map[string]*conn{}} }
 var (
 	reLine     = regexp.MustCompile(`^\[(\d+) [^\]]*\] (.*)$`)
 	reMatch    = regexp.MustCompile(`^router: (pre-)?match\[\d+\] (.*)$`)
-	reUser     = regexp.MustCompile(`^\[[^\]]*\] `)
+	reUser     = regexp.MustCompile(`^\[([^\]]*)\] `)
 	reRoute    = regexp.MustCompile(`^route\(([^),]+)`)
 	reScope    = regexp.MustCompile(`(?:^|\s)(auth_user|source_ip_cidr|source_mac_address)=(\[[^\]]*\]|\S+)`)
 	reFallback = regexp.MustCompile(`^(?:(?:inbound|auth_user|source_ip_cidr|source_mac_address)=(?:\[[^\]]*\]|\S+)\s*)+$`)
@@ -100,12 +121,20 @@ func (p *Parser) Feed(now time.Time, payload string) (Event, bool) {
 	id, msg := m[1], m[2]
 	switch {
 	case strings.HasPrefix(msg, "inbound/"):
-		_, rest, ok := strings.Cut(msg, ": ")
+		in, rest, ok := strings.Cut(msg, ": ")
 		if !ok {
 			return Event{}, false
 		}
-		rest = reUser.ReplaceAllString(rest, "")
 		c := p.conn(now, id)
+		if typ, _, ok := strings.Cut(strings.TrimPrefix(in, "inbound/"), "["); ok && len(typ) <= 32 {
+			c.inbound = typ
+		}
+		if u := reUser.FindStringSubmatch(rest); u != nil {
+			if len(u[1]) <= 64 {
+				c.user = u[1]
+			}
+			rest = rest[len(u[0]):]
+		}
 		if strings.HasPrefix(rest, "inbound DNS ") {
 			c.dns = true
 		}
@@ -138,6 +167,7 @@ func (p *Parser) Feed(now time.Time, payload string) (Event, bool) {
 		delete(p.conns, id)
 		e := c.event(Failed)
 		e.Error = x[2]
+		p.request(e)
 		return e, e.usable()
 	case strings.HasPrefix(msg, "dns: exchange failed for "):
 		x := reDNSFail.FindStringSubmatch(msg)
@@ -203,6 +233,9 @@ func (p *Parser) router(now time.Time, id, msg string) (Event, bool) {
 		c.rule, c.outbound = rule, "block"
 		delete(p.conns, id)
 		e := c.event(Blocked)
+		if !c.dns {
+			p.request(e)
+		}
 		if fallback(rule) {
 			e.Kind = Unmatched
 		} else if !siteRule(rule) {
@@ -225,11 +258,21 @@ func (p *Parser) router(now time.Time, id, msg string) (Event, bool) {
 // routed is called once the final rule of a connection is known. The
 // connection is kept: it may still fail.
 func (p *Parser) routed(_ string, c *conn) (Event, bool) {
+	if !c.dns && p.OnRequest != nil {
+		p.request(c.event(Routed))
+	}
 	if c.dns || !fallback(c.rule) {
 		return Event{}, false
 	}
 	e := c.event(Unmatched)
 	return e, e.usable()
+}
+
+// request hands e to OnRequest when it names a destination.
+func (p *Parser) request(e Event) {
+	if p.OnRequest != nil && (e.Host != "" || e.IP.IsValid()) {
+		p.OnRequest(e)
+	}
 }
 
 func (p *Parser) conn(now time.Time, id string) *conn {
@@ -258,7 +301,8 @@ func (p *Parser) evict(now time.Time) {
 }
 
 func (c *conn) event(k Kind) Event {
-	e := Event{Kind: k, Fallback: fallback(c.rule), Source: c.source, Host: c.host, IP: c.ip, Port: c.port, Network: c.network, Outbound: c.outbound, Rule: c.rule}
+	e := Event{Kind: k, Fallback: fallback(c.rule), Source: c.source, Host: c.host, IP: c.ip, Port: c.port, Network: c.network,
+		Outbound: c.outbound, Rule: c.rule, InboundUser: c.user, Inbound: c.inbound}
 	scope, _, _ := strings.Cut(c.rule, " && ")
 	for _, m := range reScope.FindAllStringSubmatch(scope, -1) {
 		v, _, _ := strings.Cut(strings.Trim(m[2], "[]"), " ")

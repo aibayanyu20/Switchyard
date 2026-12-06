@@ -142,7 +142,7 @@ function ruleBox(r: SimResult): { id: string, label: string, sub: string, title:
   const owner = layer === 'node' && r.source?.nodeName
     ? `「${r.source.nodeName}」`
     : layer === 'profile' && r.source?.profileName
-      ? `「${r.source.profileName}」`
+      ? `${r.source.profilePrivate ? '（专用）' : ''}「${r.source.profileName}」`
       : layer === 'external' && r.source?.extSubName ? `「${r.source.extSubName}」` : ''
   const why = r.note || r.why || reasonWhy(r.reason)
   return {

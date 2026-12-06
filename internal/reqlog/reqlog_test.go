@@ -2,6 +2,7 @@ package reqlog
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -122,5 +123,107 @@ func TestParserIsBounded(t *testing.T) {
 	}
 	if len(p.conns) > maxConns {
 		t.Fatal(len(p.conns))
+	}
+}
+
+// OnRequest (请求日志) sees every request sing-box decided, while Feed's own
+// result (待处理请求) stays what it was.
+func TestParserOnRequest(t *testing.T) {
+	const tun = "inbound=in-tun source_ip_cidr=10.10.10.98/32"
+	var got []string
+	p := NewParser()
+	p.OnRequest = func(e Event) {
+		s := func(v interface {
+			IsValid() bool
+			String() string
+		}) string {
+			if v.IsValid() {
+				return v.String()
+			}
+			return ""
+		}
+		got = append(got, fmt.Sprintf("%s|%s|%s|%s|%s|%d|%s|%s|%t|%s", e.Kind, e.User, s(e.Source), e.Host, s(e.IP), e.Port, e.Network, e.Outbound, e.Fallback, e.Error))
+	}
+	pending := feed(t, p,
+		// routed to a node by a site rule: logged, not pending
+		"[1 0ms] inbound/tun[in-tun]: inbound connection from 10.10.10.98:50000",
+		"[1 0ms] inbound/tun[in-tun]: inbound connection to 93.184.216.34:443",
+		"[1 0ms] router: match[0] inbound=in-tun => sniff",
+		"[1 2ms] router: sniffed protocol: tls, domain: www.example.com, client: chromium",
+		"[1 2ms] router: match[4] "+tun+" && rule_set=user-builtin-cn => route(node-3)",
+		// the fallback rule: logged and pending (unmatched)
+		"[2 0ms] inbound/mixed[in-proxy]: inbound connection from 10.10.10.5:49741",
+		"[2 1ms] inbound/mixed[in-proxy]: [dev-01] inbound connection to example.org:8443",
+		"[2 4ms] router: match[3] auth_user=dev-01 => route(direct)",
+		// then it fails: logged twice
+		"[2 5.00s] connection: open connection to example.org:8443 using outbound/direct[direct]: dial tcp: i/o timeout",
+		// a blocked port (not pending): logged
+		"[3 0ms] inbound/tun[in-tun]: inbound connection from 10.10.10.98:50001",
+		"[3 0ms] inbound/tun[in-tun]: inbound connection to 93.184.216.34:25",
+		"[3 2ms] router: match[4] inbound=in-tun port=[25 465 587] source_ip_cidr=10.10.10.98/32 => reject",
+		// a client that gave up: routed only
+		"[4 0ms] inbound/tun[in-tun]: inbound connection to 10.10.10.1:443",
+		"[4 2ms] router: match[9] "+tun+" => route(direct)",
+		"[4 5.00s] connection: open connection to 10.10.10.1:443 using outbound/direct[direct]: context canceled",
+		// a forwarded UDP flow
+		"[5 0ms] router: sniffed packet protocol: quic, domain: example.com",
+		"[5 0ms] router: pre-match[9] "+tun+" => route(direct)",
+		"[5 0ms] router: pre-match: forward udp connection from 10.10.10.98 to 93.184.216.34 via outbound/direct[direct]",
+		// DNS is not a request; neither is a line without a destination
+		"[6 0ms] inbound/tun[in-tun]: inbound packet connection to 8.8.8.8:53",
+		"[6 0ms] router: match[1] inbound=in-tun protocol=dns => hijack-dns",
+		"[7 0ms] router: match[9] inbound=in-tun => route(direct)",
+	)
+	want := []string{
+		"routed||10.10.10.98|www.example.com|93.184.216.34|443|tcp|node-3|false|",
+		"routed|dev-01|10.10.10.5|example.org||8443|tcp|direct|true|",
+		"failed|dev-01|10.10.10.5|example.org||8443|tcp|direct|true|dial tcp: i/o timeout",
+		"blocked||10.10.10.98||93.184.216.34|25|tcp|block|false|",
+		"routed||||10.10.10.1|443|tcp|direct|true|",
+		"routed||10.10.10.98|example.com|93.184.216.34|0|udp|direct|true|",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("logged:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	var kinds []string
+	for _, e := range pending {
+		kinds = append(kinds, string(e.Kind)+" "+e.Host)
+	}
+	// the same as without OnRequest
+	if g := strings.Join(kinds, ", "); g != "unmatched example.org, failed example.org, unmatched example.com" {
+		t.Fatalf("pending: %s", g)
+	}
+}
+
+// The proxy user and the inbound type of the inbound lines reach the event
+// (请求日志 attributes a request by them when the rule names nobody, like
+// the panel's own loopback guard); Feed's result does not use them.
+func TestParserInboundUser(t *testing.T) {
+	var got []string
+	p := NewParser()
+	p.OnRequest = func(e Event) {
+		got = append(got, fmt.Sprintf("%s|%s|%s|%s|%s", e.Kind, e.User, e.InboundUser, e.Inbound, e.Host))
+	}
+	feed(t, p,
+		"[1 0ms] inbound/mixed[in-proxy]: inbound connection from 127.0.0.1:50000",
+		"[1 0ms] inbound/mixed[in-proxy]: [pc] inbound connection to localhost:57106",
+		"[1 1ms] router: match[0] inbound=[in-proxy] domain=[localhost] domain_suffix=[.localhost] ip_cidr=[127.0.0.0/8 ::1/128] => reject",
+		"[2 0ms] inbound/mixed[in-proxy]: inbound connection from 127.0.0.1:50001",
+		"[2 0ms] inbound/mixed[in-proxy]: [phone] inbound connection to sg.example.com:443",
+		"[2 1ms] router: match[5] auth_user=phone => route(node-2)",
+		"[3 0ms] inbound/tun[in-tun]: inbound connection from 10.10.10.98:50000",
+		"[3 0ms] inbound/tun[in-tun]: inbound connection to 93.184.216.34:443",
+		"[3 2ms] router: match[9] inbound=in-tun source_ip_cidr=10.10.10.98/32 => route(direct)",
+		"[4 0ms] inbound/mixed[in-proxy]: ["+strings.Repeat("u", 80)+"] inbound connection to a.example.com:443",
+		"[4 1ms] router: match[5] auth_user=x => route(direct)",
+	)
+	want := []string{
+		"blocked||pc|mixed|localhost",
+		"routed|phone|phone|mixed|sg.example.com",
+		"routed|||tun|",
+		"routed|x||mixed|a.example.com",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

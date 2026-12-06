@@ -192,6 +192,9 @@ func (l *siteList) title() string {
 	case scopeDevice:
 		return "设备 " + l.name
 	case scopeProfile:
+		if l.profile != nil && l.profile.Private() { // v0.32
+			return "设备专用规则方案 " + l.name
+		}
 		return "规则方案 " + l.name
 	}
 	return "全局规则"
@@ -442,6 +445,9 @@ type requestScope struct {
 	Devices     []string              `json:"devices"`
 	Subscribers int                   `json:"subscribers"`
 	Categories  []requestCategoryRule `json:"categories"` // what the scope has a rule for
+	// Private (v0.32, profile scope): the device's private copy; a rule
+	// put there reaches this device only.
+	Private bool `json:"private,omitempty"`
 }
 
 // handleInspectRequest says what happens to a site now and where it can go.
@@ -496,7 +502,8 @@ func (s *Server) handleInspectRequest(w http.ResponseWriter, r *http.Request) {
 		if l == nil {
 			continue
 		}
-		rs := requestScope{Scope: sc, ID: l.id, Name: l.name, Devices: l.devices, Subscribers: l.subscribers, Categories: []requestCategoryRule{}}
+		rs := requestScope{Scope: sc, ID: l.id, Name: l.name, Devices: l.devices, Subscribers: l.subscribers, Categories: []requestCategoryRule{},
+			Private: l.profile != nil && l.profile.Private()}
 		for _, c := range model.Catalog {
 			if i := categoryRule(l.rules, c.Name); i >= 0 {
 				rs.Categories = append(rs.Categories, requestCategoryRule{Name: c.Name, Label: c.Label, Outbound: string(l.rules[i].Outbound)})

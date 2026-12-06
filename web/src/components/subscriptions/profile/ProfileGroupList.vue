@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import type { ProfileGroup } from '@/api/types'
+import type { ProfileGroup, SelectPick } from '@/api/types'
 import { DownOutlined, HolderOutlined, PlusOutlined, UpOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import { VueDraggable } from 'vue-draggable-plus'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
+import { pickFirst } from '@/utils/deviceProfile'
 import { GROUP_TEMPLATES, groupReachesProxy, groupUsers, kindInfo, memberSummary } from '@/utils/profileGroups'
+import DevicePickSelect from './DevicePickSelect.vue'
 import ProfileGroupEditor from './ProfileGroupEditor.vue'
 
 /**
@@ -29,10 +31,19 @@ const props = withDefaults(defineProps<{
   /** auto groups (servers / external subscriptions), read-only */
   autoGroups: readonly { key: string, name: string, hint: string }[]
   flashId?: number | null
-}>(), { flashId: null })
+  /**
+   * v0.32 a device-private copy: 「这台设备用哪个」 under each 手动选择 group (group id → the saved
+   * picks). undefined = a shared profile (no picker).
+   */
+  picks?: Readonly<Record<number, SelectPick>>
+  /** v0.32 a device-private copy: the pickers and the device wording (picks may still be loading) */
+  forDevice?: boolean
+  /** v0.32 the picks could not be loaded (the pickers offer 重试) */
+  picksFailed?: boolean
+}>(), { flashId: null, picks: undefined, forDevice: false, picksFailed: false })
 const groups = defineModel<ProfileGroup[]>('groups', { required: true })
 const expanded = defineModel<number | null>('expanded', { required: true })
-const emit = defineEmits<{ add: [template?: string], remove: [id: number], done: [id: number] }>()
+const emit = defineEmits<{ add: [template?: string], remove: [id: number], done: [id: number], retryPicks: [] }>()
 
 const relays = useRelaysStore()
 const subs = useSubscriptionsStore()
@@ -62,6 +73,12 @@ function toggle(id: number) {
 function update(i: number, g: ProfileGroup) {
   groups.value = groups.value.map((x, j) => (j === i ? g : x))
 }
+/** 「这台设备用哪个」: that member first */
+function pick(i: number, member: string) {
+  const g = groups.value[i]
+  if (g)
+    update(i, pickFirst(g, member))
+}
 </script>
 
 <template>
@@ -71,7 +88,8 @@ function update(i: number, g: ProfileGroup) {
       <span class="sy-pgl-main">
         <span class="font-500">节点选择</span>
         <span class="sy-chip">手动</span>
-        <span class="sy-pgl-sum text-caption text-sy-faint">内置 · 包含自动选择{{ selectGroupsText }}和所有节点</span>
+        <span v-if="forDevice" class="sy-pgl-sum text-caption text-sy-faint">内置 · 在这台设备上 = 它的默认出口</span>
+        <span v-else class="sy-pgl-sum text-caption text-sy-faint">内置 · 包含自动选择{{ selectGroupsText }}和所有节点</span>
       </span>
       <span class="sy-chip sy-chip-plain">固定</span>
     </div>
@@ -80,7 +98,8 @@ function update(i: number, g: ProfileGroup) {
       <span class="sy-pgl-main">
         <span class="font-500">自动选择</span>
         <span class="sy-chip">自动测速</span>
-        <span class="sy-pgl-sum text-caption text-sy-faint">内置 · 所有节点里自动用最快的</span>
+        <span v-if="forDevice" class="sy-pgl-sum text-caption text-sy-faint">内置 · 在这台设备上 = 它的默认出口</span>
+        <span v-else class="sy-pgl-sum text-caption text-sy-faint">内置 · 所有节点里自动用最快的</span>
       </span>
       <span class="sy-chip sy-chip-plain">固定</span>
     </div>
@@ -119,6 +138,16 @@ function update(i: number, g: ProfileGroup) {
               <DownOutlined v-else />
             </template>
           </a-button>
+          <DevicePickSelect
+            v-if="forDevice && g.kind === 'select'"
+            :group="g"
+            :pick="picks?.[g.id]"
+            :loaded="picks !== undefined"
+            :lookup="lookup"
+            :failed="picksFailed"
+            @pick="m => pick(i, m)"
+            @retry="emit('retryPicks')"
+          />
         </div>
         <ProfileGroupEditor
           v-if="expanded === g.id"

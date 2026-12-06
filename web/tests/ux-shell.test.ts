@@ -13,7 +13,7 @@ test('router: shell pages have unique sidebar orders and the 流量与用量 tit
   assert.equal(new Set(orders).size, orders.length, `duplicate order in ${orders.join(',')}`)
   assert.match(router, /name: 'usage'.*title: '流量与用量'/)
   // route names behind ?tab= deep links stay
-  for (const n of ['overview', 'devices', 'nodes', 'servers', 'gateway', 'subscriptions', 'usage', 'rules', 'requests', 'topology', 'system'])
+  for (const n of ['overview', 'devices', 'nodes', 'servers', 'gateway', 'subscriptions', 'usage', 'connections', 'rules', 'requests', 'topology', 'system'])
     assert.match(router, new RegExp(`name: '${n}'`))
 })
 
@@ -25,9 +25,9 @@ test('nav: sections in order, usage renamed, gateway tab only while on', () => {
   assert.match(nav, /label: '流量与用量'/)
   assert.doesNotMatch(nav, /label: '用量'/)
   assert.match(nav, /tab: gatewayOn\.value/)
-  // item order follows the sections: 首页 · 设备 · 旁路由 · 节点 · 我的服务器 · 订阅 · 流量与用量 · 分流规则 · 待处理请求 · 配置拓扑 · 系统设置
+  // item order follows the sections: 首页 · 设备 · 旁路由 · 节点 · 我的服务器 · 订阅 · 流量与用量 · 连接 (v0.32) · 分流规则 · 待处理请求 · 配置拓扑 · 系统设置
   const names = [...nav.matchAll(/name: '(\w+)', label/g)].map(m => m[1])
-  assert.deepEqual(names, ['overview', 'devices', 'nodes', 'servers', 'subscriptions', 'usage', 'rules', 'requests', 'topology', 'system'])
+  assert.deepEqual(names, ['overview', 'devices', 'nodes', 'servers', 'subscriptions', 'usage', 'connections', 'rules', 'requests', 'topology', 'system'])
   assert.ok(nav.indexOf('name: \'devices\'') < nav.indexOf('name: \'gateway\'') && nav.indexOf('name: \'gateway\'') < nav.indexOf('name: \'nodes\''))
 })
 

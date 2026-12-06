@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"switchyard/internal/connlog"
 	"switchyard/internal/guard"
 	"switchyard/internal/model"
 	"switchyard/internal/relay"
@@ -191,6 +192,28 @@ type Server struct {
 
 	reqs *requestCollector // 待处理请求 (v0.25)
 
+	// v0.32 连接 page (connections.go): its state, the 1 s poll lease
+	// (GET /api/connections) and the page lease (any of its GETs; records
+	// 已结束 / 请求日志 and keeps the /logs reader running), both unix nanos
+	// of s.now(); the background-recording switch and the name cache.
+	// Tests shorten the durations.
+	conns         *connTracker
+	connFastEvery time.Duration
+	connLease     time.Duration
+	connWantEvery time.Duration
+	connFastUntil atomic.Int64
+	connPageUntil atomic.Int64
+	connLog       connLogSwitch
+	connNameCache connNamesCache
+	// 长期保存 (connhistory.go): the day files of 已结束 / 请求日志 (nil =
+	// no data dir), the connlog_paused alert, its sync wake-up and timing
+	// (tests shorten them).
+	hist           *connlog.Log
+	histAlert      histAlert
+	histKick       chan struct{}
+	histAlertAfter time.Duration
+	histAlertEvery time.Duration
+
 	stat *statusMon // 服务器实时状态 (serverstatus.go; tests shorten its durations)
 	ping *pingMon   // v0.31 家到服务器的延迟 (serverping.go)
 }
@@ -251,6 +274,10 @@ func New(opts Options) *Server {
 		upEvery:       upgradeTickInterval,
 		fo:            newFailoverState(),
 		reqs:          newRequestCollector(),
+		conns:         newConnTracker(),
+		connFastEvery: connFastInterval,
+		connLease:     connLeaseTime,
+		connWantEvery: connWantCheck,
 		stat:          newStatusMon(),
 		ping:          newPingMon(),
 		sets:          newRuleSetFiles(),
@@ -279,6 +306,12 @@ func New(opts Options) *Server {
 		case srv.actKick <- struct{}{}:
 		default:
 		}
+	}
+	srv.histKick = make(chan struct{}, 1)
+	srv.histAlertAfter, srv.histAlertEvery = histAlertAfter, histAlertEvery
+	if opts.DataDir != "" {
+		srv.hist = srv.newConnHistory(filepath.Join(opts.DataDir, "logs", "connections"))
+		srv.conns.sink = histSink{srv}
 	}
 	srv.live.onFirstSub = func(topic int) {
 		if topic == topicHost {
@@ -348,6 +381,10 @@ func (s *Server) Handler() http.Handler {
 	priv("POST /api/devices/{id}/check", s.handleCheckDevice)
 	priv("GET /api/devices/{id}/effective-rules", s.handleEffectiveRules)
 	priv("GET /api/devices/{id}/rule-check", s.handleDeviceRuleCheck)
+	// v0.32 设备专用的规则方案
+	priv("POST /api/devices/{id}/rule-profile/copy", s.handleCopyDeviceProfile)
+	priv("POST /api/devices/{id}/rule-profile/recopy", s.handleRecopyDeviceProfile)
+	priv("POST /api/devices/{id}/rule-profile/revert", s.handleRevertDeviceProfile)
 	priv("GET /api/topology", s.handleTopology)
 	priv("GET /api/config-graph", s.handleConfigGraph)             // v0.19 规则走向
 	priv("GET /api/config-check", s.handleConfigCheck)             // v0.19 风险检查
@@ -362,6 +399,17 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/requests", s.handleListRequests) // v0.25 待处理请求
 	priv("DELETE /api/requests", s.handleClearRequests)
 	priv("PUT /api/requests/settings", s.handlePutRequestSettings)
+	priv("GET /api/requests/log", s.handleRequestLog) // v0.32 连接 page: 请求日志
+	priv("DELETE /api/requests/log", s.handleClearRequestLog)
+	priv("GET /api/connections", s.handleConnections) // v0.32 连接 page
+	priv("GET /api/connections/closed", s.handleClosedConnections)
+	priv("DELETE /api/connections/closed", s.handleClearClosed)
+	priv("POST /api/connections/close", s.handleCloseConnections)
+	priv("GET /api/connections/settings", s.handleGetConnSettings)
+	priv("PUT /api/connections/settings", s.handlePutConnSettings)
+	priv("GET /api/connections/history", s.handleConnHistory) // v0.32 长期保存
+	priv("DELETE /api/connections/history", s.handleClearConnHistory)
+	priv("DELETE /api/connections/{id}", s.handleCloseConnection)
 	priv("POST /api/requests/ignore", s.handleIgnoreRequests)
 	priv("DELETE /api/requests/ignore/{site}", s.handleUnignoreRequest)
 	priv("POST /api/requests/inspect", s.handleInspectRequest)
@@ -417,6 +465,7 @@ func (s *Server) Handler() http.Handler {
 	priv("PUT /api/rule-profiles/{id}", s.handleSaveRuleProfile)
 	priv("DELETE /api/rule-profiles/{id}", s.handleDeleteRuleProfile)
 	priv("GET /api/rule-profiles/{id}/check", s.handleProfileRuleCheck)
+	priv("GET /api/rule-profiles/{id}/picks", s.handleProfilePicks)
 	priv("GET /api/server-extras", s.handleGetServerExtras)
 	priv("PUT /api/server-extras/{id}", s.handlePutServerExtras)
 	priv("POST /api/servers/{id}/adopt", s.handleAdoptServer)

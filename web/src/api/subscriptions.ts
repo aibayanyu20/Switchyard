@@ -1,4 +1,4 @@
-import type { AdoptResponse, Alert, ApplyResult, ExtGroup, ExtProvider, ExtRefreshResponse, ExtRule, ExternalSub, ExternalSubInput, FetchLog, RelayCredentials, RuleProfile, RuleProfileInput, RuleCheckResponse, ServerExtras, SubFormat, SubPreview, Subscriber, SubscriberInput, SubscriberRenewInput, UsageBy, UsageRange, UsageRefreshResult, UsageServers, UsageSubscriberDetail, UsageSubscriberRow, UsageSummary } from './types'
+import type { AdoptResponse, Alert, ApplyResult, ExtGroup, ExtProvider, ExtRefreshResponse, ExtRule, ExternalSub, ExternalSubInput, FetchLog, ProfilePicksResponse, RelayCredentials, RuleProfile, RuleProfileInput, RuleCheckResponse, ServerExtras, SubFormat, SubPreview, Subscriber, SubscriberInput, SubscriberRenewInput, UsageBy, UsageRange, UsageRefreshResult, UsageServers, UsageSubscriberDetail, UsageSubscriberRow, UsageSummary } from './types'
 import { mergeRuleCheck } from '@/utils/configCheck'
 import { http } from './http'
 
@@ -28,6 +28,8 @@ export const ruleProfilesApi = {
   remove: (id: number) => http.del<void>(`/rule-profiles/${id}`),
   /** v0.11 规则体检 over the profile's merged list */
   check: (id: number) => http.get<RuleCheckResponse>(`/rule-profiles/${id}/check`, { silent: true }).then(r => ({ findings: mergeRuleCheck(r) })),
+  /** v0.32: 手动选择 groups of a device-private copy as its device uses them (the saved copy) */
+  picks: (id: number) => http.get<ProfilePicksResponse>(`/rule-profiles/${id}/picks`, { silent: true }),
 }
 
 /** v0.10 外部订阅 */

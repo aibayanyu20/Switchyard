@@ -190,28 +190,17 @@ func (r *targetResolver) expand(t string, visiting map[int64]bool) exitSet {
 	defer delete(visiting, id)
 	ordered := g.Kind == GroupKindFallback
 	automatic := g.Kind == GroupKindURLTest || g.Kind == GroupKindLoadBalance || ordered
-	named := func() []OutboundRef {
-		// v0.30: the direct twins (v0.31 and relay variants) join a group
-		// by name only when it is chosen by hand (select), and on a device
-		// only when the keywords match no other node at all, enabled or
-		// not (include 「直连」 or the relay's name): a twin never stands in
-		// for a node behind the relay that is disabled, which would
-		// silently skip the relay.
-		twins := !automatic && !slices.ContainsFunc(r.nodes, func(n Node) bool {
-			return !n.IsTwin() && NameMatches(n.Name, g.Include, g.Exclude)
-		})
-		return r.pick(func(n Node) bool { return (twins || !n.IsTwin()) && NameMatches(n.Name, g.Include, g.Exclude) })
-	}
-	if !ordered && g.Kind != GroupKindURLTest && g.Kind != GroupKindLoadBalance { // select
-		for _, m := range g.Members {
-			if e := r.expand(m, visiting); !e.empty() {
-				return e
+	named := func() []OutboundRef { return r.named(g, automatic) }
+	if !automatic { // select
+		var out exitSet
+		r.walkSelect(g, visiting, func(_ string, _ bool, e exitSet) bool {
+			if e.empty() {
+				return true
 			}
-		}
-		if l := named(); len(l) > 0 {
-			return exitSet{exits: l[:1]}
-		}
-		return exitSet{}
+			out = e
+			return false
+		})
+		return out
 	}
 	out := exitSet{fastest: !ordered}
 	add := func(l []OutboundRef) {
@@ -241,13 +230,154 @@ func (r *targetResolver) expand(t string, visiting map[int64]bool) exitSet {
 	return out
 }
 
+// named are the nodes the name keywords of group g add, in resolver order.
+// v0.30: the direct twins (v0.31 and relay variants) join a group by name
+// only when it is chosen by hand (select), and on a device only when the
+// keywords match no other node at all, enabled or not (include 「直连」 or
+// the relay's name): a twin never stands in for a node behind the relay
+// that is disabled, which would silently skip the relay.
+func (r *targetResolver) named(g ProfileGroup, automatic bool) []OutboundRef {
+	twins := !automatic && !slices.ContainsFunc(r.nodes, func(n Node) bool {
+		return !n.IsTwin() && NameMatches(n.Name, g.Include, g.Exclude)
+	})
+	return r.pick(func(n Node) bool { return (twins || !n.IsTwin()) && NameMatches(n.Name, g.Include, g.Exclude) })
+}
+
+// walkSelect walks the candidates of 手动选择 group g in the order a device
+// tries them: the explicit members, then each node the name keywords add
+// (byName; one already an explicit node:<id> member is skipped). visit
+// returns false to stop. The device uses the first non-empty one (expand,
+// SelectPicks). visiting must already hold g.ID.
+func (r *targetResolver) walkSelect(g ProfileGroup, visiting map[int64]bool, visit func(member string, byName bool, e exitSet) bool) {
+	for _, m := range g.Members {
+		if !visit(m, false, r.expand(m, visiting)) {
+			return
+		}
+	}
+	for _, n := range r.named(g, false) {
+		if slices.Contains(g.Members, string(n)) {
+			continue
+		}
+		if !visit(string(n), true, exitSet{exits: []OutboundRef{n}}) {
+			return
+		}
+	}
+}
+
+// SelectPick (v0.32) is one 手动选择 group of d.Profile as d uses it.
+type SelectPick struct {
+	GroupID int64  `json:"groupId"`
+	Name    string `json:"name"`
+	// Current is the index into Candidates the device uses; -1 = none
+	// (blocked).
+	Current int `json:"current"`
+	// Stopped: Current has only disabled nodes (its Stopped). The device
+	// still uses them, as resolve does: 直连 further down never stands in
+	// for a disabled node, that would expose the real IP.
+	Stopped    bool            `json:"stopped,omitempty"`
+	Candidates []PickCandidate `json:"candidates"`
+}
+
+// PickCandidate (v0.32) is a member in the order the device tries them: the
+// explicit members, then the nodes the name keywords add (ByName, member
+// "node:<id>"). Exits is what it resolves to here (first = used, the rest
+// 备用); Fixed = direct / block; both empty = no usable node. Stopped are
+// the exits when disabled nodes count too, only when Exits is empty (the
+// device falls back to them when no member has a usable node, see
+// SelectPick.Stopped).
+type PickCandidate struct {
+	Member  string        `json:"member"`
+	ByName  bool          `json:"byName,omitempty"`
+	Exits   []OutboundRef `json:"exits"`
+	Fixed   OutboundRef   `json:"fixed,omitempty"`
+	Stopped []OutboundRef `json:"stopped,omitempty"`
+}
+
+// SelectPicks (v0.32) lists every 手动选择 group of d.Profile (in profile
+// order) with its candidates and the one device d uses: a device cannot
+// choose in a client app, so the first usable member is what it gets
+// (「这台设备用哪个」). Like resolve: when that one has no node (直连 /
+// 拦截, or nothing), the first member with a node, disabled ones counted,
+// wins instead (Stopped). [] when there is none.
+func SelectPicks(d Device, nodes []Node) []SelectPick {
+	out := []SelectPick{}
+	if d.Profile == nil {
+		return out
+	}
+	r := newTargetResolver(d, nodes)
+	enabled := map[OutboundRef]bool{}
+	for _, n := range r.nodes {
+		if n.Enabled && !n.ExtRemoved {
+			enabled[NodeRef(n.ID)] = true
+		}
+	}
+	for _, g := range d.Profile.Groups {
+		if g.Kind != GroupKindSelect {
+			continue
+		}
+		g = r.groups[g.ID] // the first of a repeated id, as expand sees it
+		p := SelectPick{GroupID: g.ID, Name: g.Name, Current: -1, Candidates: []PickCandidate{}}
+		// walk with disabled nodes counted (the second attempt sees every
+		// candidate, a disabled node a keyword adds included), and resolve
+		// each candidate as the first attempt does as well
+		r.anyState = true
+		var all []PickCandidate
+		r.walkSelect(g, map[int64]bool{g.ID: true}, func(m string, byName bool, e exitSet) bool {
+			all = append(all, PickCandidate{Member: m, ByName: byName, Exits: e.exits, Fixed: e.fixed})
+			return true
+		})
+		r.anyState = false
+		for _, c := range all {
+			stopped := c.Exits
+			if c.ByName {
+				c.Exits = nil
+				if enabled[stopped[0]] {
+					c.Exits = stopped
+				}
+			} else {
+				e := r.expand(c.Member, map[int64]bool{g.ID: true})
+				c.Exits, c.Fixed = e.exits, e.fixed
+			}
+			// a disabled node the keywords add only counts in the second
+			// attempt: it gets Stopped and no Exits
+			if len(c.Exits) == 0 && len(stopped) > 0 {
+				c.Stopped = stopped
+			}
+			if c.Exits == nil {
+				c.Exits = []OutboundRef{}
+			}
+			p.Candidates = append(p.Candidates, c)
+		}
+		// first attempt: the first candidate with something
+		for i, c := range p.Candidates {
+			if len(c.Exits) > 0 || c.Fixed != "" {
+				p.Current = i
+				break
+			}
+		}
+		if p.Current < 0 || len(p.Candidates[p.Current].Exits) == 0 {
+			// second attempt: disabled nodes count too
+			for i, c := range p.Candidates {
+				if len(c.Exits) > 0 || len(c.Stopped) > 0 || c.Fixed != "" {
+					if len(c.Exits) > 0 || len(c.Stopped) > 0 {
+						p.Current, p.Stopped = i, len(c.Exits) == 0
+					}
+					break
+				}
+			}
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 // profileRules are the rules of d.Profile as they route d.
 func profileRules(d Device, nodes []Node) []EffectiveRule {
 	if d.Profile == nil || len(d.Profile.Rules) == 0 {
 		return nil
 	}
 	res := newTargetResolver(d, nodes)
-	src := RuleSource{ProfileID: d.Profile.ID, ProfileName: d.Profile.Name}
+	src := RuleSource{ProfileID: d.Profile.ID, ProfileName: d.Profile.Name, ProfilePrivate: d.Profile.Private()}
 	out := make([]EffectiveRule, 0, len(d.Profile.Rules))
 	for i, pr := range d.Profile.Rules {
 		t := res.resolve(pr.Target)

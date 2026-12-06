@@ -2,6 +2,8 @@ import type { UsageSubscriberRow } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  ALERT_KIND_LABEL,
+  alertLink,
   alertRef,
   bytesToGb,
   CLIENT_GUIDES,
@@ -99,6 +101,10 @@ test('userinfoSummary / intervalText / warningLayerText / alertRef', () => {
   assert.equal(warningLayerText('', -1), '')
   assert.deepEqual(alertRef('server:2/trojan'), { kind: 'server', id: 2 })
   assert.deepEqual(alertRef('bogus'), { kind: '', id: 0 })
+  // r20: 连接记录暂停保存 (长期保存 paused) → the 连接 page
+  assert.deepEqual(alertRef('connlog'), { kind: 'connlog', id: 0 })
+  assert.deepEqual(alertLink('connlog'), { path: '/connections', query: { tab: 'closed' } })
+  assert.equal(ALERT_KIND_LABEL.connlog_paused, '连接记录暂停保存')
 })
 
 test('compareUsageRows puts nulls last', () => {

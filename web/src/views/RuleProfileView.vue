@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { OutboundRef, ProfileGroup, Rule, RuleCheckFinding, RuleCheckRef, RuleMatch, RuleProfile, SubTarget } from '@/api/types'
+import type { OutboundRef, ProfileGroup, Rule, RuleCheckFinding, RuleCheckRef, RuleMatch, RuleProfile, SelectPick, SubTarget } from '@/api/types'
 import type { BoardCardView, BoardRow } from '@/components/subscriptions/profile/ProfileExitBoard.vue'
 import type { RowAction } from '@/components/rules/RuleListRow.vue'
 import type { GroupRequester, PendingGroup, RuleWip } from '@/utils/ruleExit'
@@ -29,6 +29,7 @@ import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useRuleSetsStore } from '@/stores/ruleSets'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
+import { privateBanner, privateCaption, sourceName } from '@/utils/deviceProfile'
 import { confirm, confirmOverwrite, feedback } from '@/utils/feedback'
 import { buildTemplate, groupUsers, hasCycle, kindInfo, MAX_GROUPS, memberSummary, nextGroupId, removeGroup, validateGroup } from '@/utils/profileGroups'
 import {
@@ -42,6 +43,7 @@ import {
   profileChanges,
   profileDraft,
   profileMoved,
+  profileReplaced,
   profileRuleToRule,
   provideExitAdapter,
   relabelFindings,
@@ -100,6 +102,32 @@ const items = ref<RuleItem[]>([])
 const saved = ref(profileDraft(null))
 /** the saved profile the draft was built on (null = new); the store may hold a newer one */
 const base = shallowRef<RuleProfile | null>(null)
+/**
+ * v0.32 a device's private copy (设备专用): only its device uses it, so the subscription-only
+ * settings (兜底, 接上全局规则, 防 DNS 泄露) are hidden (sent back unchanged) and every 手动选择
+ * group gets 「这台设备用哪个」.
+ */
+const priv = computed(() => base.value?.ownerDeviceId != null)
+/** the 兜底 as this page shows it: a private copy's is hidden and never used (the server keeps it as stored) */
+const visibleFinal = computed(() => (priv.value ? '' : finalTarget.value))
+/** saved picks of the private copy by group id (undefined until loaded / for a shared profile) */
+const picks = shallowRef<Record<number, SelectPick> | undefined>(undefined)
+/** the picks request failed (the pickers say so and offer 重试) */
+const picksFailed = ref(false)
+let picksSeq = 0
+async function loadPicks(id: number) {
+  const my = ++picksSeq
+  picksFailed.value = false
+  try {
+    const res = await ruleProfilesApi.picks(id)
+    if (my === picksSeq && props.id === id)
+      picks.value = Object.fromEntries((res.groups ?? []).map(g => [g.groupId, g]))
+  }
+  catch {
+    if (my === picksSeq && props.id === id)
+      picksFailed.value = true
+  }
+}
 const ready = ref(false)
 const notFound = ref(false)
 const openError = ref<string | null>(null)
@@ -156,6 +184,7 @@ async function open() {
   const id = props.id
   const my = ++openSeq
   findings.value = null
+  picks.value = undefined
   notFound.value = false
   openError.value = null
   const globals = globalRules.load()
@@ -176,6 +205,8 @@ async function open() {
     }
     reset(p)
     void runCheck(id)
+    if (p.ownerDeviceId != null)
+      void loadPicks(id)
   }
   catch (e) {
     if (my === openSeq)
@@ -246,13 +277,14 @@ function setUseGlobal(id: number, on: boolean) {
   excluded.value = on ? excluded.value.filter(x => x !== id) : [...excluded.value, id].sort((a, b) => a - b)
 }
 const skippedCount = computed(() => globalRules.rules.filter(r => excluded.value.includes(r.id)).length)
-const preCount = computed(() => (inheritGlobal.value ? globalSplit.value.pre.length : 0))
+// a private copy is checked through its device: no global layers around its rules on this page
+const preCount = computed(() => (inheritGlobal.value && !priv.value ? globalSplit.value.pre.length : 0))
 
 const ordered = computed(() => orderRules({
   pre: globalSplit.value.pre.map(g => ({ target: gTarget(g.rule), off: !g.rule.enabled || !useGlobal(g.rule.id) })),
   profile: items.value.map(i => ({ target: i.rule.outbound as string, off: !i.rule.enabled })),
   post: globalSplit.value.post.map(g => ({ target: gTarget(g.rule), off: !g.rule.enabled || !useGlobal(g.rule.id) })),
-  inheritGlobal: inheritGlobal.value,
+  inheritGlobal: inheritGlobal.value && !priv.value,
 }))
 const postStart = computed(() => preCount.value + items.value.length)
 
@@ -534,7 +566,7 @@ async function removeGroupAt(id: number) {
   if (!g)
     return
   const rules = items.value.map(i => ({ target: i.rule.outbound as string, note: i.rule.note }))
-  const users = groupUsers(id, { rules, finalTarget: finalTarget.value, groups: groups.value }).map(u => (u.kind === 'rule' ? { ...u, label: `规则 #${preCount.value + u.index + 1}${rules[u.index]?.note ? `「${rules[u.index]!.note}」` : ''}` } : u))
+  const users = groupUsers(id, { rules, finalTarget: visibleFinal.value, groups: groups.value }).map(u => (u.kind === 'rule' ? { ...u, label: `规则 #${preCount.value + u.index + 1}${rules[u.index]?.note ? `「${rules[u.index]!.note}」` : ''}` } : u))
   const ok = await confirm({
     title: `删除分组「${g.name || '未命名分组'}」？`,
     content: users.length
@@ -545,13 +577,14 @@ async function removeGroupAt(id: number) {
   })
   if (!ok)
     return
-  const next = removeGroup(id, { rules, finalTarget: finalTarget.value, groups: groups.value })
+  const next = removeGroup(id, { rules, finalTarget: visibleFinal.value, groups: groups.value })
   next.rules.forEach((r, i) => {
     const it = items.value[i]
     if (it && it.rule.outbound !== r.target)
       it.rule = { ...it.rule, outbound: r.target as OutboundRef }
   })
-  finalTarget.value = next.finalTarget
+  if (!priv.value)
+    finalTarget.value = next.finalTarget
   groups.value = next.groups
   if (expandedGroup.value === id)
     expandedGroup.value = null
@@ -603,13 +636,18 @@ const FIXED_CARD: Record<string, { title: string, tag: string, summary: string }
   direct: { title: '直连', tag: '不走代理', summary: '不经过代理，直接访问' },
   block: { title: '拦截', tag: '拒绝', summary: '直接断开（含静默丢弃）' },
 }
+/** v0.32 on a device 节点选择 / 自动选择 mean its default exit */
+const fixedCard = (key: string) => {
+  const c = FIXED_CARD[key]
+  return c && priv.value && (key === 'proxy' || key === 'auto') ? { ...c, summary: '这台设备的默认出口' } : c
+}
 const groupLookup = computed(() => ({
   server: (id: number) => relays.byId(id)?.name,
   ext: subs.extName,
   node: (id: number) => nodes.nodes.find(n => n.id === id),
   group: (id: number) => groups.value.find(g => g.id === id)?.name,
 }))
-const boardCards = computed<BoardCardView[]>(() => exitBoard(ordered.value, { groups: groups.value, finalTarget: finalTarget.value }).map((c) => {
+const boardCards = computed<BoardCardView[]>(() => exitBoard(ordered.value, { groups: groups.value, finalTarget: priv.value ? '' : finalTarget.value }).map((c) => {
   const rows: BoardRow[] = c.rules.map((r) => {
     if (r.layer === 'profile')
       return { n: r.n, layer: r.layer, item: items.value[r.index] }
@@ -617,7 +655,7 @@ const boardCards = computed<BoardCardView[]>(() => exitBoard(ordered.value, { gr
     return { n: r.n, layer: r.layer, rule: g.rule, used: useGlobal(g.rule.id) }
   })
   const base = { key: c.key, isFinal: c.isFinal, rows, tone: subTargetTone(c.key) }
-  const fixed = FIXED_CARD[c.key]
+  const fixed = fixedCard(c.key)
   if (fixed)
     return { ...base, ...fixed }
   const gm = /^group:(\d+)$/.exec(c.key)
@@ -677,9 +715,17 @@ function flashFor(fn: () => void) {
   flashTimer = setTimeout(fn, 2400)
 }
 /** 体检 labels in this page's numbering (the server counts each layer from 1) */
-const pageFindings = computed(() => (findings.value ? relabelFindings(findings.value, { preCount: preCount.value, postStart: postStart.value }) : null))
+const pageFindings = computed(() => (findings.value ? relabelFindings(findings.value, { preCount: preCount.value, postStart: postStart.value, onlyProfile: priv.value }) : null))
 
 async function jump(r: RuleCheckRef) {
+  if (priv.value && r.layer !== 'profile') {
+    // v0.32 a copy is checked through its device: the other rules are the device's, not on this page
+    if (ownerId.value != null) {
+      feedback.message.info(`「${r.label}」不在这个方案里，是设备「${ownerName.value}」的其它规则。在设备的「诊断」→「生效顺序」里能看到`)
+      void router.push({ name: 'device', params: { id: ownerId.value }, query: { tab: 'diagnose' } })
+    }
+    return
+  }
   if (view.value !== 'order') {
     await router.replace({ query: { ...route.query, view: undefined } })
     await nextTick()
@@ -786,7 +832,7 @@ async function mayOverwrite(): Promise<boolean> {
   if (!b)
     return true
   const now = (await subs.loadProfiles()).find(p => p.id === b.id)
-  if (!now) {
+  if (!now || profileReplaced(b, now)) {
     feedback.message.error('这个规则方案已经在别的地方删除了，不能保存')
     return false
   }
@@ -831,13 +877,19 @@ async function save() {
   try {
     if (!await mayOverwrite())
       return
-    const body = profileBody(current.value)
+    // v0.32 a private copy names its device: the server refuses the save if the id now holds another profile
+    const owner = base.value?.ownerDeviceId
+    const body = owner != null ? { ...profileBody(current.value), ownerDeviceId: owner } : profileBody(current.value)
     const { apply, ...p } = props.id === undefined ? await ruleProfilesApi.create(body) : await ruleProfilesApi.update(props.id, body)
     const i = subs.profiles.findIndex(x => x.id === p.id)
     if (i >= 0)
       subs.profiles.splice(i, 1, p)
     else subs.profiles.push(p)
-    feedback.message.success(props.id === undefined ? `已添加「${p.name}」` : devices.value.length && apply?.ok !== false ? `已保存，${devices.value.length} 台设备立即生效，订阅用户下次更新时生效` : '已保存，订阅用户下次更新时生效')
+    feedback.message.success(props.id === undefined
+      ? `已添加「${p.name}」`
+      : p.ownerDeviceId != null
+        ? (apply?.ok !== false ? `已保存，「${p.ownerDeviceName || '这台设备'}」立即生效` : '已保存')
+        : devices.value.length && apply?.ok !== false ? `已保存，${devices.value.length} 台设备立即生效，订阅用户下次更新时生效` : '已保存，订阅用户下次更新时生效')
     const created = props.id === undefined
     loadedFor = p.id
     reset(p)
@@ -845,6 +897,8 @@ async function save() {
     if (created)
       await router.replace({ name: 'rule-profile', params: { id: p.id }, query: route.query })
     void runCheck(p.id)
+    if (p.ownerDeviceId != null)
+      void loadPicks(p.id)
   }
   catch (e) {
     if (e instanceof ApiError && e.problems.length)
@@ -860,8 +914,11 @@ function undo() {
   const p = profile.value ?? base.value
   const moved = !!p && p.updatedAt !== base.value?.updatedAt
   reset(p)
-  if (moved)
+  if (moved) {
     void runCheck(p.id)
+    if (p.ownerDeviceId != null)
+      void loadPicks(p.id)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -872,13 +929,24 @@ const users = computed(() => (props.id === undefined ? [] : subs.subscribers.fil
 /** v0.20: devices using this profile */
 const devices = computed(() => (props.id === undefined ? [] : devicesStore.devices.filter(d => d.ruleProfileId === props.id)))
 const title = computed(() => (isNew.value ? '新建规则方案' : profile.value?.name ?? '规则方案'))
-const back = { name: 'rules', query: { tab: 'profiles' } }
+// v0.32: the owner device of a private copy, and copies made of a shared profile
+const ownerId = computed(() => base.value?.ownerDeviceId ?? null)
+const owner = computed(() => (ownerId.value == null ? undefined : devicesStore.devices.find(d => d.id === ownerId.value)))
+const ownerName = computed(() => owner.value?.name ?? base.value?.ownerDeviceName ?? '这台设备')
+const ownerRules = computed(() => (ownerId.value == null ? null : { name: 'device', params: { id: ownerId.value }, query: { tab: 'rules' } }))
+const ownerRoute = computed(() => (ownerId.value == null ? null : { name: 'device', params: { id: ownerId.value }, query: { tab: 'route' } }))
+const ownerDefault = computed(() => (owner.value ? nodes.label(owner.value.defaultOutbound) : ''))
+const copies = computed(() => (props.id === undefined || priv.value ? [] : subs.profiles.filter(p => p.ownerDeviceId != null && p.copiedFromId === props.id)))
+const back = computed(() => ownerRules.value ?? { name: 'rules', query: { tab: 'profiles' } })
+const pageSub = computed(() => (priv.value
+  ? `这台设备专用：哪些网站直连、走代理、走哪个分组。改完点底部「保存并生效」，只影响「${ownerName.value}」。`
+  : '哪些网站直连、哪些走代理、走哪个分组。设备和订阅用户都可以选用这个方案，改完点底部「保存并生效」。'))
 const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) : '自动'))
 </script>
 
 <template>
   <div class="sy-rp">
-    <PageHeader :title="title" sub="哪些网站直连、哪些走代理、走哪个分组。设备和订阅用户都可以选用这个方案，改完点底部「保存并生效」。" :back="back" />
+    <PageHeader :title="title" :sub="pageSub" :back="back" />
 
     <a-result v-if="notFound" status="404" title="规则方案不存在" sub-title="它可能已被删除。">
       <template #extra>
@@ -892,7 +960,27 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
     <LoadError v-else-if="openError !== null" title="规则方案加载失败" :message="openError" @retry="open" />
     <ListSkeleton v-else-if="!ready" :rows="4" />
     <template v-else>
-      <div id="rp-top" class="sy-rp-meta text-body-sm">
+      <!-- v0.32 设备专用 -->
+      <a-alert v-if="priv && base" type="info" show-icon class="sy-rp-banner" :title="privateBanner({ ...base, ownerDeviceName: ownerName })">
+        <template #description>
+          <span>{{ privateCaption(base) }}。</span>
+          <RouterLink v-if="ownerRules" :to="ownerRules">
+            去设备「{{ ownerName }}」
+          </RouterLink>
+          <template v-if="base.copiedFromId != null">
+            ·
+            <RouterLink :to="{ name: 'rule-profile', params: { id: base.copiedFromId } }">
+              查看「{{ sourceName(base) }}」
+            </RouterLink>
+          </template>
+        </template>
+      </a-alert>
+      <div v-if="priv" id="rp-top" class="sy-rp-meta text-body-sm">
+        <RouterLink v-if="ownerRules" :to="ownerRules" class="sy-chip sy-chip-accent">
+          设备专用 · {{ ownerName }}
+        </RouterLink>
+      </div>
+      <div v-else id="rp-top" class="sy-rp-meta text-body-sm">
         <a-tooltip v-if="!isNew" :title="devices.length ? devices.map(d => d.name).join('、') : '还没有设备选这个方案'">
           <span class="sy-chip" :class="devices.length ? 'sy-chip-accent' : 'sy-chip-plain'">{{ devices.length }} 台设备在用</span>
         </a-tooltip>
@@ -921,7 +1009,10 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
               <a-form-item label="名字" required :validate-status="nameError ? 'error' : undefined" :help="nameError">
                 <a-input v-model:value="name" :maxlength="64" placeholder="例如「国内直连，其余走代理」" class="max-w-[420px]" @blur="nameTouched = true" />
               </a-form-item>
-              <a-form-item class="mb-0!">
+              <div v-if="priv" class="text-caption text-sy-faint">
+                兜底出口、接上全局规则、防 DNS 泄露只影响订阅，这份方案不给订阅用，所以不显示。没命中规则的网站走这台设备的默认出口（<RouterLink v-if="ownerRoute" :to="ownerRoute">去「上网方式」改</RouterLink><template v-else>在「上网方式」里改</template>）。用不用全局规则在设备的「高级」页改；没看到这一页的话，先到<RouterLink :to="{ name: 'system' }">系统设置</RouterLink>打开「显示高级功能」。
+              </div>
+              <a-form-item v-if="!priv" class="mb-0!">
                 <label class="sy-row cursor-pointer">
                   <a-switch v-model:checked="inheritGlobal" size="small" />
                   <span class="text-body-sm">接上全局规则</span>
@@ -930,7 +1021,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                   只影响订阅：加上「分流规则」页里的全局规则，前置的排在本方案规则前面，其余排在后面，不想要的可以在下面单独跳过。设备用不用全局规则由设备自己决定
                 </div>
               </a-form-item>
-              <a-form-item class="mb-0! mt-3">
+              <a-form-item v-if="!priv" class="mb-0! mt-3">
                 <label class="sy-row cursor-pointer">
                   <a-switch v-model:checked="geoipNoResolve" size="small" />
                   <span class="text-body-sm">防 DNS 泄露（GEOIP 不在本地解析域名）</span>
@@ -943,18 +1034,22 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
           </SectionCard>
 
           <!-- 2 分组 -->
-          <SectionCard title="分组" description="订阅用户的客户端里能看到、能切换的分组，从上到下按这个顺序显示。规则可以选「分组 · 名字」作为出口">
+          <SectionCard title="分组" :description="priv ? '这台设备按分组类型自动选节点；「手动选择」分组在下面选这台设备用哪个。规则可以选「分组 · 名字」作为出口' : '订阅用户的客户端里能看到、能切换的分组，从上到下按这个顺序显示。规则可以选「分组 · 名字」作为出口'">
             <ProfileGroupList
               v-model:groups="groups"
               :expanded="expandedGroup"
               :rules="items.map(i => ({ target: i.rule.outbound as string, note: i.rule.note }))"
-              :final-target="finalTarget"
+              :final-target="visibleFinal"
               :new-ids="newGroupIds"
               :invalid="groupInvalid"
               :server-problems="groupServer"
               :submitted="groupSubmitted"
-              :auto-groups="autoGroups"
+              :auto-groups="priv ? [] : autoGroups"
               :flash-id="flashGroup"
+              :picks="priv ? picks : undefined"
+              :for-device="priv"
+              :picks-failed="priv && picksFailed"
+              @retry-picks="id !== undefined && loadPicks(id)"
               @update:expanded="openGroup"
               @add="t => addGroup(t)"
               @remove="removeGroupAt"
@@ -995,7 +1090,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
 
               <!-- 按顺序 -->
               <template v-if="view === 'order'">
-                <section v-if="inheritGlobal && globalSplit.pre.length" class="sy-rp-layer">
+                <section v-if="inheritGlobal && !priv && globalSplit.pre.length" class="sy-rp-layer">
                   <div class="sy-rp-layer-head">
                     <span class="sy-rp-layer-title">前置全局规则（{{ globalSplit.pre.length }}）</span>
                     <span class="text-caption text-sy-faint">最先检查，所有方案共用</span>
@@ -1037,7 +1132,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                     @collapse="collapse"
                   />
                   <div v-if="!items.length" class="sy-rp-empty text-body-sm">
-                    还没有规则。在上面粘贴网址，或点「新建规则」。没有命中的网站都走「最后兜底」。
+                    还没有规则。在上面粘贴网址，或点「新建规则」。没有命中的网站都走{{ priv ? '这台设备的默认出口' : '「最后兜底」' }}。
                     <div class="mt-2">
                       <a-button size="small" :disabled="!ruleSets.library.length" @click="fillFromLibrary">
                         填入内置规则库的全部分类
@@ -1046,7 +1141,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                   </div>
                 </section>
 
-                <section v-if="inheritGlobal && globalSplit.post.length" class="sy-rp-layer">
+                <section v-if="inheritGlobal && !priv && globalSplit.post.length" class="sy-rp-layer">
                   <div class="sy-rp-layer-head">
                     <span class="sy-rp-layer-title">再接上全局规则（{{ globalSplit.post.length }}）</span>
                     <span class="text-caption text-sy-faint">本方案规则都没命中时再检查</span>
@@ -1069,7 +1164,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                     @update:used="v => setUseGlobal(g.rule.id, v)"
                   />
                 </section>
-                <div v-if="inheritGlobal && globalRules.loaded && !globalRules.rules.length" class="sy-rp-after text-body-sm">
+                <div v-if="inheritGlobal && !priv && globalRules.loaded && !globalRules.rules.length" class="sy-rp-after text-body-sm">
                   之后接上全局规则：现在没有
                 </div>
               </template>
@@ -1094,10 +1189,19 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                 />
               </template>
 
-              <div class="sy-rp-after text-body-sm">
+              <div v-if="priv" class="sy-rp-devfinal">
+                <span class="text-caption text-sy-faint">之后</span>
+                <span class="text-body-sm text-sy-muted">以上都没命中时</span>
+                <ArrowRightOutlined class="text-caption text-sy-faint" aria-hidden="true" />
+                <span class="text-body-sm">
+                  走这台设备的默认出口<template v-if="ownerDefault">（{{ ownerDefault }}）</template>
+                  <RouterLink v-if="ownerRoute" :to="ownerRoute" class="text-caption ml-2">去「上网方式」改</RouterLink>
+                </span>
+              </div>
+              <div v-if="!priv" class="sy-rp-after text-body-sm">
                 之后还有外部订阅规则（优先级更低）{{ extCount ? `：${extCount} 个外部订阅，共 ${extRuleCount} 条` : '：现在没有' }}
               </div>
-              <div class="sy-rp-final">
+              <div v-if="!priv" class="sy-rp-final">
                 <span class="text-caption text-sy-faint">兜底</span>
                 <span class="text-body-sm text-sy-muted">以上都没命中时</span>
                 <ArrowRightOutlined class="text-caption text-sy-faint" aria-hidden="true" />
@@ -1111,7 +1215,7 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
                   @create-group="requestGroup({ kind: 'final' })"
                 />
               </div>
-              <div class="text-caption text-sy-faint">
+              <div v-if="!priv" class="text-caption text-sy-faint">
                 只影响订阅，设备始终用自己的默认出口。「自动」= 用第一个外部订阅的兜底规则，没有就走「节点选择」
               </div>
             </div>
@@ -1131,14 +1235,27 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
             @refresh="id !== undefined && runCheck(id)"
             @jump="jump"
           />
-          <SectionCard title="客户端里会看到" description="订阅用户的客户端里，分组按这个顺序显示">
+          <SectionCard v-if="!priv" title="客户端里会看到" description="订阅用户的客户端里，分组按这个顺序显示">
             <ol class="sy-rp-client">
               <li v-for="(g, i) in clientGroups" :key="`${i}-${g}`" class="text-body-sm">
                 {{ g }}
               </li>
             </ol>
           </SectionCard>
-          <SectionCard title="生效顺序" collapsible :default-open="false">
+          <SectionCard v-if="priv" title="生效顺序" collapsible :default-open="false">
+            <ol class="sy-rp-steps text-body-sm">
+              <li>这台设备自己的规则</li>
+              <li class="is-current">
+                本方案规则
+              </li>
+              <li>节点规则、全局规则（按设备「高级」里的设置）</li>
+              <li>这台设备的默认出口</li>
+            </ol>
+            <div class="text-caption text-sy-faint mt-2">
+              从上往下检查，命中第一条就停。前置全局规则（如果有）排在最前面。
+            </div>
+          </SectionCard>
+          <SectionCard v-else title="生效顺序" collapsible :default-open="false">
             <ol class="sy-rp-steps text-body-sm">
               <li :class="{ 'is-off': !inheritGlobal }">
                 前置全局规则
@@ -1156,13 +1273,13 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
               从上往下检查，命中第一条就停。{{ inheritGlobal ? '' : '现在没接全局规则，灰色两步会跳过。' }}
             </div>
           </SectionCard>
-          <SectionCard title="用在设备上时" collapsible :default-open="devices.length > 0">
+          <SectionCard title="用在设备上时" collapsible :default-open="priv || devices.length > 0">
             <ul class="m-0 pl-4 text-body-sm">
               <li>节点选择、自动选择：走这台设备的默认出口</li>
               <li>服务器、外部订阅：走它下面能用的节点，坏了自动换下一个</li>
               <li>故障转移分组：按顺序用第一个能用的</li>
               <li>自动测速、负载均衡分组：用延迟最低的</li>
-              <li>手动选择分组：用第一个有节点的成员</li>
+              <li>手动选择分组：用第一个有节点的成员{{ priv ? '（在「分组」里的「这台设备用」选）' : '' }}</li>
             </ul>
             <div class="text-caption text-sy-faint mt-2">
               一条规则最多用 9 个节点。一个节点都没有时会拦截，不会改走直连。
@@ -1180,6 +1297,13 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
             <div v-else class="text-body-sm text-sy-faint">
               还没有人用这个方案。在设备的「分流规则」里，或编辑订阅用户时选它。
             </div>
+            <div v-if="copies.length" class="text-caption text-sy-faint mt-2">
+              从它复制的设备专用方案：
+              <template v-for="(c, i) in copies" :key="c.id">
+                <RouterLink :to="{ name: 'device', params: { id: c.ownerDeviceId! }, query: { tab: 'rules' } }">{{ c.ownerDeviceName || `#${c.ownerDeviceId}` }}</RouterLink><template v-if="i < copies.length - 1">、</template>
+              </template>
+              （改这里不会影响它们）
+            </div>
           </SectionCard>
         </aside>
       </div>
@@ -1192,6 +1316,16 @@ const finalLabel = computed(() => (finalTarget.value ? label(finalTarget.value) 
   width: 100%;
   max-width: 1280px;
   margin-inline: auto;
+}
+.sy-rp-banner { margin-bottom: 12px; }
+.sy-rp-devfinal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--sy-line);
+  border-radius: var(--sy-radius-md);
 }
 .sy-rp-meta {
   display: flex;

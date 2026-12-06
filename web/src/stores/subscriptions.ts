@@ -38,6 +38,21 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
   }
   /** v0.20: name of a 规则方案 (「#3」 until the list is loaded) */
   const profileName = (id: number) => profiles.value.find(p => p.id === id)?.name ?? `#${id}`
+  /** v0.32: profiles any device / subscriber may choose (not a device's private copy) */
+  const sharedProfiles = computed(() => profiles.value.filter(p => p.ownerDeviceId == null))
+  /** v0.32: device-private copies (设备专用) */
+  const privateProfiles = computed(() => profiles.value.filter(p => p.ownerDeviceId != null))
+  /** v0.32: the private copy owned by device id, if any */
+  const privateOf = (deviceId: number) => privateProfiles.value.find(p => p.ownerDeviceId === deviceId)
+  function upsertProfile(p: RuleProfile) {
+    const i = profiles.value.findIndex(x => x.id === p.id)
+    if (i >= 0)
+      profiles.value.splice(i, 1, p)
+    else profiles.value.push(p)
+  }
+  function dropProfile(id: number) {
+    profiles.value = profiles.value.filter(p => p.id !== id)
+  }
 
   function upsertSubscriber(s: Subscriber) {
     const i = subscribers.value.findIndex(x => x.id === s.id)
@@ -66,6 +81,11 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     ensureExternals,
     ensureProfiles,
     profileName,
+    sharedProfiles,
+    privateProfiles,
+    privateOf,
+    upsertProfile,
+    dropProfile,
     upsertSubscriber,
     upsertExternal,
     extName,

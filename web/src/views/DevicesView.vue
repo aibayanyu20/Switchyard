@@ -17,10 +17,12 @@ import { useNow } from '@/composables/useNow'
 import { useDevicesStore } from '@/stores/devices'
 import { useNodesStore } from '@/stores/nodes'
 import { useStatusStore } from '@/stores/status'
+import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { useUiStore } from '@/stores/ui'
 import { notifyBatchCheck } from '@/utils/batch'
 import { toDeviceCheck } from '@/utils/cards'
 import { deviceInput } from '@/utils/device'
+import { isPrivate } from '@/utils/deviceProfile'
 import { confirm, feedback } from '@/utils/feedback'
 import { deviceTone } from '@/utils/status'
 
@@ -83,7 +85,10 @@ const gatewayOn = computed(() => !!statusStore.status?.gateway?.enabled)
 async function toggle(d: Device, enabled: boolean) {
   busyId.value = d.id
   try {
-    const res = await devicesApi.update(d.id, deviceInput(d, { enabled }))
+    // from the device as saved now: this list may be older (another tab renamed it, or made it a
+    // private copy of its 规则方案 — resending the old profile would be refused)
+    const fresh = (await devicesApi.get(d.id)).device
+    const res = await devicesApi.update(d.id, deviceInput(fresh, { enabled }))
     devicesStore.upsert(res.device)
     void statusStore.load()
     feedback.message.success(enabled ? `已启用「${d.name}」` : `已停用「${d.name}」`)
@@ -95,9 +100,14 @@ async function toggle(d: Device, enabled: boolean) {
 }
 
 async function remove(d: Device) {
+  // v0.32: the device's private copy of a 规则方案 is deleted with it
+  const subs = useSubscriptionsStore()
+  if (d.ruleProfileId)
+    await subs.ensureProfiles()
+  const own = subs.profiles.find(p => p.id === d.ruleProfileId && isPrivate(p))
   const ok = await confirm({
     title: `删除设备「${d.name}」？`,
-    content: '它将无法再连接代理，旁路由流量会按陌生设备处理。这一步不能撤销。',
+    content: `它将无法再连接代理，旁路由流量会按陌生设备处理。${own ? `这台设备专用的规则方案「${own.name}」也会一起删除。` : ''}这一步不能撤销。`,
     okText: '删除设备',
     danger: true,
   })
@@ -107,6 +117,8 @@ async function remove(d: Device) {
   try {
     await devicesApi.remove(d.id)
     devicesStore.remove(d.id)
+    for (const p of subs.profiles.filter(x => x.ownerDeviceId === d.id))
+      subs.dropProfile(p.id)
     void statusStore.load()
     feedback.message.success('已删除')
   }

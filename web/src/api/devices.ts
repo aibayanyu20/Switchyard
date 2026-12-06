@@ -1,4 +1,4 @@
-import type { ActivityResponse, ApplyResult, BatchResponse, Device, DeviceBatchAction, DeviceCheckResult, DeviceInput, EffectiveRulesResponse, ExplainResult, Rule, RuleCheckResponse } from './types'
+import type { ActivityResponse, ApplyResult, BatchResponse, Device, DeviceBatchAction, DeviceCheckResult, DeviceInput, DeviceProfileActionResponse, EffectiveRulesResponse, ExplainResult, Rule, RuleCheckResponse } from './types'
 import { mergeRuleCheck } from '@/utils/configCheck'
 import { http } from './http'
 
@@ -22,4 +22,10 @@ export const devicesApi = {
   /** v0.11 规则体检 over the device's effective list */
   ruleCheck: (id: number) => http.get<RuleCheckResponse>(`/devices/${id}/rule-check`, { silent: true }).then(r => ({ findings: mergeRuleCheck(r) })),
   explain: (id: number, target: string) => http.post<ExplainResult>(`/devices/${id}/explain`, { target }),
+  /** v0.32: copy the shared 规则方案 this device uses into its own private copy and switch to it */
+  copyProfile: (id: number) => http.post<DeviceProfileActionResponse>(`/devices/${id}/rule-profile/copy`, undefined, { quietApply: true }),
+  /** v0.32: overwrite the device's private copy with the source's current content */
+  recopyProfile: (id: number) => http.post<DeviceProfileActionResponse>(`/devices/${id}/rule-profile/recopy`, undefined, { quietApply: true }),
+  /** v0.32: back to the shared source; the private copy is deleted (deletedProfileId) */
+  revertProfile: (id: number) => http.post<DeviceProfileActionResponse>(`/devices/${id}/rule-profile/revert`, undefined, { quietApply: true }),
 }

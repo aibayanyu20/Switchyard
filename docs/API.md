@@ -1676,7 +1676,8 @@ profile, or `unknown` while the gateway is off or blocks unknown devices.
   `unmapped`) still count for the device. The first poll after start and the
   first poll after a failed poll report 0. Rates are integers (truncated).
 - `intervalSec`: the poll interval in effect right now, in whole seconds:
-  `2` while a fast lease is live, otherwise `10`. `GET /api/topology`'s
+  `2` while a fast lease is live, otherwise `10` (v0.32: `1` while the 连接
+  page's lease is live, see "Connections"). `GET /api/topology`'s
   `live.intervalSec` reports the same value.
 - `polledAt`: time of the last successful poll (`null` before the first
   one); it is kept across a failed poll, which sets `available:false`.
@@ -2653,6 +2654,12 @@ unchanged.
 ### Rule profiles
 
 `RuleProfile`: `{id, name, inheritGlobal, excludeGlobal, finalTarget, rules: [{id, enabled, match: RuleMatch, target, note}], groups: ProfileGroup[], geoipNoResolve, createdAt, updatedAt}`.
+v0.32 adds the read-only `ownerDeviceId` (int | null), `ownerDeviceName?`,
+`copiedFromId` (int | null), `copiedFromName?` and `copiedAt?` of a
+device-private copy (see "Device-private rule profiles (v0.32)"); `null`
+owner = a shared profile. They are never set from a POST / PUT body; an
+`ownerDeviceId` in a PUT body is only checked (a different owner than the
+stored one, or one on a shared profile → 409 `profile_replaced`).
 
 `geoipNoResolve` (v0.19, 防 DNS 泄露, boolean, default `false`; absent in a
 PUT = `false`): GEOIP rules are rendered as `GEOIP,<CC>,<policy>,no-resolve`
@@ -2673,7 +2680,7 @@ rules → global rules (when `inheritGlobal`; their outbounds are mapped:
 nodes of a server → `server:<id>`, external nodes → `ext:<id>`, other nodes →
 `proxy`) → each external subscription's rules (list order) → final.
 
-- `GET /api/rule-profiles` → `RuleProfile[]`
+- `GET /api/rule-profiles` → `RuleProfile[]` (v0.32: shared ones and device-private copies; `?shared=1` → shared ones only)
 - `POST /api/rule-profiles` / `PUT /api/rule-profiles/{id}` body `RuleProfile` (without ids) → the profile (201 / 200); `problems` on 400.
   v0.20: a PUT also carries `apply` (ApplyResult) when devices use the profile.
 - `DELETE /api/rule-profiles/{id}` → 204 (subscribers fall back to none); v0.20:
@@ -2817,6 +2824,101 @@ Validation (400 `规则方案无效`, `problems` prefixed `分组 #<n>「<name>�
 `分组之间不能互相包含（A → B → A）`; a rule / `finalTarget` naming a group
 not in the submitted `groups`: `规则 #<n>：出口指向的分组不存在` /
 `兜底：出口指向的分组不存在`.
+
+### Device-private rule profiles (v0.32)
+
+A device on a shared profile can take a private copy of it (设备专用的规则方案)
+and change it without touching any other device or subscriber. The copy is
+an ordinary `RuleProfile` with `ownerDeviceId` set; everything is copied
+(rules with order / enabled / note, `groups` with their ids so every
+`group:<id>` keeps working, `finalTarget`, `inheritGlobal`, `excludeGlobal`,
+`geoipNoResolve`); only the profile id and the rule ids are new. Its name is
+`<source> · <device>` (at most 64 characters, ` (2)` … on a clash); a
+device rename renames a copy that still has that automatic name. At most one
+copy per device. The compiled config does not change by copying.
+
+Every call below has no body, runs in one store transaction and one config
+apply (`apply`):
+
+- `POST /api/devices/{id}/rule-profile/copy` → `{device, profile, apply}`.
+  409 `{code: "no_rule_profile"}` (这台设备还没有选规则方案), 409
+  `already_private` (这台设备用的已经是它专用的规则方案), 404 unknown device.
+- `POST /api/devices/{id}/rule-profile/recopy` → `{device, profile, apply}`:
+  overwrites the copy with the source's current content (name and owner
+  kept, `copiedFromName` / `copiedAt` updated). 409 `not_private` (这台设备没有专用的规则方案),
+  409 `source_deleted` (原来的规则方案「X」已经删除，不能重新复制), 400 `规则方案无效` + `problems`.
+- `POST /api/devices/{id}/rule-profile/revert` → `{device, apply, deletedProfileId}`:
+  back to the source, the copy is deleted. 409 `not_private`, 409
+  `source_deleted` (原来的规则方案「X」已经删除，请在上面换一个方案), 400 `设备校验失败`.
+
+`PUT /api/devices/{id}` body `dropPrivateProfile` (bool, default `false`):
+changing `ruleProfileId` away from the device's private copy (to another
+profile or `0`) deletes the copy and needs `dropPrivateProfile: true`;
+otherwise 409 `{code: "private_profile_drop", profileId, profileName}`
+(这台设备现在用的是它专用的规则方案「X」。换成别的方案会删除这份专用方案，请刷新页面确认后再换).
+The flag is ignored when there is no copy or the id does not change.
+Deleting a device (also `POST /api/devices/batch` `delete`) deletes its copy.
+
+Rejections:
+
+| Case | Answer |
+|---|---|
+| a device (`POST` / `PUT /api/devices`) takes another device's copy | 400 `设备校验失败`: 规则方案「X」是设备「Y」专用的，不能给别的设备用。可以选一个共享的方案，或者在那台设备上改 |
+| a subscriber (create / update) takes a copy | 400 `订阅用户无效`: 规则方案「X」是设备「Y」专用的，订阅用户不能用 |
+| `DELETE /api/rule-profiles/{copy}` | 409 `rule_profile_in_use`: 这是设备「Y」专用的规则方案，请在设备的「分流规则」里改回共享方案或换掉它 |
+| `GET /api/rule-profiles/{shared}/picks` | 400 只有设备专用的规则方案才能给设备选节点 |
+| `GET /api/config-graph?profile=<copy>` | 404 这是设备「Y」专用的规则方案，请在这台设备的规则走向里查看 |
+| `POST /api/config-check/apply` `profile.geoipNoResolve` on a copy | 400 设备专用的规则方案不用这个设置 |
+| `PUT /api/rule-profiles/{id}` with an `ownerDeviceId` that is not the stored owner (the editor's copy was deleted and its id reused) | 409 `profile_replaced`: 这个规则方案已经删除，现在这个编号是另一个方案。请刷新页面 |
+
+Deleting the source keeps its copies (`copiedFromId` becomes `null`,
+`copiedFromName` keeps the source's last name); they can no longer be
+recopied or reverted. A source rename is not followed (`copiedFromName` is
+the source's current name while it exists). A device rename that renames
+its copy also moves the copy's `updatedAt`.
+
+`GET /api/rule-profiles/{id}/picks` (a copy only) → `{deviceId, deviceName, groups: SelectPick[]}`,
+the 手动选择 (`select`) groups as the owner device uses the saved copy:
+`SelectPick` = `{groupId, name, current, stopped?, candidates: [{member, byName?, exits: OutboundRef[], fixed?, stopped?: OutboundRef[]}]}`.
+`candidates` are in the order the device tries them: the explicit members,
+then the nodes the name keywords add (`byName: true`, member `node:<id>`;
+disabled ones included). `exits` is what a candidate resolves to (first =
+used), `fixed` a `direct` / `block` member; both empty = no usable node.
+`stopped` (only when `exits` is empty) is what it resolves to when disabled
+nodes count too. `current` is the index the device uses, exactly as it
+routes: the first candidate with `exits` or `fixed`; when that one has no
+exits (直连 / 拦截, or nothing), the first candidate with `exits`, `stopped`
+or `fixed` instead, and `stopped: true` on the pick when that is a
+`stopped` one (the device goes through the disabled nodes: a group never
+turns into a direct connection because its nodes are disabled). `-1` =
+none (blocked). To make a device use a member, move it to the front of
+`members` and `PUT` the copy.
+
+Elsewhere:
+
+- Effective rules / explain: `source.profilePrivate: true` on the profile
+  layer of a copy; the explain reason reads 命中这台设备专用的规则方案「X」的规则 #n：….
+- `GET /api/rule-profiles/{copy}/check` checks the owner device (its options,
+  its default) and keeps only findings whose `rule` or a `by` entry is in
+  the `profile` layer, and `checks` (configcheck of the device) that point
+  at a profile rule.
+- 风险检查 (`GET /api/config-check`) has no subject for a copy; its rules are
+  checked with the owner device (links `/rules/profiles/<copy>?rule=<id>`).
+- 待处理请求: `POST /api/requests/inspect` scopes carry `private: true` for a
+  copy (it reaches the owner device only); rules applied into it name it
+  `设备专用规则方案 X`.
+- `PUT /api/rule-profiles/{copy}` validates and applies as for a used profile,
+  except the subscription-only fields: `finalTarget`, `inheritGlobal`,
+  `excludeGlobal` and `geoipNoResolve` keep their stored values whatever the
+  body says and are not checked (the editor hides them; a 兜底 whose
+  external subscription or node has gone since never blocks a save).
+- The 兜底 of a copy is not a use of a node: it never blocks turning off
+  保留直连节点 or removing an 额外中转 (the rules and groups of a copy do).
+- New subscribers' default profile is the first shared one (「默认（国内直连）」
+  is created when only copies exist).
+- A rule-set delete guard names a copy `规则方案 X（设备 Y 专用）的规则 #n`.
+- Backups hold copies like any other profile; an older backup restores with
+  every profile shared.
 
 ### Subscription port (`-sub-listen`, default `0.0.0.0:8881`)
 
@@ -2974,7 +3076,7 @@ be missed). Subscriber key `0` = 本机 (Switchyard's own nodes).
 - `POST /api/usage/refresh` → `{results: [{serverId, name, ok, hours, error?}]}` (pulls now, then re-evaluates quotas / alerts).
 - `GET /api/usage/export.csv?range=&by=` → CSV (UTF-8 BOM).
 - `GET /api/alerts[?all=1]` → `[{id, kind, ref, level: info|warn|crit, message, createdAt, updatedAt, resolvedAt}]`.
-  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring host_quota` (v0.16) `push_failed` `sub_relay_blocked` (v0.28) `sub_fwd_blocked` (v0.29)
+  Kinds: `quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring host_quota` (v0.16) `push_failed` `sub_relay_blocked` (v0.28) `sub_fwd_blocked` (v0.29) `connlog_paused` (v0.32: the 连接 page's 长期保存 is paused, ref `connlog`; see "Connections")
   (warn: subscriber changes did not reach the server in 3 tries in a row, or wait because an uninstall did not finish; clears itself after a successful deploy or uninstall);
   `ref`: `subscriber:<id>`, `server:<id>[/<inbound>]`, `ext:<id>`, `host` (this machine).
 - `POST /api/alerts/{id}/resolve` → 204.
@@ -3069,6 +3171,8 @@ All `/api/system/backup/*` routes need login. Upload routes take `multipart/form
 - `token` must come before `file` (400 `token_first` otherwise); a bad token is refused before the upload is stored.
 - `GET /api/auth/setup/last-restore` (no login, only while unclaimed) → `{ok, error}` of the last first-run restore, so the setup page can say why it did not work.
 - On setup/restore the account always comes from the backup, `keepLocal` is optional (default "1"), and the setup link is used up.
+
+Not in a backup (v0.32): the 连接 page's log files under `<data>/logs/connections/` (the household's browsing history). A backup never contains `logs/`, and a restore neither replaces nor moves them; only the 长期保存 settings (in the database) travel with it.
 
 Safety: the archive may only contain plain USTAR regular files (`manifest.json`, `switchyard.db` ≤ 512 MiB, `relay-secret.key`). The boot-time apply records which files it moved aside and retires its markers before anything else, so a crash at any point (even during a rollback) never deletes the previous database or key; if a rollback cannot complete, Switchyard refuses to start and logs the paths to recover from instead of starting with an empty database. The systemd unit treats exit 75 as a deliberate restart (`SuccessExitStatus=75`, `RestartForceExitStatus=75`).
 
@@ -3416,6 +3520,7 @@ after the site was last seen; at most 5000 hosts and
   "ignored": ["example.net"]
 }
 ```
+- `reading`: sing-box's log stream is connected and 待处理请求 is on. (v0.32: the same stream is also read for the 连接 page's 请求日志 alone — see "Connections" —; `reading` stays `false` then.)
 - `deviceId` 0 = 其他设备 (LAN clients of the 旁路由 that are no device; `unknown` in the settings).
 - `kind`: `unmatched` | `blocked` | `failed` (only from the second failure on; the queries of one DNS lookup count once; a site whose unmatched connections all failed is listed as failed only).
 - `site` is the registrable domain of the hosts, or the IP. `outbound` `""` = the default exit with 备用节点. `rule`: the category, rule set or condition that matched (blocked, failed). `category`: the built-in category the site belongs to.
@@ -3438,3 +3543,484 @@ after the site was last seen; at most 5000 hosts and
 - → `{"changes":[{"scope","id","name","devices","subscribers","items":[{"item","host","exact","note","outbound","warning"}]}],"apply"}`. `item` is its index in the request, `note` is that of the rule the site is in; `warning` is set when another rule still decides first or the device opted out of that global rule. The order of the items does not matter.
 - Where it goes: 「待处理请求」 at the end of the list for a site nothing matches, 「待处理请求（优先）」 at the top (global: 前置) for one another rule decides (blocked, or failed although a rule not made here matches it), 「补充：<分类>」 directly before the rule of a category. A second decision about the same site replaces the first (who opted out of that global rule stays out). Among these rules a subdomain with an exit of its own stays before its site, whichever was decided first. Rules made elsewhere are never moved, and an unmatched site always goes after them.
 - 400 with `problems` (nothing is saved) when an item is not valid any more, or when two items give one site different exits in the same list.
+
+## Connections (v0.32 连接 page)
+
+Which connection uses the upload / download right now (连接), the ones that
+ended (已结束), and every request sing-box routed (请求日志) — like Clash
+Verge's Connections and Logs pages. Admin session required, like the rest of
+the API.
+
+Where the data comes from:
+
+- **连接** is the body the activity poller already reads from the Clash API
+  `GET /connections` (no second poller). It runs every 10 s; while the page
+  asks (`GET /api/connections`) every **1 s**. Each ask renews a **60 s
+  lease**; the cadence falls back to 10 s about a minute after the last ask.
+  Requests never poll themselves (a lease that starts wakes the poller).
+- **已结束**: a connection id that was in one poll and is gone in the next
+  becomes a row with its last known totals. `end` is the poll that noticed
+  when the two polls are at most 2 s apart (the page is open); with the 10 s
+  background cadence it is the middle between the last poll that saw it and
+  the one that did not (at most half an interval off); after a failed poll
+  it is the last poll that saw it alive.
+- **请求日志** is read from sing-box's log stream (Clash API
+  `/logs?level=debug`), by the one reader 待处理请求 uses. It runs while
+  待处理请求 is on, while background recording is on, or while the 连接 page
+  asked within the lease (any of the GETs below); a reader nobody wants any
+  more stops within 5 s. Opening the page never restarts a reader that runs
+  (no line or pending state is lost).
+- 已结束 and 请求日志 are recorded while the page is open, and in the
+  background unless switched off (`PUT /api/connections/settings`). The live
+  tabs read bounded memory rings that a restart clears: 已结束 keeps the last
+  2000 rows of the last hour, 请求日志 the last 5000 lines. With 长期保存 on
+  (the default) every recorded row is also appended, at the same moment, to
+  day files under `<data>/logs/connections/` (`closed-YYYY-MM-DD[.N].jsonl`,
+  `requests-YYYY-MM-DD[.N].jsonl`; the server's local date; a day continues
+  in a numbered part past 64 MB (an eighth of 最多占用 when that is
+  smaller); past days are gzip-compressed in the background; kept 7 days and
+  at most 512 MB over every file — whichever limit is reached first, the
+  oldest files go first; writing pauses while the data dir's filesystem has
+  less than 1 GB or 10 % free and resumes by itself at 1.25 GB and 12 %;
+  never part of a backup). Rows go through a bounded queue (4096 rows) to
+  one writer; a full queue drops the row and counts it (`dropped`).
+  Switchyard's own log lines never contain a host or any other row content
+  (sing-box's own error lines in the same service log, e.g. a failed
+  connection, can name one). See "长期保存" below.
+
+Limits (say so in the UI):
+
+- Only traffic through this host is visible (proxy port and 旁路由); a phone
+  that uses subscription nodes connects to the servers directly.
+- Devices, not apps or processes.
+- A connection that opens and closes between two polls is missing from 连接
+  and 已结束 (it is still in 请求日志, without bytes).
+- Speeds are averages over the poll interval; the bytes a connection moved
+  between the last poll and its close are not counted in its row.
+- sing-box drops log lines for a slow reader, and none are read while the
+  stream reconnects (sing-box restarted): 请求日志 can miss requests.
+- `failed` in 请求日志 covers only connections this host could not open (DNS
+  lookup, dial on 直连 or to the node / first relay). When the node or the
+  exit server cannot reach the site, sing-box here does not see it: the row
+  stays "routed to <node>".
+
+### Row fields (连接 and 已结束)
+
+```json
+{
+  "id": "6c2bd5d4-5d3c-4a43-9a5e-0f1f4b8b2c11",
+  "device": {"id": 3, "name": "手机"},
+  "sourceIp": "10.0.0.5",
+  "path": "proxy",
+  "network": "tcp",
+  "host": "a.example.com",
+  "ip": "93.184.216.34",
+  "port": 443,
+  "ruleLabel": "网站 example.com · 端口 443",
+  "rule": "network=tcp auth_user=dev-a domain_suffix=example.com port=443 => route(node-7)",
+  "route": {"kind": "node", "ref": "node:7", "nodeId": 7, "relayId": null, "name": "东京",
+            "viaId": 2, "viaName": "香港中转", "text": "东京 经 香港中转",
+            "tag": "node-7", "chains": ["node-7"]},
+  "start": "2026-12-06T10:00:00Z",
+  "durationSec": 42,
+  "up": 300, "down": 5000,
+  "upRate": 100, "downRate": 2000
+}
+```
+
+- `device`: `{id, name}` (current name; a deleted device keeps the name it
+  had; names are read without the request's context and a store error keeps
+  the names read before) or `null` (a LAN client of the 旁路由 that is no device, or traffic
+  that cannot be attributed). Attribution is exactly that of
+  `GET /api/devices/activity`: the rule's `auth_user` on the proxy port; the
+  source address / MAC on the 旁路由.
+- `sourceIp`: the client address (`""` = unknown). `path`: `proxy` (proxy
+  port), `gateway` (旁路由) or `other` (the 旁路由 DNS fallback listener).
+- `network`: `tcp` | `udp`. `host`: the name the client asked for or that
+  was sniffed (`""` = only the address is known), at most 253 characters.
+  `ip`: the destination address (`""` = not resolved yet). `port`: `0` =
+  unknown.
+- `rule`: the matched rule as sing-box prints it (at most 400 characters).
+  `ruleLabel`: the same in words — `默认出口` for the source's fallback rule
+  (or sing-box's `final`); `不让代理用户访问本机` for the panel's own loopback
+  guard of the proxy port (no `auth_user`, `domain=localhost`,
+  `ip_cidr` with `127.0.0.0/8`); else the rule sets by their labels (`国内网站`,
+  `geosite:cn`), `网站 <domains>`, `IP <cidrs>`, `端口 <ports>`, `协议 <p>`,
+  joined with ` · `; a rule with nothing of these: `TCP` / `UDP` or the raw
+  condition (80 characters).
+- `route` (线路): `kind` `node` | `relay` (a server used as the exit) |
+  `direct` | `block` | `other` (a 备用节点 group whose member is unknown, or an
+  unknown tag). `ref`: `node:<id>` | `relay:<id>` | `direct` | `block` |
+  `other` — the value of the `route` filter. `nodeId` / `relayId`: set for
+  that kind, else `null`. `name`: the node / server name, `直连`, `拦截`,
+  `备用节点组`, `其他`, `未知`, or `已删除的节点 #<id>` / `已删除的服务器 #<id>`
+  (then `missing: true`, otherwise omitted: don't link it).
+  `viaId` / `viaName`: the server a node is dialled through (经 X; `viaName`
+  `#<id>` when it is gone), `viaId` `null` when direct. `text`: `name`, plus
+  ` 经 <viaName>`. `tag`: sing-box's outbound tag. `chains`: the Clash API
+  chains (at most 4, 64 characters each; omitted when empty).
+- `start`: when sing-box opened it (first seen when sing-box does not say).
+  `durationSec`: whole seconds from `start` to now (已结束: to `end`).
+- `up` / `down`: bytes so far (已结束: the last known totals).
+  `upRate` / `downRate`: bytes/s since the previous poll of the same
+  connection; `null` on the first poll that saw it (not 0), and always
+  `null` in 已结束.
+
+### `GET /api/connections`
+
+Query (all optional): `device` (`<id>` or `none` = no device), `route` (a
+`ref`), `network` (`tcp` | `udp`), `q` (case-insensitive substring of host,
+ip, sourceIp, device name or the target `host:port` / `[v6]:port`, ≤ 200
+bytes), `sort` (`downRate` default | `upRate` | `down` | `up` | `duration` |
+`start`), `order` (`desc` default: biggest / longest / newest first; `asc`),
+`limit` (default 1000, max 5000; `0` = only totals, facets and `top`, for
+the summary tiles), `fast=0` (read without the 1 s lease; the page lease is
+still renewed). Rows without a rate (`null`) sort last in either order;
+equal values by `start` (older first), then `id`, so the order is the same on
+every poll. The filters run over every tracked connection, not only the
+`limit` rows sent; rows are built only for what is sent. 400 on a bad value.
+
+```json
+{
+  "available": true,
+  "polledAt": "2026-12-06T10:00:42Z",
+  "intervalSec": 1,
+  "recording": true,
+  "totals": {"count": 2, "tcp": 1, "udp": 1, "up": 310, "down": 5010, "upRate": 100, "downRate": 2000},
+  "top": {"device": {"id": 3, "name": "手机"}, "sourceIp": "", "downRate": 2000, "upRate": 100, "count": 2},
+  "facets": {
+    "devices": [{"value": "3", "label": "手机", "count": 2}],
+    "routes": [{"value": "node:7", "label": "东京 经 香港中转", "kind": "node", "count": 1},
+               {"value": "direct", "label": "直连", "kind": "direct", "count": 1}],
+    "networks": {"tcp": 1, "udp": 1}
+  },
+  "matched": 2,
+  "truncated": false,
+  "connections": [ /* rows */ ]
+}
+```
+
+- `available:false` with `reason` (and no rows) before the first poll
+  (`正在读取连接…`), when sing-box / the Clash API does not answer
+  (`读不到 sing-box 的连接列表（…）`) or is not configured (`sing-box 没有运行`).
+- `totals`: all live connections, before filters (`upRate` / `downRate`: the
+  sum of the known rates; `tcp` / `udp`: how many of each). `matched`: rows
+  after filters, before `limit`. `truncated`: `limit` cut rows, or the poll
+  had more than 8192 connections: then the 8192 that moved the most bytes are
+  tracked (the rest are left out of every list, and never taken for ended).
+- `top`: the device moving the most bytes now (down + up rate) over every
+  connection, `null` when nothing moves. `device` `null` → a client with no
+  device, by `sourceIp`.
+- `facets`: the filter choices with counts. `devices` (`value` a device id or
+  `none`, label `未添加的设备`) and `routes` (`value` a `ref`, `label` the
+  route `text`, `kind`) over every live connection; `networks` over the ones
+  the `device` / `route` / `q` filters keep (for the 协议 counts). Biggest
+  count first.
+- `intervalSec`: the poll interval in effect (1 while the lease is live).
+- `recording`: the background-recording switch.
+
+### `GET /api/connections/closed` · `DELETE /api/connections/closed`
+
+Query: `device`, `route`, `network`, `q` as above; `since` (a `seq`: only
+newer rows), `epoch` (the `epoch` of the answer the rows came from),
+`limit` (default 500, max 2000). Renews the page lease (not the 1 s one).
+
+```json
+{
+  "recording": true,
+  "epoch": "812d6fe5f537",
+  "count": 1,
+  "lastSeq": 1,
+  "reset": false,
+  "truncated": false,
+  "rows": [{ "seq": 1, "end": "2026-12-06T10:00:46Z", /* row fields */ }]
+}
+```
+
+- Newest first. `seq` grows by one per row and is never reused while the
+  process runs (clearing keeps counting). Poll with `since=<lastSeq>` to get
+  only new rows, and pass the `epoch` you got. `epoch` is random per process:
+  `reset:true` when the given `epoch` differs (Switchyard restarted, also
+  when its new `seq` has already passed your cursor) or `since` is ahead of
+  `lastSeq` — the rows are then the whole list; drop what you had.
+- `count`: rows kept (last hour, before filters and `since`). `truncated`:
+  more rows matched than `limit`.
+- `DELETE` → `{"cleared": n}`.
+
+### `GET /api/requests/log` · `DELETE /api/requests/log`
+
+Query: `result` (`proxy` | `direct` | `block` | `failed`), `device`, `route`,
+`network`, `q` as above; `since`, `epoch`, `limit` (default 500, max 5000). Renews the page lease
+(the log is read while it is live, also with background recording off).
+
+```json
+{
+  "recording": true,
+  "epoch": "812d6fe5f537",
+  "reading": true,
+  "count": 5,
+  "lastSeq": 5,
+  "reset": false,
+  "truncated": false,
+  "rows": [{
+    "seq": 5, "time": "2026-12-06T10:00:41Z",
+    "device": {"id": 3, "name": "电脑"}, "sourceIp": "10.0.0.5",
+    "network": "tcp", "host": "down.example.org", "ip": "", "port": 443,
+    "ruleLabel": "网站 example.org", "rule": "auth_user=dev-a domain_suffix=example.org",
+    "result": "failed",
+    "route": {"kind": "direct", "ref": "direct", "nodeId": null, "relayId": null, "name": "直连",
+              "viaId": null, "text": "直连", "tag": "direct"},
+    "error": "对方拒绝连接", "errorDetail": "dial tcp: connection refused"
+  }]
+}
+```
+
+- One row per decision sing-box logged: `proxy` (routed to a node / server),
+  `direct`, `block` (any reject: a site rule, a port / protocol rule or the
+  source's fallback), `failed` (the connection could not be opened; `error`
+  in words, `errorDetail` as sing-box said it, ≤ 300 characters). A failed
+  request has two rows: where it was routed, then the failure. A request the
+  client gave up on, sing-box's DNS hijack and the clients' own DNS queries
+  are not listed. `rule` has no ` => action` part here.
+- `device` is attributed from the log lines: the rule's `auth_user`, else the
+  proxy user sing-box names on the inbound line (`[pc] inbound connection
+  to …`: a rule that names nobody, like the loopback guard), the rule's MAC
+  or the one address of a device; a 旁路由 (tun) request else by the client
+  address like the activity poller. Proxy-port requests are never
+  attributed by address. `null` otherwise. `ip` / `port` may be empty / 0 when the log does not say.
+- `reading`: the log stream is connected now. `count`: lines kept. `seq`,
+  `since`, `epoch`, `reset`, `truncated` as for 已结束. Newest first.
+- `DELETE` → `{"cleared": n}`.
+
+### `DELETE /api/connections/{id}` · `POST /api/connections/close`
+
+Close connections through the Clash API (`DELETE /connections/{id}`); the
+device usually reconnects. The next poll moves them to 已结束 (the poller is
+woken).
+
+- `DELETE /api/connections/{id}` → `{"closed": 1}`. 400 `无效的连接 id`
+  (not 1-64 letters, digits, `-`); 404 `这条连接已经结束` (not in the last
+  poll); 503 `{"code": "singbox_down"}` when no Clash API is configured or
+  the last poll could not read the list (sing-box restarting: its ids may be
+  gone, and it answers 204 for an unknown id too); 502
+  `{"code": "close_failed", "error": "断开失败：…"}` when sing-box does not
+  answer or refuses.
+- `POST /api/connections/close` `{"ids": ["…", …]}` (1-500 ids, duplicates
+  ignored; for 断开筛选出的全部) → `{"closed": n, "failed": n, "missing":
+  [ids not in the last poll]}`. 400 on an empty / too long list or a bad id;
+  502 `close_failed` when none could be closed and some failed; 503 as above.
+
+### `GET /api/connections/settings` · `PUT /api/connections/settings`
+
+```json
+{"record": true, "history": true, "historyDays": 7, "historyMaxMB": 512}
+```
+
+- `record` (后台记录): record 已结束 and 请求日志 in the background, also while
+  the page is closed. Turning it off stops the background recording (and the
+  log reader unless 待处理请求 or an open page needs it); rows already kept
+  in memory stay until 清空 or a restart.
+- `history` (长期保存): also append every recorded row to the day files (see
+  "长期保存"). Off: nothing more is written; the files stay until they age
+  out, exceed the size limit or are deleted (`DELETE /api/connections/history`).
+- `historyDays` (保留天数, 1-30, today included) and `historyMaxMB` (最多占用,
+  64-4096, over every log file, compressed sizes count).
+
+All four have defaults (`{true, true, 7, 512}`); stored together in the kv
+table (`connection_log`; a stored value without the 长期保存 fields reads
+them as the defaults). The settings are in the database, so they travel
+with a backup; the log files do not. `PUT` takes any subset of the four and
+keeps the rest; none of them → 400 `缺少 record`. Out of range → 400 with
+`problems`: `保留天数要在 1-30 天之间`, `最多占用要在 64-4096 MB 之间`
+(non-integers are a JSON error). It answers with the stored four. Lowering
+a limit deletes at once (the answer comes after that ran). PUTs are
+applied one at a time (read, merge, save, hand to the log), so two quick
+PUTs of different fields both stick.
+
+At startup the log files are not touched (no writing, no retention) until
+these settings have been read from the database; while they cannot be read
+it retries (1 s, doubling to 30 s) and `GET /api/connections/history` says
+`state: "starting"`. A successful `PUT` also starts it.
+
+### 长期保存 (v0.32): `GET /api/connections/history`
+
+The state of the day files.
+
+```json
+{
+  "available": true,
+  "enabled": true,
+  "state": "writing",
+  "pausedReason": "",
+  "pausedSince": null,
+  "error": "",
+  "keepDays": 7,
+  "maxMB": 512,
+  "today": "2026-12-06",
+  "dir": "/var/lib/switchyard/logs/connections",
+  "dropped": 0,
+  "notSaved": 0,
+  "usage": {"bytes": 48234567, "days": 5, "files": 11, "oldest": "2026-12-02"},
+  "disk": {"known": true, "freeBytes": 21800000000, "totalBytes": 31000000000, "minFreeBytes": 1073741824, "minFreePct": 10},
+  "days": [
+    {"date": "2026-12-06", "today": true,  "closedBytes": 812345, "requestsBytes": 3456789, "bytes": 4269134, "files": 2, "compressed": false},
+    {"date": "2026-12-05", "today": false, "closedBytes": 120456, "requestsBytes": 801234,  "bytes": 921690,  "files": 2, "compressed": true}
+  ]
+}
+```
+
+- `state`: `writing` | `off` (`history` false) | `paused` (`pausedReason`
+  `disk_low` — less than 1 GB or 10 % free on the data dir's filesystem,
+  resumes by itself at 1.25 GB and 12 % — or `write_error`, `error` a short
+  OS error with the file name only; a minute later a small check file is
+  written and fsynced, and when that works writing resumes, rows or not) |
+  `starting` (not started yet: reading the settings, or the startup repair
+  of the files) | `unavailable` (no data dir: `available:false`, `days: []`,
+  zeros). `pausedSince`: when the pause began (kept across write retries).
+  Free space is read on Linux (`f_frsize` units), macOS and FreeBSD;
+  elsewhere `disk.known` is false and only 最多占用 limits the files.
+- `today`: the server's local date (the day boundary of the files).
+- `dropped`: rows not saved because the writer fell behind (queue full);
+  `notSaved`: rows not saved while paused. Both count from this start of
+  Switchyard.
+- `usage`: every log file (`oldest` `null` when there is none). `days`:
+  newest first, only dates with at least one file; sizes are on-disk bytes;
+  `compressed`: every file of that day is gzip'd.
+- `disk`: free / total bytes of the data dir's filesystem now (`known:false`
+  when it cannot be read: writing goes on then) and the pause thresholds.
+- Cheap (a directory listing and statfs). Renews the page lease (not the
+  1 s one): the 连接 page polls it every 15 s, also while it shows a saved
+  day.
+
+### 长期保存: a saved day — `GET /api/connections/closed?date=` · `GET /api/requests/log?date=`
+
+With `date=YYYY-MM-DD` both list endpoints read that day's files instead of
+memory (today's date reads today's file, the rows of the last second
+flushed first; the "今天（已保存的全部）" view). Without `date` the answers
+are exactly as above (not one field added or removed).
+
+Query: `date` (strict; 400 `日期无效`), the filters `device`, `route`,
+`network`, `q` (both) and `result` (请求日志) as above, `cursor` (the
+`nextCursor` of the page before; 400 `cursor 无效`), `limit` (default 200,
+max 1000). `since` / `epoch` are ignored. It renews the page lease (not the
+1 s one).
+
+```json
+{
+  "date": "2026-12-05",
+  "rows": [{"seq": 68719476837, "end": "2026-12-05T21:14:03Z", "upRate": null, "downRate": null, "...": "row fields"}],
+  "nextCursor": "0-1048576",
+  "stopped": "",
+  "scannedBytes": 2097152,
+  "damaged": false,
+  "gone": false,
+  "facets": {
+    "devices": [{"value": "3", "label": "手机"}, {"value": "none", "label": "未添加的设备"}],
+    "routes":  [{"value": "node:7", "label": "东京 经 香港中转", "kind": "node"}, {"value": "direct", "label": "直连", "kind": "direct"}]
+  },
+  "utcOffsetMin": 480
+}
+```
+
+- Rows have the shape of the live rows, newest first, filtered on the
+  server. `seq`: unique within the day and kind, larger = later in the file
+  (not comparable to the live `seq`). 已结束 rows have `end`,
+  `durationSec` = end − start and `upRate` / `downRate` `null`.
+- Names are the ones the row was written with: `device.name`, `route.name`,
+  `route.viaName`, `ruleLabel` (when the names could not be read at write
+  time they were left out, and the current ones are shown). `device.missing: true` when that device is
+  deleted now (show the name without a link); `route.missing: true` when the
+  node / server is deleted now (the stored name is still shown). The filters
+  compare the stored values (`device` id, `route` ref, …).
+- `nextCursor`: `""` when nothing older is left. `stopped`: `"time"` |
+  `"bytes"` when one call's scan budget (3 s / 256 MB of uncompressed
+  lines) ran out before the page was full — call again with `nextCursor`
+  (「继续查找」); no row is skipped or repeated. `scannedBytes`: how much this
+  call looked at. `damaged`: an unreadable piece of a file was skipped.
+  `gone`: the cursor's file was deleted meanwhile (retention / 清空); the
+  older files follow. Building the index of a compressed part also counts
+  against the time budget (it is not started once the budget is spent, and
+  stops when it runs out); the cursor then points at the end of that part.
+- `utcOffsetMin`: the server's UTC offset at noon of that day; the page
+  shows the day's times on that clock (the one that cut the day). The page
+  lists at most 5000 rows of a day, then asks to narrow the filters.
+- `facets`: the device / 线路 choices seen in the rows this call read
+  (before the filters; no counts; at most 200 each). Union them per day.
+- At most 2 reads run at once; a third waits up to 2 s, then 503
+  `{"code": "busy", "error": "正在读取别的记录，稍后再试"}`. A day without
+  files, or no data dir: 200 with `rows: []`.
+
+### 长期保存: `DELETE /api/connections/history[?date=YYYY-MM-DD]`
+
+- Without `date`: deletes every log file (today's open ones included; the
+  writer starts a new file with the next row), drops rows still queued,
+  stops a running compression, **and clears the in-memory 已结束 and
+  请求日志** (like the two `DELETE`s above; `seq` keeps counting). The free
+  space is read again at once: a `disk_low` pause that ended resolves
+  `connlog_paused` (one that goes on keeps it).
+- With `date`: that day's files of both kinds (today allowed). Memory is
+  left alone.
+- → `{"files": 11, "bytes": 48234567}` (files and on-disk bytes deleted).
+  400 `日期无效`; no data dir → `{"files": 0, "bytes": 0}`.
+
+### 长期保存: files
+
+`<data>/logs/connections/` (0700; files 0600): `closed-YYYY-MM-DD[.N].jsonl`
+and `requests-YYYY-MM-DD[.N].jsonl`, `.gz` once the day is over (a
+multi-member gzip, members of about 1 MB of whole lines; `zcat` reads it as
+one file). Part 0 has no number; a part continues in the next before it
+would pass 64 MB, or an eighth of `historyMaxMB` when that is smaller (at
+least 1 MB). A row goes into the file of its own local date (a row from just
+before midnight written just after can sit at the top of the next day's
+file), never into an older day than the newest one written: a clock stepped
+back across midnight keeps writing to the new day's file, and a day the
+compressor has queued is never reopened (a clock that was more than a day
+ahead and is put right closes those future files; rows go to today again,
+in a new part). Compression writes `….jsonl.gz.tmp`, fsyncs, then — only
+if the plain file is still closed and as long as what was copied, else the
+copy is dropped and done again — renames, then removes the plain file; a
+crash at any step loses and duplicates nothing (startup removes leftover
+`.tmp` files and a plain file next to its `.gz`, and cuts a half-written
+last line; reopening a part after a write error cuts it too). A new day
+queues every past plain file for compression, also when no file was open
+at midnight (长期保存 off or paused). While writing is paused for low disk,
+a past day is still compressed when the copy leaves at least 256 MB free.
+Other files in the directory are never touched. One JSON object per line,
+`"v": 1`:
+
+```json
+{"v":1,"at":"2026-12-06T10:00:41.123Z","res":"failed","err":"dial tcp: connection refused","dev":3,"devName":"电脑","src":"10.0.0.5","net":"tcp","host":"down.example.org","port":443,"rule":"auth_user=dev-a domain_suffix=example.org","label":"网站 example.org","route":{"kind":"direct","ref":"direct","name":"直连","tag":"direct"}}
+{"v":1,"id":"6c2bd5d4-5d3c-4a43-9a5e-0f1f4b8b2c11","start":"2026-12-06T09:59:55Z","end":"2026-12-06T10:00:46Z","path":"proxy","up":300,"down":5000,"dev":3,"devName":"手机","src":"10.0.0.5","net":"tcp","host":"a.example.com","port":443,"rule":"network=tcp auth_user=dev-a domain_suffix=example.com port=443 => route(node-7)","label":"网站 example.com · 端口 443","route":{"kind":"node","ref":"node:7","name":"东京","via":2,"viaName":"香港中转","tag":"node-7","chains":["node-7"]}}
+```
+
+Retention (every minute, on a new day, after a rotation, a finished
+compression, a settings change, and while 长期保存 is off or paused too):
+files of days before today − (`historyDays` − 1) are deleted; then, while
+all files together are over `historyMaxMB` (a part being compressed counts
+once): an open file that alone is over it is closed and deleted (a new part
+continues), then the oldest files that are not open by (day, part, kind).
+The open files (today's newest part of each kind) are never deleted
+otherwise. Age deletion waits when the date jumped more than a day past the
+one it used last (a clock far ahead): only after the new date has held for
+10 minutes are files deleted by age (a clock put right meanwhile deletes
+nothing; startup counts from the newest file's date). Backups never contain `logs/`, a restore
+leaves it alone, an upgrade keeps it (`--uninstall --purge` deletes the data
+dir with it).
+
+### 长期保存: alert `connlog_paused`
+
+`warn`, ref `connlog`, raised when 长期保存 is on and writing has been
+paused for 30 s: `硬盘剩余空间不足（剩余 900.0 MB，共 29.0 GB；少于 1 GB 或不到 10% 时暂停），连接记录暂停保存到硬盘。空出空间后会自动继续。`
+or `连接记录写不进硬盘（requests-2026-12-06.jsonl: permission denied），已暂停保存，稍后自动重试。`
+Resolved when writing resumes (also right after a `DELETE
+/api/connections/history` that freed enough space) or when 长期保存 is
+turned off.
+
+Changelog v0.32: the endpoints above; `GET /api/devices/activity`'s
+`intervalSec` is 1 while the 连接 page's lease is live; `GET /api/requests`'s
+`reading` is only true while 待处理请求 is on. 长期保存: `GET` / `DELETE
+/api/connections/history`, the `date=` day mode of `GET
+/api/connections/closed` and `GET /api/requests/log`, the `history` /
+`historyDays` / `historyMaxMB` settings, alert `connlog_paused`,
+`device.missing` and `utcOffsetMin` in day rows, history `state:
+"starting"`. No schema migration.

@@ -174,6 +174,10 @@ type deviceBody struct {
 	// v0.20: the device's 规则方案; 0 = none, absent / null = none on
 	// create, keep current on update.
 	RuleProfileID *int64 `json:"ruleProfileId"`
+	// DropPrivateProfile (v0.32): the user confirmed that switching away
+	// from the device's private 规则方案 deletes it. Without it such a
+	// switch is a 409 private_profile_drop; ignored otherwise.
+	DropPrivateProfile bool `json:"dropPrivateProfile"`
 	// v0.5 旁路由 identifiers: absent/null = [] on create, keep current on
 	// update; present (even []) replaces.
 	SourceIPs  *[]string `json:"sourceIps"`
@@ -377,6 +381,10 @@ func (s *Server) loadProfile(ctx context.Context, d *model.Device) (string, erro
 	if err != nil {
 		return "", err
 	}
+	// v0.32: another device's private copy (d.ID 0 = a new device)
+	if p.OwnerDeviceID != nil && *p.OwnerDeviceID != d.ID {
+		return fmt.Sprintf("规则方案「%s」是设备「%s」专用的，不能给别的设备用。可以选一个共享的方案，或者在那台设备上改", p.Name, p.OwnerDeviceName), nil
+	}
 	d.Profile = &p
 	return "", nil
 }
@@ -471,7 +479,17 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreErr(w, err)
 		return
 	}
+	old := d.Profile
 	b.apply(&d)
+	// v0.32: switching away from the device's private copy deletes it
+	// (store), so the user must have confirmed it; this also stops a stale
+	// page that always sends ruleProfileId from deleting it silently.
+	if old != nil && old.Private() && (d.RuleProfileID == nil || *d.RuleProfileID != old.ID) && !b.DropPrivateProfile {
+		writeCode(w, http.StatusConflict, "private_profile_drop",
+			fmt.Sprintf("这台设备现在用的是它专用的规则方案「%s」。换成别的方案会删除这份专用方案，请刷新页面确认后再换", old.Name),
+			map[string]any{"profileId": old.ID, "profileName": old.Name})
+		return
+	}
 	if u := strings.TrimSpace(b.Username); u != "" {
 		d.Username = u
 	}

@@ -378,6 +378,8 @@ export interface RuleSource {
   /** v0.20 profile layer */
   profileId?: number
   profileName?: string
+  /** v0.32: the profile layer comes from this device's private copy */
+  profilePrivate?: boolean
 }
 
 export interface EffectiveRule {
@@ -471,6 +473,8 @@ export interface DeviceInput {
   excludedGlobalRules?: number[]
   /** v0.20: 0 = none; absent = none on create, keep current on update */
   ruleProfileId?: number
+  /** v0.32: confirm that switching ruleProfileId away from the device's private copy deletes it */
+  dropPrivateProfile?: boolean
   /** v0.5; absent → [] on create, keep current on update */
   sourceIps?: string[]
   /** v0.5; absent → [] on create, keep current on update */
@@ -1536,9 +1540,29 @@ export interface RuleProfile {
   geoipNoResolve?: boolean
   createdAt: string
   updatedAt: string
+  /** v0.32 设备专用: the device this private copy belongs to; null (or absent on older servers) = shared */
+  ownerDeviceId?: number | null
+  /** v0.32: the owner device's name (only on a private copy) */
+  ownerDeviceName?: string
+  /** v0.32: the shared profile it was copied from; null = not a copy, or the source was deleted */
+  copiedFromId?: number | null
+  /** v0.32: the source's current name (its last name once it is deleted) */
+  copiedFromName?: string
+  /** v0.32: when it was (re)copied (RFC 3339) */
+  copiedAt?: string
 }
 
-export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & { rules: Omit<ProfileRule, 'id'>[], excludeGlobal?: number[], groups?: ProfileGroup[], geoipNoResolve?: boolean }
+export type RuleProfileInput = Pick<RuleProfile, 'name' | 'inheritGlobal' | 'finalTarget'> & {
+  rules: Omit<ProfileRule, 'id'>[]
+  excludeGlobal?: number[]
+  groups?: ProfileGroup[]
+  geoipNoResolve?: boolean
+  /**
+   * v0.32: only to guard a private copy's editor (the owner is never set by a save): a different owner
+   * than the stored one → 409 profile_replaced. The copy's 兜底 / 接上全局规则 / 防 DNS 泄露 are kept as stored.
+   */
+  ownerDeviceId?: number
+}
 
 // ---- v0.11 规则体检 ----
 
@@ -2441,4 +2465,339 @@ export interface ServerStatusResponse {
   servers: Record<string, ServerLiveStatus>
   /** v0.31 家到服务器的延迟 (absent on older backends) */
   ping?: Record<string, ServerPing>
+}
+
+// ---------------------------------------------------------------------------
+// v0.32 连接 page: live connections, 已结束, 请求日志 (GET /api/connections …)
+// ---------------------------------------------------------------------------
+
+export interface ConnDevice {
+  id: number
+  name: string
+  /** day view only: the device was deleted since (name = the one it had then); never sent by the live endpoints */
+  missing?: boolean
+}
+
+export type ConnRouteKind = 'node' | 'relay' | 'direct' | 'block' | 'other'
+
+/** where a connection / request went (the 线路 column) */
+export interface ConnRoute {
+  kind: ConnRouteKind
+  /** 'node:7' | 'relay:2' | 'direct' | 'block' | 'other' — the value for ?route= */
+  ref: string
+  nodeId: number | null
+  /** kind 'relay': a server used as the exit */
+  relayId: number | null
+  /** node / server name, '直连', '拦截', '备用节点组', '其他', '未知', '已删除的节点 #7' */
+  name: string
+  /** the node is dialled through this server (经 X) */
+  viaId: number | null
+  /** omitted when viaId is null; '#<id>' when that server is gone */
+  viaName?: string
+  /** name + (viaName ? ` 经 ${viaName}` : '') */
+  text: string
+  /** the node / server is deleted (name 「已删除的节点 #7」): not linked */
+  missing?: boolean
+  /** sing-box outbound tag (tooltip) */
+  tag?: string
+  /** Clash API chains, ≤ 4 (tooltip); absent when empty and in the request log */
+  chains?: string[]
+}
+
+export type ConnPath = 'proxy' | 'gateway' | 'other'
+
+export interface ConnRow {
+  /** only in 已结束 */
+  seq?: number
+  /** Clash connection id (断开) */
+  id: string
+  device: ConnDevice | null
+  /** '' = unknown */
+  sourceIp: string
+  path: ConnPath
+  /** 'tcp' | 'udp' */
+  network: string
+  /** '' = only the IP is known */
+  host: string
+  /** destination IP, '' = unknown */
+  ip: string
+  /** 0 = unknown */
+  port: number
+  /** friendly rule ('默认出口', '网站 example.com · 端口 443' …); '' = none */
+  ruleLabel: string
+  /** raw rule incl. ' => route(x)' (tooltip) */
+  rule: string
+  route: ConnRoute
+  start: string
+  /** only in 已结束 */
+  end?: string
+  durationSec: number
+  /** bytes so far (已结束: last known totals) */
+  up: number
+  down: number
+  /** bytes/s; null on the first poll that saw the connection; always null in 已结束 */
+  upRate: number | null
+  downRate: number | null
+}
+
+export interface ConnTotals {
+  count: number
+  /** how many of count are TCP / UDP */
+  tcp: number
+  udp: number
+  up: number
+  down: number
+  upRate: number
+  downRate: number
+}
+
+export type ConnSortKey = 'downRate' | 'upRate' | 'down' | 'up' | 'duration' | 'start'
+
+/** one choice of a filter with its count (server-side, over every live connection) */
+export interface ConnFacet {
+  /** device id | 'none'; route ref */
+  value: string
+  label: string
+  /** routes: the route kind */
+  kind?: ConnRouteKind
+  count: number
+}
+
+export interface ConnFacets {
+  /** over every live connection, biggest count first */
+  devices: ConnFacet[]
+  routes: ConnFacet[]
+  /** over the connections the device / 线路 / search filters keep (the 协议 counts) */
+  networks: { tcp: number, udp: number }
+}
+
+/** the device moving the most bytes now; device null → a client with no device (sourceIp) */
+export interface ConnTop {
+  device: ConnDevice | null
+  sourceIp: string
+  downRate: number
+  upRate: number
+  count: number
+}
+
+export interface ConnList {
+  available: boolean
+  /** when !available: 「正在读取连接…」, 「读不到 sing-box 的连接列表（…）」, 「sing-box 没有运行」 */
+  reason?: string
+  polledAt: string | null
+  /** 1 while the page asks, else 10 (or 2 with a device page open) */
+  intervalSec: number
+  /** the background-recording switch */
+  recording: boolean
+  /** every live connection, before filters */
+  totals: ConnTotals
+  /** over every live connection; null when nothing moves */
+  top: ConnTop | null
+  facets: ConnFacets
+  /** rows after filters, before limit */
+  matched: number
+  truncated: boolean
+  connections: ConnRow[]
+}
+
+export interface ClosedConnList {
+  recording: boolean
+  /** random per server process: pass it back as ?epoch= (a different one → reset) */
+  epoch: string
+  /** rows kept (last hour), before filters / since */
+  count: number
+  /** the next ?since= */
+  lastSeq: number
+  /** since was ahead or the epoch differs (the server restarted): replace, don't append */
+  reset: boolean
+  /** more matched than limit */
+  truncated: boolean
+  /** newest first; seq + end set; rates null */
+  rows: ConnRow[]
+}
+
+export type RequestLogResult = 'proxy' | 'direct' | 'block' | 'failed'
+
+export interface RequestLogRow {
+  seq: number
+  time: string
+  device: ConnDevice | null
+  sourceIp: string
+  /** 'tcp' | 'udp' | '' (unknown) */
+  network: string
+  host: string
+  ip: string
+  port: number
+  ruleLabel: string
+  /** raw, without ' => action' */
+  rule: string
+  result: RequestLogResult
+  /** no chains */
+  route: ConnRoute
+  /** failed: in words (「连接超时」, 「对方拒绝连接」 …) */
+  error?: string
+  /** failed: sing-box's own text */
+  errorDetail?: string
+}
+
+export interface RequestLogList {
+  recording: boolean
+  /** as ClosedConnList.epoch */
+  epoch: string
+  /** the log stream is connected now */
+  reading: boolean
+  count: number
+  lastSeq: number
+  reset: boolean
+  truncated: boolean
+  /** newest first */
+  rows: RequestLogRow[]
+}
+
+export interface ConnSettings {
+  /** 后台记录: keep recording 已结束 / 请求日志 while the page is closed */
+  record: boolean
+  /** 长期保存: write 已结束 / 请求日志 to day files in the data dir (default true) */
+  history: boolean
+  /** 保留天数, 1-30 (today included), default 7 */
+  historyDays: number
+  /** 最多占用, 64-4096 MB over every log file, default 512 */
+  historyMaxMB: number
+}
+
+/** one saved day of 已结束 / 请求日志 (GET /api/connections/history) */
+export interface ConnHistoryDay {
+  /** YYYY-MM-DD, the server's local date */
+  date: string
+  today: boolean
+  /** on-disk bytes of the 已结束 files of that day */
+  closedBytes: number
+  /** on-disk bytes of the 请求日志 files of that day */
+  requestsBytes: number
+  bytes: number
+  files: number
+  /** every file of the day is .gz */
+  compressed: boolean
+}
+
+/** starting: the log has not started yet (reading its settings, or recovering the files at boot) */
+export type ConnHistoryState = 'writing' | 'off' | 'paused' | 'starting' | 'unavailable'
+export type ConnHistoryPause = '' | 'disk_low' | 'write_error'
+
+/** v0.32 长期保存 of 已结束 / 请求日志: state, limits, usage, disk, saved days */
+export interface ConnHistory {
+  /** false = no data dir (tests / memory mode) */
+  available: boolean
+  /** = settings.history */
+  enabled: boolean
+  /** off wins over paused */
+  state: ConnHistoryState
+  /** also reported while state is 'off' */
+  pausedReason: ConnHistoryPause
+  /** RFC 3339, when the pause began */
+  pausedSince: string | null
+  /** write_error: short OS text */
+  error: string
+  keepDays: number
+  maxMB: number
+  /** the server's local date YYYY-MM-DD */
+  today: string
+  /** absolute path of the log dir ('' when unavailable) */
+  dir: string
+  /** rows skipped because the writer fell behind, since this start */
+  dropped: number
+  /** rows not saved while paused, since this start */
+  notSaved: number
+  usage: { bytes: number, days: number, files: number, oldest: string | null }
+  disk: { known: boolean, freeBytes: number, totalBytes: number, minFreeBytes: number, minFreePct: number }
+  /** newest first, only dates that have files */
+  days: ConnHistoryDay[]
+}
+
+/** a filter choice seen in a saved day (no counts) */
+export interface ConnDayFacet {
+  /** device id | 'none'; route ref */
+  value: string
+  label: string
+  kind?: string
+}
+
+export interface ConnDayFacets {
+  devices: ConnDayFacet[]
+  routes: ConnDayFacet[]
+}
+
+/** one page of a saved day (GET /api/connections/closed?date= / GET /api/requests/log?date=) */
+export interface ConnDayPage<T> {
+  date: string
+  /** newest first; seq is a key within (day, kind), not comparable with the live seq */
+  rows: T[]
+  /** '' = nothing older left */
+  nextCursor: string
+  /** the scan budget ran out before the page was full: ask again with nextCursor (继续查找) */
+  stopped: '' | 'time' | 'bytes'
+  scannedBytes: number
+  /** an unreadable piece of a file was skipped */
+  damaged: boolean
+  /** the cursor's file was deleted meanwhile; older files followed */
+  gone: boolean
+  /** choices seen in the rows this call read (before filters) */
+  facets: ConnDayFacets
+  /** the server's UTC offset on that day, in minutes: the day's times are shown in the zone that cut the day */
+  utcOffsetMin?: number
+}
+
+export interface ConnCloseResult {
+  closed: number
+  failed: number
+  /** not in the last poll: already ended */
+  missing: string[]
+}
+
+// ---------------------------------------------------------------------------
+// v0.32 设备专用的规则方案 (device-private copies of a 规则方案)
+// ---------------------------------------------------------------------------
+
+/** GET /api/rule-profiles/{id}/picks — one 手动选择 (select) group as the owner device uses it */
+export interface SelectPick {
+  groupId: number
+  name: string
+  /** index into candidates the device uses; -1 = none (blocked) */
+  current: number
+  /**
+   * the current one has only disabled nodes (its `stopped`): no member has a usable node, so the device
+   * still goes through them rather than 直连 / 拦截 further down (absent = false)
+   */
+  stopped?: boolean
+  candidates: PickCandidate[]
+}
+
+/** a member in the order the device tries them: explicit members, then the nodes the name keywords add */
+export interface PickCandidate {
+  /** 'proxy' | 'auto' | 'direct' | 'block' | `server:${n}` | `node:${n}` | `ext:${n}` | `group:${n}` */
+  member: string
+  /** added by the group's name keywords (member is `node:<id>`), not an explicit member */
+  byName?: boolean
+  /** what it resolves to on this device (first = used, rest = 备用); [] when none */
+  exits: OutboundRef[] | null
+  /** 'direct' | 'block' for such a member (exits is then []) */
+  fixed?: OutboundRef | ''
+  /** only disabled nodes: what it resolves to when those count too (exits is then []) */
+  stopped?: OutboundRef[] | null
+}
+
+export interface ProfilePicksResponse {
+  deviceId: number
+  deviceName: string
+  groups: SelectPick[] | null
+}
+
+/** POST /api/devices/{id}/rule-profile/{copy|recopy|revert} */
+export interface DeviceProfileActionResponse {
+  device: Device
+  apply: ApplyResult
+  /** copy / recopy */
+  profile?: RuleProfile
+  /** revert: the id of the deleted private copy */
+  deletedProfileId?: number
 }

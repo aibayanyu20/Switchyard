@@ -45,7 +45,8 @@ const options = computed(() => {
     { label: '代理设备', options: dev(true) },
     { label: '旁路由设备', options: dev(false) },
     { label: '旁路由', options: gatewayOn.value ? [{ value: 'unknown', label: '其他设备（默认策略）' }] : [] },
-    { label: '规则方案（订阅里的样子）', options: subs.profiles.map(p => ({ value: `profile:${p.id}`, label: p.name })) },
+    // v0.32: a device's private copy is seen through its device (the graph answers 404 for it)
+    { label: '规则方案（订阅里的样子）', options: subs.sharedProfiles.map(p => ({ value: `profile:${p.id}`, label: p.name })) },
   ]
   return groups.filter(g => g.options.length)
 })
@@ -55,7 +56,7 @@ const fallbackSubject = computed<GraphSubjectKey | null>(() => {
     return `device:${d.id}`
   if (gatewayOn.value)
     return 'unknown'
-  const p = subs.profiles[0]
+  const p = subs.sharedProfiles[0]
   return p ? `profile:${p.id}` : null
 })
 const subject = computed<GraphSubjectKey | null>(() => {
@@ -66,7 +67,7 @@ const subject = computed<GraphSubjectKey | null>(() => {
   // a device / profile that no longer exists (deleted, stale link): show the default subject instead of a raw id
   if (s?.startsWith('device:') && devices.loaded && !devices.devices.some(d => `device:${d.id}` === s))
     return fallbackSubject.value
-  if (s?.startsWith('profile:') && subs.loaded.profiles && !subs.profiles.some(p => `profile:${p.id}` === s))
+  if (s?.startsWith('profile:') && subs.loaded.profiles && !subs.sharedProfiles.some(p => `profile:${p.id}` === s))
     return fallbackSubject.value
   return s ?? fallbackSubject.value
 })

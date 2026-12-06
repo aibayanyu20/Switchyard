@@ -280,14 +280,12 @@ func twinRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, n := range names {
-		parts = append(parts, "规则方案「"+n+"」")
-	}
-	return parts, nil
+	return append(parts, names...), nil
 }
 
-// profileNodeRefNames names the 规则方案 that use node id
-// (model.ProfileRefersToNode).
+// profileNodeRefNames labels the 规则方案 that use node id
+// (model.ProfileRefersToNode): 「规则方案「X」」, v0.32 with 「（设备 Y 专用）」
+// for a private copy.
 func profileNodeRefNames(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM rule_profiles ORDER BY id`)
 	if err != nil {
@@ -313,7 +311,7 @@ func profileNodeRefNames(ctx context.Context, tx *sql.Tx, id int64) ([]string, e
 			return nil, err
 		}
 		if model.ProfileRefersToNode(p, id) {
-			names = append(names, p.Name)
+			names = append(names, "规则方案「"+p.Name+"」"+privateSuffix(p))
 		}
 	}
 	return names, nil

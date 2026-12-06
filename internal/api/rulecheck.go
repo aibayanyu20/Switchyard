@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"switchyard/internal/configcheck"
 	"switchyard/internal/model"
@@ -92,6 +93,50 @@ func (s *Server) handleDeviceRuleCheck(w http.ResponseWriter, r *http.Request) {
 		func(in configcheck.Input) []configcheck.Finding { return configcheck.ForDevice(in, id) })
 }
 
+// privateProfileRuleCheck (v0.32) checks a device's private 规则方案 the
+// way it routes: through its owner device (the device's own options, its
+// default instead of a final). Only what involves the profile's rules is
+// kept: findings whose rule or a covering rule is a profile rule, and
+// checks that point at one.
+func (s *Server) privateProfileRuleCheck(w http.ResponseWriter, r *http.Request, ownerID int64) {
+	ctx := r.Context()
+	d, err := s.st.GetDevice(ctx, ownerID)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	nodes, global, err := s.layerInputs(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	in, err := s.checkInput(ctx)
+	if err != nil {
+		s.writeStoreErr(w, err)
+		return
+	}
+	opts := rulecheck.Options{SniffAware: d.ProxyAccess(), Proxy: d.ProxyAccess(),
+		Gateway: d.GatewayIdentified() && in.Settings.Gateway.Enabled, Default: string(d.DefaultOutbound)}
+	entries := effectiveEntries(model.EffectiveRules(d, nodes, global))
+	raw := rulecheck.Check(entries, in.Settings.RuleSets, opts)
+	out := configcheck.OutLabeler(in, 0)
+	profileLayer := string(model.LayerProfile)
+	f := []ruleFinding{}
+	for _, x := range raw {
+		if x.Rule.Layer != profileLayer && !slices.ContainsFunc(x.By, func(b rulecheck.Ref) bool { return b.Layer == profileLayer }) {
+			continue
+		}
+		f = append(f, ruleFinding{Finding: x, Text: configcheck.Describe(x, entries, out)})
+	}
+	checks := []configcheck.Finding{}
+	for _, c := range configcheck.ForDevice(in, ownerID) {
+		if slices.ContainsFunc(c.Rules, func(rr configcheck.RuleRef) bool { return rr.Layer == profileLayer }) {
+			checks = append(checks, c)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"findings": f, "checks": checks})
+}
+
 // handleGlobalRuleCheck checks the global list alone (前置 then 后置), as an
 // unregistered gateway client sees it.
 func (s *Server) handleGlobalRuleCheck(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +158,10 @@ func (s *Server) handleProfileRuleCheck(w http.ResponseWriter, r *http.Request) 
 	prof, err := s.st.GetRuleProfile(ctx, id)
 	if err != nil {
 		s.writeStoreErr(w, err)
+		return
+	}
+	if prof.Private() {
+		s.privateProfileRuleCheck(w, r, *prof.OwnerDeviceID)
 		return
 	}
 	g, err := s.st.GetGlobalRules(ctx)

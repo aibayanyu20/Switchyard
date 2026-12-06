@@ -37,6 +37,10 @@ func (s *Server) handleListRuleProfiles(w http.ResponseWriter, r *http.Request) 
 		s.writeStoreErr(w, err)
 		return
 	}
+	// v0.32: ?shared=1 leaves out the 设备专用 copies (for choosers)
+	if v := r.URL.Query().Get("shared"); v == "1" || v == "true" {
+		l = slices.DeleteFunc(l, func(p model.RuleProfile) bool { return p.Private() })
+	}
 	writeJSON(w, http.StatusOK, l)
 }
 
@@ -78,6 +82,26 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	b.ID = p.ID
+	// v0.32: owner and source are not the client's to set (a POST always
+	// makes a shared profile; the store never writes them on save). An
+	// owner in the body must still be the stored one: an editor opened on
+	// a copy that was deleted, its id since reused, must not overwrite it.
+	bodyOwner := b.OwnerDeviceID
+	b.OwnerDeviceID, b.OwnerDeviceName, b.CopiedFromID, b.CopiedFromName, b.CopiedAt = nil, "", nil, "", nil
+	// v0.32: the subscription-only settings of a device's private copy (兜底,
+	// 接上全局规则 and the skipped global rules, 防 DNS 泄露) are hidden in its
+	// editor and never read: they keep their stored values (below) and are
+	// not checked, so a 兜底 whose subscription or node has gone since never
+	// blocks saving the copy.
+	wasPrivate := false
+	if b.ID != 0 {
+		cur, err := s.st.GetRuleProfile(ctx, b.ID)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
+		wasPrivate = cur.Private()
+	}
 	b.Name = strings.TrimSpace(b.Name)
 	var probs []string
 	if b.Name == "" || utf8.RuneCountInString(b.Name) > 64 {
@@ -90,7 +114,7 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	for _, g := range groups {
 		groupIDs[g.ID] = true
 	}
-	if b.FinalTarget != "" {
+	if b.FinalTarget != "" && !wasPrivate {
 		if m := s.validateTarget(ctx, b.FinalTarget, groupIDs); m != "" {
 			probs = append(probs, "兜底："+m)
 		}
@@ -98,7 +122,7 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	if len(b.Rules) > maxProfileRules {
 		probs = append(probs, fmt.Sprintf("最多 %d 条规则", maxProfileRules))
 	}
-	if ids, ok := normIDs(b.ExcludeGlobal, maxExcludedRules); ok {
+	if ids, ok := normIDs(b.ExcludeGlobal, maxExcludedRules); ok || wasPrivate {
 		b.ExcludeGlobal = ids
 	} else {
 		probs = append(probs, fmt.Sprintf("最多排除 %d 条全局规则", maxExcludedRules))
@@ -131,10 +155,22 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	ctx = ctxNoCancel(r)
 	var users []string
+	var prev model.RuleProfile
 	if b.ID != 0 {
+		if prev, err = s.st.GetRuleProfile(ctx, b.ID); err != nil {
+			s.writeStoreErr(w, err)
+			return
+		}
 		if users, err = s.st.ProfileDevices(ctx, b.ID); err != nil {
 			s.writeStoreErr(w, err)
 			return
+		}
+		if prev.Private() != wasPrivate || (bodyOwner != nil && (prev.OwnerDeviceID == nil || *prev.OwnerDeviceID != *bodyOwner)) {
+			writeCode(w, http.StatusConflict, "profile_replaced", "这个规则方案已经删除，现在这个编号是另一个方案。请刷新页面", nil)
+			return
+		}
+		if prev.Private() {
+			b.FinalTarget, b.InheritGlobal, b.ExcludeGlobal, b.GeoIPNoResolve = prev.FinalTarget, prev.InheritGlobal, prev.ExcludeGlobal, prev.GeoIPNoResolve
 		}
 	}
 	// v0.20: devices use it, so it is part of the running config: check it
@@ -162,7 +198,11 @@ func (s *Server) handleSaveRuleProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := savedProfile{RuleProfile: saved}
-	if len(users) > 0 {
+	switch {
+	case prev.Private() && len(users) > 0: // v0.32
+		res := s.applyLocked(ctx, fmt.Sprintf("修改设备 %s 专用的规则方案 %s", prev.OwnerDeviceName, saved.Name))
+		out.Apply = &res
+	case len(users) > 0:
 		res := s.applyLocked(ctx, fmt.Sprintf("修改规则方案 %s（%d 台设备在用）", saved.Name, len(users)))
 		out.Apply = &res
 	}
@@ -326,8 +366,11 @@ func (s *Server) handleDeleteRuleProfile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(names) > 0 {
-		writeCode(w, http.StatusConflict, "rule_profile_in_use",
-			"规则方案正在被设备 "+strings.Join(names, "、")+" 使用，请先在设备的「分流规则」里换掉它", map[string]any{"devices": names})
+		msg := "规则方案正在被设备 " + strings.Join(names, "、") + " 使用，请先在设备的「分流规则」里换掉它"
+		if p, err := s.st.GetRuleProfile(ctx, id); err == nil && p.Private() { // v0.32
+			msg = fmt.Sprintf("这是设备「%s」专用的规则方案，请在设备的「分流规则」里改回共享方案或换掉它", p.OwnerDeviceName)
+		}
+		writeCode(w, http.StatusConflict, "rule_profile_in_use", msg, map[string]any{"devices": names})
 		return
 	}
 	if err := s.st.DeleteRuleProfile(ctx, id); err != nil {

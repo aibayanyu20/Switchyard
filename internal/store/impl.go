@@ -250,6 +250,19 @@ var migrations = []string{
 		PRIMARY KEY (subscriber_id, node_id)
 	);
 	CREATE INDEX subscriber_nodes_node ON subscriber_nodes(node_id);`,
+	// v0.32: 设备专用规则方案 (profilecopy.go). owner_device_id = the device a
+	// private copy belongs to (NULL = a shared profile, every profile there
+	// is); copied_from_id = the shared profile it was copied from (NULL =
+	// not a copy, or that one was deleted), copied_from_name = its name at
+	// the last copy (shown once it is gone), copied_at = when. No FKs
+	// (devices.rule_profile_id has none either): the store keeps them
+	// consistent (deleteDevice, updateDevice, DeleteRuleProfile). One
+	// private copy per device.
+	`ALTER TABLE rule_profiles ADD COLUMN owner_device_id INTEGER;
+	ALTER TABLE rule_profiles ADD COLUMN copied_from_id INTEGER;
+	ALTER TABLE rule_profiles ADD COLUMN copied_from_name TEXT NOT NULL DEFAULT '';
+	ALTER TABLE rule_profiles ADD COLUMN copied_at TEXT;
+	CREATE UNIQUE INDEX rule_profiles_owner ON rule_profiles(owner_device_id) WHERE owner_device_id IS NOT NULL;`,
 }
 
 // migrationDirectTwins is the user_version that has nodes.direct_twin.
@@ -910,21 +923,6 @@ func attachProfile(ctx context.Context, q queryer, d *model.Device, seen map[int
 	return nil
 }
 
-// checkProfileRef refuses a device whose 规则方案 does not exist.
-func checkProfileRef(ctx context.Context, tx *sql.Tx, d model.Device) error {
-	if d.RuleProfileID == nil {
-		return nil
-	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM rule_profiles WHERE id=?`, *d.RuleProfileID).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		return fmt.Errorf("%w: rule profile %d", ErrNotFound, *d.RuleProfileID)
-	}
-	return nil
-}
-
 func addSource(d *model.Device, kind, val string) {
 	switch kind {
 	case "ip":
@@ -1073,6 +1071,10 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 		if err := checkProfileRef(ctx, tx, d); err != nil {
 			return err
 		}
+		var oldName string
+		if err := tx.QueryRowContext(ctx, `SELECT name FROM devices WHERE id=?`, d.ID).Scan(&oldName); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE devices SET name=?, note=?, access=?, username=?, password=?,
 			default_outbound=?, enabled=?, inherit_node_rules=?, inherit_global_rules=?, excluded_global=?,
 			backup_outbounds=?, rule_profile_id=?, updated_at=? WHERE id=?`,
@@ -1086,6 +1088,10 @@ func (s *Store) updateDevice(ctx context.Context, d model.Device) (model.Device,
 			return fmt.Errorf("%w: device %d", ErrNotFound, d.ID)
 		}
 		if err := writeSources(ctx, tx, d.ID, d.SourceIPs, d.SourceMACs); err != nil {
+			return err
+		}
+		// v0.32: a private copy it stopped using goes; a rename reaches it
+		if err := settlePrivateProfile(ctx, tx, d, oldName); err != nil {
 			return err
 		}
 		result, err = getDeviceQ(ctx, tx, d.ID)
@@ -1154,7 +1160,9 @@ func (s *Store) deleteDevice(ctx context.Context, id int64) error {
 		if c, _ := res.RowsAffected(); c == 0 {
 			return fmt.Errorf("%w: device %d", ErrNotFound, id)
 		}
-		return nil
+		// v0.32: its private 规则方案 goes with it (rules cascade)
+		_, err = tx.ExecContext(ctx, `DELETE FROM rule_profiles WHERE owner_device_id=?`, id)
+		return err
 	})
 }
 

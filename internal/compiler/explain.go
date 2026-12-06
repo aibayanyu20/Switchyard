@@ -209,6 +209,9 @@ func explainRoute(d model.Device, nodes []model.Node, global []model.Rule, opts 
 			switch er.Layer {
 			case model.LayerProfile:
 				res.Reason = fmt.Sprintf("命中规则方案「%s」的规则 #%d：%s", er.Source.ProfileName, er.Index+1, why)
+				if er.Source.ProfilePrivate { // v0.32
+					res.Reason = fmt.Sprintf("命中这台设备专用的规则方案「%s」的规则 #%d：%s", er.Source.ProfileName, er.Index+1, why)
+				}
 				if er.Unresolved {
 					res.Reason += "（这条规则的出口没有可用节点，已拦截）"
 				}

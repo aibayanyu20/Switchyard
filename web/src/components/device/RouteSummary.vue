@@ -24,7 +24,7 @@ import { addPack, getPack, MODES, RULE_PACKS } from '@/utils/presets'
  * With a 规则方案 the presets are not offered: they would put rules of the device in front of
  * the profile's. Only the default exit (and its 备用节点) is left to choose, as for 自定义规则.
  */
-const props = defineProps<{ device: Device, saving?: boolean, /** name of the device's 规则方案 */ profile?: string }>()
+const props = defineProps<{ device: Device, saving?: boolean, /** name of the device's 规则方案 */ profile?: string, /** v0.32: it is the device's private copy */ profilePrivate?: boolean }>()
 const emit = defineEmits<{ apply: [next: { rules: Rule[], defaultOutbound: OutboundRef, backupOutbounds?: OutboundRef[] }, label: string] }>()
 
 const nodesStore = useNodesStore()
@@ -101,7 +101,7 @@ const noNodes = computed(() => !nodesStore.nodes.some(n => n.enabled))
     <div class="sy-stack">
       <a-alert v-if="profile" type="info" show-icon>
         <template #title>
-          哪些网站直连、走代理或拦截，由规则方案「{{ profile }}」决定<template v-if="rules.some(r => r.enabled)">，这台设备自己的规则排在它前面</template>。
+          哪些网站直连、走代理或拦截，由{{ profilePrivate ? '这台设备专用的' : '' }}规则方案「{{ profile }}」决定<template v-if="rules.some(r => r.enabled)">，这台设备自己的规则排在它前面</template>。
           <RouterLink v-if="device.ruleProfileId" :to="{ name: 'rule-profile', params: { id: device.ruleProfileId } }">
             编辑方案
           </RouterLink>

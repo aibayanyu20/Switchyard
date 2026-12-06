@@ -140,6 +140,15 @@ watch(() => route.query.import, (v) => {
 // nodes imported through the global dialog: refresh health / counts
 watch(() => ui.lastImport, () => void statusStore.load())
 
+// v0.32 /nodes?q=<name> (the 连接 page's 线路 links): the search box starts with it
+watch(() => route.query.q, (v) => {
+  if (typeof v !== 'string')
+    return
+  query.value = v
+  const { q: _drop, ...rest } = route.query
+  void router.replace({ query: rest })
+}, { immediate: true })
+
 // v0.16: node rules are their own page; /nodes?rules=<id> (from a device's 生效规则 / 继承规则) goes there
 function openRules(n: Node) {
   void router.push({ name: 'node-rules', params: { id: n.id } })

@@ -30,6 +30,7 @@ import (
 	"net/netip"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,8 @@ type clashConnection struct {
 	Download int64         `json:"download"`
 	Rule     string        `json:"rule"`
 	Metadata clashMetadata `json:"metadata"`
+	// Start (v0.32 连接 page): when sing-box opened the connection.
+	Start clashTime `json:"start"`
 }
 
 // clashMetadata is the part of a Clash API connection's metadata we use.
@@ -80,6 +83,40 @@ type clashConnection struct {
 type clashMetadata struct {
 	Type     string `json:"type"`
 	SourceIP string `json:"sourceIP"`
+	// v0.32 连接 page. sing-box 1.14.6 prints the ports as strings; numbers
+	// are read too, and anything else as 0 (never a failed poll).
+	Network         string    `json:"network"`
+	Host            string    `json:"host"`
+	DestinationIP   string    `json:"destinationIP"`
+	DestinationPort clashPort `json:"destinationPort"`
+	SourcePort      clashPort `json:"sourcePort"`
+}
+
+// clashPort is a port printed as a string or a number; 0 when it is neither.
+type clashPort int
+
+func (p *clashPort) UnmarshalJSON(b []byte) error {
+	*p = 0
+	s := strings.Trim(string(b), `"`)
+	if n, err := strconv.Atoi(s); err == nil && n > 0 && n <= 65535 {
+		*p = clashPort(n)
+	}
+	return nil
+}
+
+// clashTime is an RFC 3339 time; zero when it is anything else.
+type clashTime struct{ time.Time }
+
+func (t *clashTime) UnmarshalJSON(b []byte) error {
+	t.Time = time.Time{}
+	var s string
+	if json.Unmarshal(b, &s) != nil {
+		return nil
+	}
+	if v, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		t.Time = v
+	}
+	return nil
 }
 
 func (c clashConnection) captured() bool { return strings.HasPrefix(c.Metadata.Type, "tun/") }
@@ -268,8 +305,9 @@ func (a *activityTracker) recordAll(now time.Time, conns []clashConnection, gw *
 
 // recordPoll is recordAll that also hands every connection's byte delta
 // since the previous poll to tp (v0.16 traffic accounting), computed
-// against the same prevConn the device rates use.
-func (a *activityTracker) recordPoll(now time.Time, conns []clashConnection, gw *gatewayAttribution, tp *trafficPoll) {
+// against the same prevConn the device rates use. It returns the device
+// username of every attributed connection by id (v0.32 连接 page).
+func (a *activityTracker) recordPoll(now time.Time, conns []clashConnection, gw *gatewayAttribution, tp *trafficPoll) map[string]string {
 	live := map[string]liveStats{}
 	gwLive := map[string]liveStats{}
 	gwSource := map[string]string{}
@@ -407,8 +445,14 @@ func (a *activityTracker) recordPoll(now time.Time, conns []clashConnection, gw 
 		a.gwLastSeen[u] = now
 		a.gwSource[u] = ip
 	}
+	owners := make(map[string]string, len(rcs))
+	for _, r := range rcs {
+		if r.c.ID != "" {
+			owners[r.c.ID] = r.user
+		}
+	}
 	if gw == nil {
-		return
+		return owners
 	}
 	// Discovery: refresh seen clients, zero the stats of the others, drop
 	// clients that now belong to a device, expire and cap.
@@ -447,6 +491,7 @@ func (a *activityTracker) recordPoll(now time.Time, conns []clashConnection, gw 
 		}
 		delete(a.discovered, oldest)
 	}
+	return owners
 }
 
 // connDelta returns the bytes a connection moved since the previous poll:
@@ -729,6 +774,7 @@ func (s *Server) pollActivity(ctx context.Context) (rolled bool) {
 	if s.clash == "" {
 		s.act.fail()
 		s.traffic.fail()
+		s.conns.fail("sing-box 没有运行")
 		return false
 	}
 	body, err := s.fetchConnections(ctx)
@@ -738,12 +784,14 @@ func (s *Server) pollActivity(ctx context.Context) (rolled bool) {
 		}
 		s.act.fail()
 		s.traffic.fail()
+		s.conns.fail("读不到 sing-box 的连接列表（sing-box 可能没有运行或正在重启）")
 		return false
 	}
 	now := s.now()
 	_, relayOf, _ := s.cachedCfg(ctx)
 	tp := newTrafficPoll(relayOf)
-	s.act.recordPoll(now, body.Connections, s.gatewayAttribution(ctx, body.Connections), tp)
+	owners := s.act.recordPoll(now, body.Connections, s.gatewayAttribution(ctx, body.Connections), tp)
+	s.recordConns(ctx, now, body.Connections, owners)
 	rolled = s.traffic.record(ctx, now, body.UploadTotal, body.DownloadTotal, len(body.Connections), tp)
 	s.act.creditVanished(tp.deviceShares, tp.el)
 	return rolled
@@ -790,7 +838,7 @@ func (s *Server) gatewayAttribution(ctx context.Context, conns []clashConnection
 // goroutine, so they never overlap; ?fast=1 requests only extend the lease
 // and wake it, they never poll themselves.
 func (s *Server) RunActivityPoller(ctx context.Context) {
-	tick := min(s.activityEvery, s.activityFastEvery)
+	tick := min(s.activityEvery, s.activityFastEvery, s.connFastEvery)
 	slack := tick / 10
 	t := time.NewTicker(tick)
 	defer t.Stop()
@@ -813,10 +861,11 @@ func (s *Server) RunActivityPoller(ctx context.Context) {
 			continue
 		case <-t.C:
 			since := time.Since(last)
-			due = since >= s.activityEvery-slack || (s.activityFast() && since >= s.activityFastEvery-slack)
+			due = since >= s.activityEvery-slack || (s.activityFast() && since >= s.activityFastEvery-slack) ||
+				(s.connFast() && since >= s.connFastEvery-slack)
 		case <-s.actKick:
 			// A lease just started: poll now unless one ran very recently.
-			due = time.Since(last) >= s.activityFastEvery/2
+			due = time.Since(last) >= min(s.activityFastEvery, s.connFastEvery)/2
 		}
 		if due && ctx.Err() == nil {
 			rolled = s.pollActivity(ctx)
@@ -852,6 +901,9 @@ func (s *Server) activityIntervalSec() int {
 	d := s.activityEvery
 	if s.activityFast() {
 		d = s.activityFastEvery
+	}
+	if s.connFast() {
+		d = min(d, s.connFastEvery) // v0.32: the 连接 page is open
 	}
 	return max(1, int(d.Round(time.Second)/time.Second))
 }

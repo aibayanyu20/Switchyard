@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -109,6 +110,11 @@ func (s *Server) checkInput(ctx context.Context) (configcheck.Input, error) {
 			byID[n.ID] = n
 		}
 		for _, p := range profs {
+			if p.Private() {
+				// v0.32: never in a subscription; its rules are checked
+				// through the owner's device subject
+				continue
+			}
 			var pe []subscribe.ExtSource
 			if withExt[p.ID] {
 				pe = ext
@@ -205,6 +211,11 @@ func (s *Server) handleConfigGraph(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "profile 参数无效")
 			return
 		}
+		// v0.32: a device's private copy has no subscription view
+		if p, err := s.st.GetRuleProfile(r.Context(), id); err == nil && p.Private() {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("这是设备「%s」专用的规则方案，请在这台设备的规则走向里查看", p.OwnerDeviceName))
+			return
+		}
 	case q.Get("unknown") != "":
 		kind = configcheck.GraphUnknown
 	default:
@@ -252,6 +263,11 @@ func (s *Server) handleConfigCheckApply(w http.ResponseWriter, r *http.Request) 
 		}
 		s.mu.Lock()
 		p, err := s.st.GetRuleProfile(ctx, b.ID)
+		if err == nil && p.Private() { // v0.32: subscriptions only
+			s.mu.Unlock()
+			writeError(w, http.StatusBadRequest, "设备专用的规则方案不用这个设置")
+			return
+		}
 		if err == nil && !p.GeoIPNoResolve {
 			p.GeoIPNoResolve = true
 			_, err = s.st.SaveRuleProfile(ctx, p)

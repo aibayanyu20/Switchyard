@@ -62,7 +62,10 @@ type requestCollector struct {
 	ips       int // of pending, the bare addresses
 	connected bool
 
-	kick chan struct{} // the settings changed
+	kick chan struct{} // the settings changed: (re)start the reader
+	// wake (v0.32) starts an idle reader and never restarts a running one
+	// (the 连接 page opening, background recording switched on)
+	wake chan struct{}
 
 	// only used by the goroutine that reads the stream
 	neigh    *neighbours
@@ -76,7 +79,7 @@ type requestCollector struct {
 
 func newRequestCollector() *requestCollector {
 	return &requestCollector{ignored: map[string]bool{}, pending: map[store.RequestKey]*store.RequestRow{},
-		dnsFails: map[store.RequestKey]time.Time{}, kick: make(chan struct{}, 1)}
+		dnsFails: map[store.RequestKey]time.Time{}, kick: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 }
 
 // siteOf groups the subdomains of a name: its registrable domain. A name that
@@ -119,8 +122,9 @@ func (s *Server) loadRequestLog(ctx context.Context) error {
 	return nil
 }
 
-// RunRequestLog collects requests until ctx is cancelled. While it is switched
-// off nothing is read.
+// RunRequestLog collects requests until ctx is cancelled. While nobody wants
+// them (待处理请求 off, and v0.32 请求日志 neither recorded in the background
+// nor asked for by an open 连接 page) nothing is read.
 func (s *Server) RunRequestLog(ctx context.Context) {
 	if err := s.loadRequestLog(ctx); err != nil {
 		s.log.Error("request log settings", "err", err)
@@ -128,14 +132,12 @@ func (s *Server) RunRequestLog(ctx context.Context) {
 	go s.flushRequestsLoop(ctx)
 	wait := requestRetryMin
 	for ctx.Err() == nil {
-		s.reqs.mu.Lock()
-		on := s.reqs.cfg.Enabled
-		s.reqs.mu.Unlock()
-		if !on || s.clash == "" {
+		if !s.requestStreamWanted() || s.clash == "" {
 			select {
 			case <-ctx.Done():
 				return
 			case <-s.reqs.kick:
+			case <-s.reqs.wake:
 			}
 			continue
 		}
@@ -143,10 +145,21 @@ func (s *Server) RunRequestLog(ctx context.Context) {
 		stopped := make(chan struct{})
 		go func() {
 			defer close(stopped)
-			select {
-			case <-sctx.Done():
-			case <-s.reqs.kick:
-				cancel()
+			t := time.NewTicker(s.connWantEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-sctx.Done():
+					return
+				case <-s.reqs.kick:
+					cancel()
+					return
+				case <-t.C:
+					if !s.requestStreamWanted() {
+						cancel()
+						return
+					}
+				}
 			}
 		}()
 		err := s.readRequestStream(sctx)
@@ -168,6 +181,8 @@ func (s *Server) RunRequestLog(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 		case <-s.reqs.kick:
+			wait = requestRetryMin
+		case <-s.reqs.wake:
 			wait = requestRetryMin
 		case <-time.After(wait):
 			wait = min(wait*2, requestRetryMax)
@@ -230,6 +245,7 @@ func (s *Server) readRequestStream(ctx context.Context) error {
 		return fmt.Errorf("clash api /logs: HTTP %d", res.StatusCode)
 	}
 	p := reqlog.NewParser()
+	p.OnRequest = func(e reqlog.Event) { s.logRequest(ctx, e) } // v0.32 请求日志
 	sc := bufio.NewScanner(res.Body)
 	sc.Buffer(make([]byte, 0, 64<<10), maxRequestLine)
 	for sc.Scan() {
@@ -313,6 +329,12 @@ func (s *Server) requestDevice(ctx context.Context, e reqlog.Event) (int64, bool
 // recordRequest adds e to what the next flush writes. It is only called from
 // the stream's goroutine.
 func (s *Server) recordRequest(ctx context.Context, e reqlog.Event) {
+	s.reqs.mu.Lock()
+	on := s.reqs.cfg.Enabled
+	s.reqs.mu.Unlock()
+	if !on { // the stream is read for 请求日志 only
+		return
+	}
 	id, ok := s.requestDevice(ctx, e)
 	if !ok {
 		return
@@ -492,7 +514,8 @@ func (s *Server) handleListRequests(w http.ResponseWriter, r *http.Request) {
 		names[d.ID] = d.Name
 	}
 	s.reqs.mu.Lock()
-	out.Reading = s.reqs.connected
+	// v0.32: the stream may also be read for 请求日志 only
+	out.Reading = s.reqs.connected && out.Settings.Enabled
 	s.reqs.mu.Unlock()
 	out.Sites = groupRequests(rows, names, s.now().Add(-store.RequestsKept), st)
 	named, ips := 0, 0

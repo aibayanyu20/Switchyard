@@ -178,7 +178,7 @@ function markOf(i: number): string {
               <a href="#" @click.prevent="emit('editDeviceRule', r.index)">去「分流规则」编辑</a>
             </template>
             <template v-else-if="r.layer === 'profile'">
-              规则方案「{{ r.source.profileName }}」里写的是「{{ targetText(r.target, r.source.profileId) }}」<span v-if="r.unresolved" class="sy-excl">，没有可用节点，已拦截</span> ·
+              {{ r.source.profilePrivate ? '专用规则方案' : '规则方案' }}「{{ r.source.profileName }}」里写的是「{{ targetText(r.target, r.source.profileId) }}」<span v-if="r.unresolved" class="sy-excl">，没有可用节点，已拦截</span> ·
               <router-link :to="{ name: 'rule-profile', params: { id: r.source.profileId }, query: { rule: String(r.rule.id) } }">去编辑</router-link>
             </template>
             <template v-else-if="r.layer === 'node'">

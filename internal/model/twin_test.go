@@ -90,6 +90,14 @@ func TestProfileRefersToNode(t *testing.T) {
 	if !ProfileRefersToNode(RuleProfile{FinalTarget: "node:4"}, 4) {
 		t.Error("final target")
 	}
+	// v0.32: a device's private copy never uses its (hidden) 兜底
+	owner := int64(1)
+	if ProfileRefersToNode(RuleProfile{FinalTarget: "node:4", OwnerDeviceID: &owner}, 4) {
+		t.Error("final target of a private copy")
+	}
+	if !ProfileRefersToNode(RuleProfile{FinalTarget: "node:4", OwnerDeviceID: &owner, Rules: []ProfileRule{{Target: "node:4"}}}, 4) {
+		t.Error("rule target of a private copy")
+	}
 }
 
 func TestViaTwinName(t *testing.T) {

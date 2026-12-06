@@ -264,28 +264,61 @@ func scanProfileRules(ctx context.Context, q queryer, id int64) ([]model.Profile
 	return out, rows.Err()
 }
 
-// ListRuleProfiles returns every profile with its rules.
+// profileSelect reads the columns scanProfileRow scans (v0.32: with the
+// owner device's name and the source profile through joins; src.id, not
+// p.copied_from_id, so a dangling id reads as nil).
+const profileSelect = `SELECT p.id, p.name, p.inherit_global, p.final_target, p.created_at, p.updated_at,
+	p.exclude_global, p."groups", p.geoip_no_resolve,
+	p.owner_device_id, COALESCE(dv.name, ''), src.id, COALESCE(src.name, p.copied_from_name), p.copied_at
+	FROM rule_profiles p
+	LEFT JOIN devices dv ON dv.id = p.owner_device_id
+	LEFT JOIN rule_profiles src ON src.id = p.copied_from_id`
+
+// scanProfileRow scans one profileSelect row (rules not loaded).
+func scanProfileRow(sc interface{ Scan(...any) error }) (model.RuleProfile, error) {
+	var p model.RuleProfile
+	var ig, nr int
+	var c, u, ex, gr string
+	var owner, from sql.NullInt64
+	var copied sql.NullString
+	if err := sc.Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex, &gr, &nr,
+		&owner, &p.OwnerDeviceName, &from, &p.CopiedFromName, &copied); err != nil {
+		return p, err
+	}
+	p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
+	p.GeoIPNoResolve = nr != 0
+	p.ExcludeGlobal = decodeIDs(ex)
+	p.Groups = decodeGroups(gr)
+	if owner.Valid {
+		p.OwnerDeviceID = &owner.Int64
+	}
+	if from.Valid {
+		p.CopiedFromID = &from.Int64
+	}
+	p.CopiedAt = nullTime(copied)
+	return p, nil
+}
+
+// ListRuleProfiles returns every profile with its rules (shared ones and
+// v0.32 private copies alike, by id).
 func (s *Store) ListRuleProfiles(ctx context.Context) ([]model.RuleProfile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups", geoip_no_resolve FROM rule_profiles ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, profileSelect+` ORDER BY p.id`)
 	if err != nil {
 		return nil, err
 	}
 	var out []model.RuleProfile
 	for rows.Next() {
-		var p model.RuleProfile
-		var ig, nr int
-		var c, u, ex, gr string
-		if err := rows.Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex, &gr, &nr); err != nil {
+		p, err := scanProfileRow(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
-		p.GeoIPNoResolve = nr != 0
-		p.ExcludeGlobal = decodeIDs(ex)
-		p.Groups = decodeGroups(gr)
 		out = append(out, p)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for i := range out {
 		r, err := scanProfileRules(ctx, s.db, out[i].ID)
 		if err != nil {
@@ -305,21 +338,13 @@ func (s *Store) GetRuleProfile(ctx context.Context, id int64) (model.RuleProfile
 }
 
 func getRuleProfileQ(ctx context.Context, q queryer, id int64) (model.RuleProfile, error) {
-	var p model.RuleProfile
-	var ig, nr int
-	var c, u, ex, gr string
-	err := q.QueryRowContext(ctx, `SELECT id, name, inherit_global, final_target, created_at, updated_at, exclude_global, "groups", geoip_no_resolve FROM rule_profiles WHERE id=?`, id).
-		Scan(&p.ID, &p.Name, &ig, &p.FinalTarget, &c, &u, &ex, &gr, &nr)
+	p, err := scanProfileRow(q.QueryRowContext(ctx, profileSelect+` WHERE p.id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, fmt.Errorf("%w: rule profile %d", ErrNotFound, id)
 	}
 	if err != nil {
 		return p, err
 	}
-	p.InheritGlobal, p.CreatedAt, p.UpdatedAt = ig != 0, parseTime(c), parseTime(u)
-	p.GeoIPNoResolve = nr != 0
-	p.ExcludeGlobal = decodeIDs(ex)
-	p.Groups = decodeGroups(gr)
 	p.Rules, err = scanProfileRules(ctx, q, id)
 	return p, err
 }
@@ -444,6 +469,13 @@ func (s *Store) DeleteRuleProfile(ctx context.Context, id int64) error {
 		}
 		if len(names) > 0 {
 			return fmt.Errorf("%w: 规则方案仍被设备使用: %s", ErrConflict, strings.Join(names, "、"))
+		}
+		// v0.32: the private copies made from it stay (and keep its
+		// current name in copied_from_name for display, not the one it had
+		// when they were copied), they just cannot be recopied
+		if _, err := tx.ExecContext(ctx, `UPDATE rule_profiles SET copied_from_id=NULL,
+			copied_from_name=COALESCE((SELECT name FROM rule_profiles WHERE id=?1), copied_from_name) WHERE copied_from_id=?1`, id); err != nil {
+			return err
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM rule_profiles WHERE id=?`, id)
 		if err != nil {
@@ -648,6 +680,9 @@ func profArg(id *int64) any {
 // update; use SetSubscriberToken / SetSubscriberSecrets).
 func (s *Store) SaveSubscriber(ctx context.Context, x model.Subscriber) (model.Subscriber, error) {
 	err := s.write(ctx, func(tx *sql.Tx) error {
+		if err := checkSubscriberProfile(ctx, tx, x.RuleProfileID); err != nil {
+			return err
+		}
 		t := fmtTime(now())
 		if x.PeriodStart.IsZero() {
 			x.PeriodStart = now()

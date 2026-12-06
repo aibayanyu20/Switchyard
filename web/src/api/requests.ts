@@ -63,6 +63,8 @@ export interface RequestScope {
   devices: string[]
   subscribers: number
   categories: { name: string, label: string, outbound: string }[]
+  /** v0.32 (scope 'profile'): the device's private copy — a rule put there reaches this device only */
+  private?: boolean
 }
 
 export interface RequestInspect {

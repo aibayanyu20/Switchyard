@@ -93,7 +93,7 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 	}
 	// (later migrations are undone too, so they re-run on top)
 	v10b := slices.Index(migrations, migrationV10b)
-	for _, q := range []string{`DROP TABLE subscriber_id_seq`, `ALTER TABLE ext_sub_groups DROP COLUMN guess`,
+	for _, q := range append(slices.Clone(undoProfileCopy), `DROP TABLE subscriber_id_seq`, `ALTER TABLE ext_sub_groups DROP COLUMN guess`,
 		`ALTER TABLE relays DROP COLUMN info`, `ALTER TABLE relays DROP COLUMN exit_dns`,
 		`ALTER TABLE global_rules DROP COLUMN stage`, `ALTER TABLE devices DROP COLUMN excluded_global`,
 		`ALTER TABLE rule_profiles DROP COLUMN exclude_global`,
@@ -107,7 +107,7 @@ func TestMigrationV10bSeedsFromOrphans(t *testing.T) {
 		`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
 		`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
 		`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, v10b)} {
+		fmt.Sprintf(`PRAGMA user_version = %d`, v10b)) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

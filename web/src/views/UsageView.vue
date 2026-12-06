@@ -21,6 +21,7 @@ import { useNow } from '@/composables/useNow'
 import { useAlertsStore } from '@/stores/alerts'
 import { confirm, feedback } from '@/utils/feedback'
 import { formatBytes } from '@/utils/format'
+import { alertLink } from '@/utils/subscriptions'
 
 /**
  * 流量与用量 (v0.10, v0.16): this machine (本机网卡 + everything through Switchyard) on top, then
@@ -206,6 +207,9 @@ function onAlert(target: { kind: string, id: number }) {
   }
   else if (target.kind === 'ext') {
     void router.push({ name: 'subscriptions', query: { tab: 'external', ext: String(target.id) } })
+  }
+  else if (target.kind === 'connlog') {
+    void router.push(alertLink('connlog')!)
   }
 }
 

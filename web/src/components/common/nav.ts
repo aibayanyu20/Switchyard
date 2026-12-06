@@ -1,5 +1,5 @@
 import type { Component } from 'vue'
-import { ApartmentOutlined, BarChartOutlined, BranchesOutlined, CloudServerOutlined, GlobalOutlined, HomeOutlined, InboxOutlined, LaptopOutlined, NodeIndexOutlined, SettingOutlined, ShareAltOutlined } from '@antdv-next/icons'
+import { ApartmentOutlined, ApiOutlined, BarChartOutlined, BranchesOutlined, CloudServerOutlined, GlobalOutlined, HomeOutlined, InboxOutlined, LaptopOutlined, NodeIndexOutlined, SettingOutlined, ShareAltOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAlertsStore } from '@/stores/alerts'
@@ -114,9 +114,11 @@ export function useNav() {
     list.push(
       { name: 'nodes', label: '节点', icon: GlobalOutlined, group: 'main', section: 'lines', count: counts.value?.nodes, alert: allNodesDead.value },
       { name: 'servers', label: '我的服务器', short: '服务器', icon: CloudServerOutlined, group: 'main', section: 'lines', count: counts.value?.relays || undefined },
-      // 订阅 / 流量与用量 sit in the main group on desktop; on phones they live in 更多
+      // 订阅 / 流量与用量 / 连接 sit in the main group on desktop; on phones they live in 更多
       { name: 'subscriptions', label: '订阅', icon: ShareAltOutlined, group: 'main', section: 'ops', tab: false },
       { name: 'usage', label: '流量与用量', short: '流量', icon: BarChartOutlined, group: 'main', section: 'ops', tab: false, count: alerts.count || undefined, countTone: 'warn' },
+      // v0.32 连接: who is using the network right now (Clash Verge's Connections + Logs)
+      { name: 'connections', label: '连接', icon: ApiOutlined, group: 'main', section: 'ops', tab: false },
       { name: 'rules', label: '分流规则', icon: BranchesOutlined, group: 'advanced', section: 'advanced' },
       { name: 'requests', label: '待处理请求', icon: InboxOutlined, group: 'advanced', section: 'advanced' },
       { name: 'topology', label: '配置拓扑', icon: NodeIndexOutlined, group: 'advanced', section: 'advanced' },

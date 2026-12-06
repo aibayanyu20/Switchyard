@@ -52,6 +52,19 @@ func TestBackupRestoreCmd(t *testing.T) {
 	bk := func(args []string, o, e *bytes.Buffer) int { return backupCmd(args, strings.NewReader(""), o, e) }
 	rs := func(args []string, o, e *bytes.Buffer) int { return restoreCmd(args, strings.NewReader(""), o, e) }
 
+	// v0.32 连接 page log files: never in a backup, untouched by a restore
+	putLog := func(dir, name, body string) {
+		logs := filepath.Join(dir, "logs", "connections")
+		if err := os.MkdirAll(logs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(logs, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putLog(src, "requests-2026-12-05.jsonl.gz", "from-src")
+	putLog(dst, "requests-2026-12-06.jsonl", "on-dst\n")
+
 	t.Setenv(backupPasswordEnv, "short")
 	if code, msg := run(bk, "-data", src, "-out", out); code != exitUsage {
 		t.Fatalf("short password: %d %s", code, msg)
@@ -90,6 +103,9 @@ func TestBackupRestoreCmd(t *testing.T) {
 	}
 	if u := storedUsername(t, dst); u != "alice" {
 		t.Fatalf("username %s", u)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(dst, "logs", "connections")); len(ents) != 1 || ents[0].Name() != "requests-2026-12-06.jsonl" {
+		t.Fatalf("log files after the restore: %v", ents)
 	}
 	st, err := store.Open(filepath.Join(dst, "switchyard.db"))
 	if err != nil {

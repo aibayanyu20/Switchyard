@@ -4,6 +4,7 @@ import { ref, shallowRef, watch } from 'vue'
 import { devicesApi } from '@/api'
 import { useDevicesStore } from '@/stores/devices'
 import { useStatusStore } from '@/stores/status'
+import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { deviceInput } from '@/utils/device'
 import { sanitizeBackups, sameBackups } from '@/utils/failover'
 import { confirmOverwrite, feedback } from '@/utils/feedback'
@@ -103,6 +104,10 @@ export function useDevice(id: Ref<number>) {
     const did = device.value.id
     await devicesApi.remove(did)
     devicesStore.remove(did)
+    // v0.32: its private copy of a 规则方案 was deleted with it
+    const subs = useSubscriptionsStore()
+    for (const p of subs.profiles.filter(x => x.ownerDeviceId === did))
+      subs.dropProfile(p.id)
     void statusStore.load()
   }
 

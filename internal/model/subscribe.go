@@ -150,7 +150,21 @@ type RuleProfile struct {
 	Groups    []ProfileGroup `json:"groups"`
 	CreatedAt time.Time      `json:"createdAt"`
 	UpdatedAt time.Time      `json:"updatedAt"`
+	// v0.32 设备专用: OwnerDeviceID is the device this private copy belongs
+	// to (nil = shared: subscribers and any device may use it).
+	// OwnerDeviceName is read-only (join). CopiedFromID is the shared
+	// profile it was copied from (nil = not a copy, or it was deleted);
+	// CopiedFromName its current name, or its last name once it is gone;
+	// CopiedAt the last (re)copy. All read-only for clients.
+	OwnerDeviceID   *int64     `json:"ownerDeviceId"`
+	OwnerDeviceName string     `json:"ownerDeviceName,omitempty"`
+	CopiedFromID    *int64     `json:"copiedFromId"`
+	CopiedFromName  string     `json:"copiedFromName,omitempty"`
+	CopiedAt        *time.Time `json:"copiedAt,omitempty"`
 }
+
+// Private (v0.32) reports whether p is a device's private copy (设备专用).
+func (p RuleProfile) Private() bool { return p.OwnerDeviceID != nil }
 
 // Custom group kinds (v0.17).
 const (
@@ -323,7 +337,7 @@ const (
 // Alert is one reminder on the usage workbench.
 type Alert struct {
 	ID         int64      `json:"id"`
-	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring (v0.11) host_quota (v0.16) push_failed sub_relay_blocked (v0.28) sub_fwd_blocked (v0.29)
+	Kind       string     `json:"kind"` // quota_near quota_used expire_near expired sharing server_quota agent_stale cert_expiring ext_failed ext_low server_expiring (v0.11) host_quota (v0.16) push_failed sub_relay_blocked (v0.28) sub_fwd_blocked (v0.29) connlog_paused (v0.32)
 	Ref        string     `json:"ref"`  // "subscriber:3", "server:2", "ext:1", "host"
 	Level      string     `json:"level"`
 	Message    string     `json:"message"`

@@ -46,8 +46,8 @@ export function siteReason(x: Pick<RequestSite, 'kind' | 'rule' | 'error' | 'out
 }
 
 /** "规则方案「家里」" / "设备「iPad」" / "全局规则" */
-export function scopeTitle(s: Pick<RequestScope, 'scope' | 'name'>): string {
-  return s.scope === 'global' ? '全局规则' : `${s.scope === 'profile' ? '规则方案' : '设备'}「${s.name ?? ''}」`
+export function scopeTitle(s: Pick<RequestScope, 'scope' | 'name' | 'private'>): string {
+  return s.scope === 'global' ? '全局规则' : `${s.scope === 'profile' ? (s.private ? '设备专用规则方案' : '规则方案') : '设备'}「${s.name ?? ''}」`
 }
 
 /** who a change of that list affects */

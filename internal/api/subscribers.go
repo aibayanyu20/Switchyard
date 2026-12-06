@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -740,6 +741,25 @@ func (s *Server) handleGetSubscriber(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v[0])
 }
 
+// checkSubscriberProfile (v0.32) refuses a device's private 规则方案 as a
+// subscriber's. A missing one is left to the store (404).
+func (s *Server) checkSubscriberProfile(ctx context.Context, id *int64) ([]string, error) {
+	if id == nil {
+		return nil, nil
+	}
+	p, err := s.st.GetRuleProfile(ctx, *id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p.Private() {
+		return []string{fmt.Sprintf("规则方案「%s」是设备「%s」专用的，订阅用户不能用", p.Name, p.OwnerDeviceName)}, nil
+	}
+	return nil, nil
+}
+
 // defaultProfile returns the id of a profile to give new subscribers,
 // creating 「默认（国内直连）」 when there is none.
 func (s *Server) defaultProfile(ctx context.Context) (*int64, error) {
@@ -747,9 +767,13 @@ func (s *Server) defaultProfile(ctx context.Context) (*int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(ps) > 0 {
-		id := ps[0].ID
-		return &id, nil
+	// v0.32: the first shared one (a device's private copy is not for
+	// subscribers)
+	for _, p := range ps {
+		if !p.Private() {
+			id := p.ID
+			return &id, nil
+		}
 	}
 	// v0.19: a new profile has 防 DNS 泄露 on (its GEOIP rule comes before
 	// the proxy final).
@@ -794,6 +818,15 @@ func (s *Server) handleCreateSubscriber(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := ctxNoCancel(r)
 	s.mu.Lock()
+	if p, err := s.checkSubscriberProfile(ctx, x.RuleProfileID); err != nil || len(p) > 0 {
+		s.mu.Unlock()
+		if err != nil {
+			s.writeStoreErr(w, err)
+		} else {
+			writeProblems(w, "订阅用户无效", p)
+		}
+		return
+	}
 	if p, err := s.checkSubscriberNodes(ctx, &x, false); err != nil || len(p) > 0 {
 		s.mu.Unlock()
 		if err != nil {
@@ -862,6 +895,15 @@ func (s *Server) handleUpdateSubscriber(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	kept := prev.NodeScope() && b.PickNodes == nil && b.NodeIDs == nil
+	if p, err := s.checkSubscriberProfile(ctx, x.RuleProfileID); err != nil || len(p) > 0 {
+		s.mu.Unlock()
+		if err != nil {
+			s.writeStoreErr(w, err)
+		} else {
+			writeProblems(w, "订阅用户无效", p)
+		}
+		return
+	}
 	if p, err := s.checkSubscriberNodes(ctx, &x, kept); err != nil || len(p) > 0 {
 		s.mu.Unlock()
 		if err != nil {

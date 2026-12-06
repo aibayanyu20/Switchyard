@@ -228,8 +228,12 @@ export function mergeRuleWip<R extends Pick<Rule, 'outbound' | 'note' | 'enabled
   return { ...rule, ...(wip.outbound ? { outbound: wip.outbound } : {}), note: wip.note, enabled: wip.enabled }
 }
 
-/** where the page puts its rows: 前置全局 1..preCount, 本方案 after them, 后置全局 from postStart + 1 */
-export interface PageNumbering { preCount: number, postStart: number }
+/**
+ * where the page puts its rows: 前置全局 1..preCount, 本方案 after them, 后置全局 from postStart + 1.
+ * onlyProfile (v0.32 a device's private copy): the page shows the profile's own rules only, so the
+ * other layers keep the server's labels (they are the device's rules, not rows of this page).
+ */
+export interface PageNumbering { preCount: number, postStart: number, onlyProfile?: boolean }
 
 /**
  * The page numbers every row straight through (前置 → 本方案 → 后置); the server's 体检 labels
@@ -238,7 +242,7 @@ export interface PageNumbering { preCount: number, postStart: number }
 export function pageRuleLabel(ref: { layer: string, index: number, label: string }, n: PageNumbering): string {
   if (ref.layer === 'profile')
     return `规则 #${n.preCount + ref.index + 1}`
-  if (ref.layer === 'global')
+  if (ref.layer === 'global' && !n.onlyProfile)
     return `全局规则 #${n.postStart + ref.index + 1}`
   return ref.label
 }
@@ -289,13 +293,24 @@ export function profileDraft(p: RuleProfile | null): ProfileDraft {
   }
 }
 
+type MovedFields = Pick<RuleProfile, 'updatedAt' | 'excludeGlobal'> & { name?: string }
+
 /**
  * The saved profile is not the one the draft was built on. Saving the global rules can pass a skipped
- * rule on to its successor without touching updatedAt, so excludeGlobal is compared too.
+ * rule on to its successor without touching updatedAt, so excludeGlobal is compared too; v0.32 and the
+ * name (a device rename renames its private copy).
  */
-export function profileMoved(base: Pick<RuleProfile, 'updatedAt' | 'excludeGlobal'>, now: Pick<RuleProfile, 'updatedAt' | 'excludeGlobal'>): boolean {
+export function profileMoved(base: MovedFields, now: MovedFields): boolean {
   const ids = (p: Pick<RuleProfile, 'excludeGlobal'>) => [...(p.excludeGlobal ?? [])].sort((a, b) => a - b).join()
-  return base.updatedAt !== now.updatedAt || ids(base) !== ids(now)
+  return base.updatedAt !== now.updatedAt || ids(base) !== ids(now) || (base.name !== undefined && now.name !== undefined && base.name !== now.name)
+}
+
+/**
+ * v0.32: the profile now under this id is ANOTHER one (the draft's was deleted and the id reused, e.g. a
+ * private copy reverted and another device copying): saving would overwrite it, so treat it as deleted.
+ */
+export function profileReplaced(base: Pick<RuleProfile, 'createdAt' | 'ownerDeviceId'>, now: Pick<RuleProfile, 'createdAt' | 'ownerDeviceId'>): boolean {
+  return base.createdAt !== now.createdAt || (base.ownerDeviceId ?? null) !== (now.ownerDeviceId ?? null)
 }
 
 /** ?rule=<id>: position of that rule in the saved profile (the draft drops the ids), -1 = not there; null = no rule asked for */

@@ -594,7 +594,10 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					t.Fatal(err)
 				}
 				// (the 流量统计, v0.17 自定义分组 and v0.19 防 DNS 泄露 migrations are undone too: schema 12 predates all of them)
-				for _, q := range []string{`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
+				for _, q := range []string{`DROP INDEX rule_profiles_owner`, `ALTER TABLE rule_profiles DROP COLUMN owner_device_id`,
+					`ALTER TABLE rule_profiles DROP COLUMN copied_from_id`, `ALTER TABLE rule_profiles DROP COLUMN copied_from_name`,
+					`ALTER TABLE rule_profiles DROP COLUMN copied_at`,
+					`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
 					`ALTER TABLE node_rules DROP COLUMN backups`, `ALTER TABLE global_rules DROP COLUMN backups`,
 					`DROP TABLE gateway_traffic_hourly`, `DROP TABLE node_traffic_hourly`, `DROP TABLE node_traffic_daily`,
 					`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
@@ -603,13 +606,13 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
 					`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
 					`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
-					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-16)} {
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-17)} {
 					if _, err := db.Exec(q); err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
 				}
 				db.Close()
-				snap.Manifest.Schema = store.SchemaVersion() - 13
+				snap.Manifest.Schema = store.SchemaVersion() - 14
 			}
 			var buf bytes.Buffer
 			if err := snap.WriteTo(&buf, testPW); err != nil {

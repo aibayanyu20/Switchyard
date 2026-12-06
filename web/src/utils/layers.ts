@@ -538,7 +538,7 @@ export function layerHitText(r: LayerHit): string {
     case 'device':
       return `命中第 ${idx} 条设备规则${note}`
     case 'profile':
-      return `命中规则方案「${r.source?.profileName || (r.source?.profileId ? `#${r.source.profileId}` : '?')}」的第 ${idx} 条规则${note}`
+      return `命中${r.source?.profilePrivate ? '这台设备专用的' : ''}规则方案「${r.source?.profileName || (r.source?.profileId ? `#${r.source.profileId}` : '?')}」的第 ${idx} 条规则${note}`
     case 'node':
       return `命中节点「${r.source?.nodeName || (r.source?.nodeId ? `#${r.source.nodeId}` : '?')}」的第 ${idx} 条规则${note}`
     case 'pre':

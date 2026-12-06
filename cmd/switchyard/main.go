@@ -221,6 +221,16 @@ Flags:
 	go srv.RunActivityPoller(ctx)
 	// 待处理请求 (v0.25): reads sing-box's log while the user has it on.
 	go srv.RunRequestLog(ctx)
+	// v0.32 连接 page 长期保存: day files of 已结束 / 请求日志 under
+	// <data>/logs/connections (never part of a backup).
+	go srv.RunConnHistory(ctx)
+	// The rows of 已结束 / 请求日志 still queued reach the log files on every
+	// way out (also when the HTTP server fails).
+	defer func() {
+		hctx, hcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		srv.CloseConnHistory(hctx)
+		hcancel()
+	}()
 	// Relay (中转机) health checks; also resets relays left "deploying".
 	go srv.RunRelayHealth(ctx)
 	// v0.16 备用节点: keeps each failover selector on its highest-priority
@@ -305,6 +315,8 @@ Flags:
 	fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
 	srv.FlushTraffic(fctx)
 	fcancel()
+	// v0.32: the connection log files are closed by the deferred
+	// CloseConnHistory (after the traffic flush).
 	return result
 }
 

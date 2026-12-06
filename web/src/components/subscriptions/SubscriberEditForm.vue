@@ -30,7 +30,7 @@ onMounted(() => {
   void store.ensureProfiles()
 })
 
-const form = reactive(subscriberFormState(props.subscriber, store.profiles[0]?.id))
+const form = reactive(subscriberFormState(props.subscriber, store.sharedProfiles[0]?.id))
 const saving = ref(false)
 const submitted = ref(false)
 
@@ -38,11 +38,11 @@ function reset() {
   submitted.value = false
   prefill = null
   nodeQuery.value = ''
-  Object.assign(form, subscriberFormState(props.subscriber, store.profiles[0]?.id))
+  Object.assign(form, subscriberFormState(props.subscriber, store.sharedProfiles[0]?.id))
 }
 watch(() => props.subscriber?.id, reset)
 // a new user: preselect the first profile once the list arrives
-watch(() => store.profiles[0]?.id, (id) => {
+watch(() => store.sharedProfiles[0]?.id, (id) => {
   if (!props.subscriber && form.ruleProfileId === -1 && id)
     form.ruleProfileId = id
 })
@@ -97,8 +97,9 @@ function applyPrefill() {
 }
 watch(nodesReady, applyPrefill)
 const profileOptions = computed(() => [
-  ...(store.profiles.length ? [] : [{ label: '默认（国内直连，自动创建）', value: -1 }]),
-  ...store.profiles.map(p => ({ label: p.name, value: p.id })),
+  // v0.32: a device's private copy (设备专用) is never offered to subscribers
+  ...(store.sharedProfiles.length ? [] : [{ label: '默认（国内直连，自动创建）', value: -1 }]),
+  ...store.sharedProfiles.map(p => ({ label: p.name, value: p.id })),
   { label: '不用规则方案（全部走节点选择）', value: 0 },
 ])
 const resetOptions = [
@@ -108,7 +109,7 @@ const resetOptions = [
 
 const problems = computed(() => subscriberFormProblems(form))
 const ipv6Hint = computed(() => ipv6ProxyHint(form.ipv6Proxy))
-const dirty = computed(() => subscriberFormDirty(form, props.subscriber, store.profiles[0]?.id))
+const dirty = computed(() => subscriberFormDirty(form, props.subscriber, store.sharedProfiles[0]?.id))
 
 function onDate(_d: unknown, s: string | string[] | null) {
   form.expiresAt = typeof s === 'string' ? s : ''

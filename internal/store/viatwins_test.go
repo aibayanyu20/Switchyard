@@ -314,12 +314,12 @@ func TestMigrationViaExtra(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// (the 选择节点 migration is undone too, so it re-runs on top)
-	for _, q := range []string{`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
+	// (the 选择节点 and 设备专用规则方案 migrations are undone too, so they re-run on top)
+	for _, q := range append(slices.Clone(undoProfileCopy), `DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
 		`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`,
 		`ALTER TABLE relays DROP COLUMN via_extra`,
 		`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound, direct_twin) WHERE server_id IS NOT NULL`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-2)} {
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-3)) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

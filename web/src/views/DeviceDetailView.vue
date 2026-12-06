@@ -33,13 +33,14 @@ import { useGlobalRulesStore } from '@/stores/globalRules'
 import { useAdvanced, useAdvancedForced } from '@/stores/prefs'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { toDeviceCheck } from '@/utils/cards'
+import { isPrivate } from '@/utils/deviceProfile'
 import { confirm, feedback } from '@/utils/feedback'
 import { hasProxyAccess, isGatewayIdentified, parseSourceIp } from '@/utils/gateway'
 import { deviceHighlightIndex, inheritedCounts, rulesSnapshot, toggleExcluded } from '@/utils/layers'
 import { PACK_NOTES } from '@/utils/presets'
 
 const props = defineProps<{ id: number }>()
-const { device, loading, notFound, set, update, saveRules, writeRoute, regeneratePassword, remove } = useDevice(toRef(props, 'id'))
+const { device, loading, notFound, load, set, update, saveRules, writeRoute, regeneratePassword, remove } = useDevice(toRef(props, 'id'))
 // v0.16: 2 s refresh (?fast=1 lease) while this page is open, for the live speed
 const activity = useDeviceActivity(2_000, { fast: true })
 const act = computed(() => device.value ? activity.of(device.value.username) : undefined)
@@ -198,6 +199,9 @@ async function rename(name: string) {
   try {
     await update({ name })
     feedback.message.success('已改名')
+    // v0.32: an automatically named private copy follows the rename (「家用 · 新名」)
+    if (privateProfile.value)
+      void subs.loadProfiles().catch(() => {})
   }
   catch {}
 }
@@ -205,9 +209,11 @@ async function removeDevice() {
   const d = device.value
   if (!d)
     return
+  // v0.32: its private copy of a 规则方案 goes with it
+  const own = ruleProfile.value && isPrivate(ruleProfile.value) ? ruleProfile.value : undefined
   const ok = await confirm({
     title: `删除设备「${d.name}」？`,
-    content: '它将无法再连接代理，旁路由流量会按陌生设备处理。这一步不能撤销。',
+    content: `它将无法再连接代理，旁路由流量会按陌生设备处理。${own ? `这台设备专用的规则方案「${own.name}」也会一起删除。` : ''}这一步不能撤销。`,
     okText: '删除设备',
     danger: true,
   })
@@ -298,10 +304,61 @@ const inheritAction = useAction(async (patch: { inheritNodeRules?: boolean, inhe
 const subs = useSubscriptionsStore()
 void subs.ensureProfiles()
 const ruleProfile = computed(() => subs.profiles.find(p => p.id === device.value?.ruleProfileId))
-const profileAction = useAction(async (id: number) => {
-  await update({ ruleProfileId: id })
+/** v0.32: the device uses its own private copy (设备专用) */
+const privateProfile = computed(() => !!ruleProfile.value && isPrivate(ruleProfile.value))
+/** the 409 when the page was stale (the device got a private copy elsewhere): take the server's state */
+async function onProfileConflict(e: unknown) {
+  if (e instanceof ApiError && (e.code === 'private_profile_drop' || e.code === 'already_private' || e.code === 'not_private' || e.code === 'no_rule_profile' || e.code === 'source_deleted'))
+    await Promise.all([load(), subs.loadProfiles().catch(() => {})])
+}
+/** drop = switching away from the private copy, which the server then deletes (confirmed in the card) */
+const profileAction = useAction(async (id: number, drop: boolean) => {
+  const old = device.value?.ruleProfileId ?? 0
+  try {
+    await update({ ruleProfileId: id, ...(drop ? { dropPrivateProfile: true } : {}) })
+  }
+  catch (e) {
+    await onProfileConflict(e)
+    throw e
+  }
+  if (drop && old && old !== id) {
+    subs.dropProfile(old)
+    feedback.message.success('已换掉，专用方案已删除')
+  }
   explain.value = null
 })
+/** v0.32 「复制一份给这台设备单独改」 / 「重新从「X」复制」 / 「改回共享的「X」」 */
+const profileBusy = ref<'copy' | 'recopy' | 'revert' | null>(null)
+async function privateAction(kind: 'copy' | 'recopy' | 'revert') {
+  const d = device.value
+  if (!d || profileBusy.value)
+    return
+  profileBusy.value = kind
+  try {
+    const call = { copy: devicesApi.copyProfile, recopy: devicesApi.recopyProfile, revert: devicesApi.revertProfile }[kind]
+    const res = await call(d.id)
+    set(res.device)
+    if (res.profile)
+      subs.upsertProfile(res.profile)
+    if (res.deletedProfileId)
+      subs.dropProfile(res.deletedProfileId)
+    explain.value = null
+    const failed = res.apply && res.apply.ok === false
+    if (!failed) {
+      if (kind === 'copy')
+        feedback.message.success(`已复制为「${res.profile?.name ?? ''}」，上网方式没有变化，现在可以单独改它`)
+      else if (kind === 'recopy')
+        feedback.message.success(`已重新从「${res.profile?.copiedFromName ?? ''}」复制，立即生效`)
+      else feedback.message.success(`已改回「${subs.profileName(res.device.ruleProfileId ?? 0)}」，专用方案已删除`)
+    }
+  }
+  catch (e) {
+    await onProfileConflict(e)
+  }
+  finally {
+    profileBusy.value = null
+  }
+}
 
 // ---- v0.11 这台设备不用某条全局规则 ----
 const excluding = ref<number | null>(null)
@@ -459,17 +516,17 @@ watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === '
 
       <!-- 上网方式 -->
       <div v-else-if="tab === 'route'" class="sy-stack">
-        <RouteSummary :device="device" :profile="device.ruleProfileId ? subs.profileName(device.ruleProfileId) : undefined" :saving="routeSaving" @apply="applyRoute" />
+        <RouteSummary :device="device" :profile="device.ruleProfileId ? subs.profileName(device.ruleProfileId) : undefined" :profile-private="privateProfile" :saving="routeSaving" @apply="applyRoute" />
         <SectionCard title="分流规则" variant="plain">
           <div class="sy-dd-rules-sum text-body-sm">
             <template v-if="ruleCount">
-              <span>{{ ruleCount }} 条分流规则：特定网站单独指定怎么走，越靠上越优先<template v-if="ruleProfile">；之后还有规则方案「{{ ruleProfile.name }}」</template></span>
+              <span>{{ ruleCount }} 条分流规则：特定网站单独指定怎么走，越靠上越优先<template v-if="ruleProfile">；之后还有{{ privateProfile ? '这台设备专用的' : '' }}规则方案「{{ ruleProfile.name }}」</template></span>
               <RouterLink :to="{ query: { ...route.query, tab: 'rules' } }">
                 去设置 →
               </RouterLink>
             </template>
             <template v-else>
-              <span v-if="ruleProfile">用规则方案「{{ ruleProfile.name }}」，没有自己的规则</span>
+              <span v-if="ruleProfile">用{{ privateProfile ? '这台设备专用的' : '' }}规则方案「{{ ruleProfile.name }}」，没有自己的规则</span>
               <span v-else>还没有分流规则：想让某些网站直连、走别的节点或拦截，就在这里加</span>
               <RouterLink :to="{ query: { ...route.query, tab: 'rules', add: '1' } }">
                 添加第一条 →
@@ -520,7 +577,15 @@ watch(() => [effectiveVersion.value, tab.value === 'diagnose' || tab.value === '
 
       <!-- 分流规则 (v0.16): kept mounted once visited so unsaved edits survive tab switches -->
       <div v-if="rulesMounted" v-show="tab === 'rules'" class="sy-stack">
-        <DeviceProfileCard :device="device" :saving="profileAction.pending.value" @change="profileAction.exec" />
+        <DeviceProfileCard
+          :device="device"
+          :saving="profileAction.pending.value"
+          :busy="profileBusy"
+          @change="profileAction.exec"
+          @copy="privateAction('copy')"
+          @recopy="privateAction('recopy')"
+          @revert="privateAction('revert')"
+        />
         <RulesWorkbench
           id="rules"
           :key="device.id"

@@ -43,13 +43,15 @@ func ViaTwinName(name, relay string) string {
 
 // ProfileRefersToNode reports whether 规则方案 p uses node id: as a rule
 // target, its final target or a member of one of its custom groups.
-// (Keyword members are not references: they follow the names.)
+// (Keyword members are not references: they follow the names.) v0.32: the
+// final target of a device's private copy is not a use: only subscriptions
+// read it, a copy is never offered to one, and its editor hides it.
 func ProfileRefersToNode(p RuleProfile, id int64) bool {
 	refers := func(t string) bool {
 		got, ok := OutboundRef(t).NodeID()
 		return ok && got == id
 	}
-	if refers(p.FinalTarget) {
+	if !p.Private() && refers(p.FinalTarget) {
 		return true
 	}
 	for _, r := range p.Rules {

@@ -673,6 +673,9 @@ type RuleSource struct {
 	// ProfileID / ProfileName (profile layer, v0.20)
 	ProfileID   int64  `json:"profileId,omitempty"`
 	ProfileName string `json:"profileName,omitempty"`
+	// ProfilePrivate (v0.32): the profile is this device's private copy
+	// (设备专用).
+	ProfilePrivate bool `json:"profilePrivate,omitempty"`
 }
 
 // EffectiveRule is one entry of a device's merged rule list.

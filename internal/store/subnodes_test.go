@@ -41,8 +41,9 @@ func TestMigrationPickNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-1)} {
+	// (the v0.32 设备专用规则方案 migration is undone too, so it re-runs on top)
+	for _, q := range append(slices.Clone(undoProfileCopy), `DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-2)) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
