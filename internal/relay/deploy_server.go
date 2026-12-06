@@ -740,8 +740,12 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		if chained {
 			msg = "服务已在服务器上运行，但经过中转机连不上"
 		}
+		extra := ""
+		if len(req.ExtraViaHosts) > 0 {
+			extra = fmt.Sprintf("；还加了额外中转的话，也要允许它们的 IP（%s）", strings.Join(req.ExtraViaHosts, "、"))
+		}
 		return res, &Error{Code: CodeChainUnreachable, Msg: msg,
-			Hint: fmt.Sprintf("中转机连不上这台出口服务器，请检查出口服务器的安全组是否允许中转机 IP（%s）访问：%s", req.ViaRelayHost, SecurityGroupText(spec))}
+			Hint: fmt.Sprintf("中转机连不上这台出口服务器，请检查出口服务器的安全组是否允许中转机 IP（%s）访问%s：%s", req.ViaRelayHost, extra, SecurityGroupText(spec))}
 	case !anyTCP:
 		return res, unreachableErr(spec)
 	default:

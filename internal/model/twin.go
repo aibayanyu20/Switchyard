@@ -20,6 +20,27 @@ func DirectTwinName(name string) string {
 	return string(r) + DirectTwinSuffix
 }
 
+// ViaTwinInfix joins a node name and an extra relay's name in the name of
+// a relay variant (Node.ViaTwin): "<node> · 经 <relay>".
+const ViaTwinInfix = " · 经 "
+
+// ViaTwinName is the name of the variant of the node named name by way of
+// the relay named relay: "<name> · 经 <relay>". To fit MaxNodeName the
+// name is cut first; the relay name only when the suffix alone is too
+// long. " · 经 " is never dropped.
+func ViaTwinName(name, relay string) string {
+	infix := []rune(ViaTwinInfix)
+	rr := []rune(relay)
+	if max := MaxNodeName - len(infix); len(rr) > max {
+		rr = rr[:max]
+	}
+	r := []rune(name)
+	if max := MaxNodeName - len(infix) - len(rr); len(r) > max {
+		r = r[:max]
+	}
+	return string(r) + ViaTwinInfix + string(rr)
+}
+
 // ProfileRefersToNode reports whether 规则方案 p uses node id: as a rule
 // target, its final target or a member of one of its custom groups.
 // (Keyword members are not references: they follow the names.)

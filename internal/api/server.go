@@ -192,6 +192,7 @@ type Server struct {
 	reqs *requestCollector // 待处理请求 (v0.25)
 
 	stat *statusMon // 服务器实时状态 (serverstatus.go; tests shorten its durations)
+	ping *pingMon   // v0.31 家到服务器的延迟 (serverping.go)
 }
 
 // New creates a Server.
@@ -251,6 +252,7 @@ func New(opts Options) *Server {
 		fo:            newFailoverState(),
 		reqs:          newRequestCollector(),
 		stat:          newStatusMon(),
+		ping:          newPingMon(),
 		sets:          newRuleSetFiles(),
 	}
 	if ls, err := rulelists.Open(srv.ruleListPath()); err != nil {

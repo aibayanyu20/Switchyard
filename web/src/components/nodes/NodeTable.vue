@@ -116,6 +116,11 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
               直连
             </a-tag>
           </a-tooltip>
+          <a-tooltip v-if="record.viaTwin" title="经额外中转的节点：只在手动选择时使用，自动选择和「整台服务器」不用它">
+            <a-tag :bordered="false" class="m-0!">
+              额外中转
+            </a-tag>
+          </a-tooltip>
         </div>
       </template>
       <template v-else-if="column.key === 'protocol'">
@@ -163,7 +168,7 @@ const rowSelection = computed<TableProps<Node>['rowSelection']>(() => ({
             </template>
           </a-button>
         </a-tooltip>
-        <a-tooltip :title="record.directTwin ? '直连节点：到服务器详情关掉「同时保留直连节点」' : record.serverId ? '由「我的服务器」生成：请到服务器里移除对应协议' : record.extSubId ? '由外部订阅管理：订阅里去掉后会自动删除' : '删除'">
+        <a-tooltip :title="record.directTwin ? '直连节点：到服务器详情关掉「同时保留直连节点」' : record.viaTwin ? '经额外中转的节点：到服务器详情里去掉这条中转' : record.serverId ? '由「我的服务器」生成：请到服务器里移除对应协议' : record.extSubId ? '由外部订阅管理：订阅里去掉后会自动删除' : '删除'">
           <a-button type="text" danger size="small" aria-label="删除" :disabled="!!record.serverId || !!record.extSubId" @click="askRemove(record)">
             <template #icon>
               <DeleteOutlined />

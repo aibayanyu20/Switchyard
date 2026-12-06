@@ -175,9 +175,12 @@ export function mergeSuggestSelection(
   return [...sel]
 }
 
-/** What 完成 must change: set = newly selected, clear = previously on this relay and now deselected. */
+/**
+ * What 完成 must change: set = newly selected, clear = previously on this relay and now deselected.
+ * Nodes of 我的服务器 (serverId) are left alone: their server sets their relay (the API refuses them).
+ */
 export function relaySelectionChanges(
-  nodes: readonly Pick<Node, 'id' | 'relayId'>[],
+  nodes: readonly (Pick<Node, 'id' | 'relayId'> & Partial<Pick<Node, 'serverId'>>)[],
   relayId: number,
   selected: readonly number[],
 ): { set: number[], clear: number[] } {
@@ -185,6 +188,8 @@ export function relaySelectionChanges(
   const set: number[] = []
   const clear: number[] = []
   for (const n of nodes) {
+    if (n.serverId)
+      continue
     const on = n.relayId === relayId
     if (sel.has(n.id) && !on)
       set.push(n.id)

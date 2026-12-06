@@ -222,6 +222,20 @@ export function splitGlobalRules<R extends Pick<Rule, 'stage'>>(rules: readonly 
 
 // ---------------------------------------------------------------------------
 // client how-to
+/**
+ * 能用哪些服务器 in the list and the drawer: 「全部服务器」, 「N 台服务器」, v0.31 选择节点 「N 个节点」
+ * (「没有节点」 when every chosen node is gone).
+ */
+export function subscriberScopeText(s: Pick<Subscriber, 'allServers' | 'serverCount'> & Partial<Pick<Subscriber, 'pickNodes' | 'nodeIds'>>): string {
+  if (s.allServers)
+    return '全部服务器'
+  if (s.pickNodes) {
+    const n = s.nodeIds?.length ?? 0
+    return n ? `${n} 个节点` : '没有节点'
+  }
+  return `${s.serverCount} 台服务器`
+}
+
 // ---------------------------------------------------------------------------
 
 export interface ClientGuide {
@@ -237,13 +251,18 @@ export interface ClientGuide {
 /** what a client does with the nodes that go through a relay; null = there are none */
 export function viaNodesHint(
   g: Pick<ClientGuide, 'key' | 'name' | 'chain'>,
-  s: Pick<Subscriber, 'viaNodeCount' | 'viaPending' | 'viaNoPort' | 'viaDirect' | 'viaFwdPending' | 'viaFwdNoPort'> & Partial<Pick<Subscriber, 'viaKeepDirect' | 'viaKeepDirectFwd'>>,
+  s: Pick<Subscriber, 'viaNodeCount' | 'viaPending' | 'viaNoPort' | 'viaDirect' | 'viaFwdPending' | 'viaFwdNoPort'> & Partial<Pick<Subscriber, 'viaKeepDirect' | 'viaKeepDirectFwd' | AltField>>,
 ): { type: 'info' | 'warning', text: string } | null {
   const count = s.viaNodeCount ?? 0
   if (!count)
     return null
   const names = (l: readonly string[]): string => `「${l.join('」「')}」`
-  const warn = (text: string) => ({ type: 'warning' as const, text })
+  // v0.31 额外中转: the 「· 经 X」 nodes, after the main text; a problem of an extra relay makes the
+  // hint a warning but keeps the main text (its nodes are left out, the others are fine)
+  const altHint = viaAltHint(g, s)
+  const alts = altHint.text
+  const info = (text: string) => ({ type: altHint.problem ? 'warning' as const : 'info' as const, text })
+  const warn = (text: string) => ({ type: 'warning' as const, text: text + alts })
   // 保留直连节点: an extra node to pick by hand, not a fallback
   // clients without chains list a twin only next to a node at a 转发端口 (ShadowTLS has none)
   const kept = (g.chain ? s.viaKeepDirect : (s.viaKeepDirectFwd ?? s.viaKeepDirect)) ?? 0
@@ -254,7 +273,7 @@ export function viaNodesHint(
       return warn(`中转${names(s.viaFwdNoPort)}没有空闲端口给 ${g.name} 转发，经由它的部分节点会直接连接，可能连不上。请在它的「NAT 端口」里多填几个 1024 以上的端口（不是 NAT 机器的话，把它的「放行的端口区间」放大），再点「立即部署」，完成后更新订阅。`)
     if (s.viaFwdPending?.length)
       return warn(`中转${names(s.viaFwdPending)}还没有部署给 ${g.name} 用的转发端口，经由它的节点现在是直接连接，可能连不上。如果它没有正在部署，请到它的页面点「立即部署」，完成后再更新订阅。`)
-    return { type: 'info', text: `有 ${count} 个节点要经由中转：${g.name} 会连中转的「转发端口」，由中转转到出口服务器。${twins}` }
+    return info(`有 ${count} 个节点要经由中转：${g.name} 会连中转的「转发端口」，由中转转到出口服务器。${twins}${alts}`)
   }
   if (s.viaNoPort?.length)
     return warn(`中转${names(s.viaNoPort)}没有空闲端口给订阅用，经由它的节点会直接连接，可能连不上。请在它的「NAT 端口」里多填一个 1024 以上的端口（不是 NAT 机器的话，把它的「放行的端口区间」放大），再点「立即部署」，完成后更新订阅。`)
@@ -263,7 +282,39 @@ export function viaNodesHint(
   const direct = s.viaDirect?.[g.key as SubFormat] ?? 0
   if (direct)
     return warn(`有 ${count} 个节点要经由中转，其中 ${direct} 个的协议在 ${g.name} 里不能经由中转去连域名，中转也还没有它们的转发端口，会直接连接，可能连不上。请到中转的页面点「立即部署」，或给服务器加一个 VLESS Reality，或把它的地址改成 IP。`)
-  return { type: 'info', text: `有 ${count} 个节点要经由中转，这个客户端会自动先连中转。${twins}` }
+  return info(`有 ${count} 个节点要经由中转，这个客户端会自动先连中转。${twins}${alts}`)
+}
+
+type AltField = 'viaAltNodes' | 'viaAltPending' | 'viaAltNoPort' | 'viaAltFwdMissing' | 'viaAltFwdNoPort'
+
+/**
+ * v0.31 额外中转 in viaNodesHint: 「另有 N 个节点经过额外中转…」, then the extra relays whose 「· 经 X」 nodes
+ * this client does not get yet ('' = no such nodes). Those nodes are left out, never direct: an extra relay
+ * is never told about as 「会直接连接」. problem: some are missing (the hint becomes a warning).
+ */
+export function viaAltHint(
+  g: Pick<ClientGuide, 'chain'>,
+  s: Partial<Pick<Subscriber, AltField>>,
+): { text: string, problem: boolean } {
+  const n = s.viaAltNodes ?? 0
+  if (!n)
+    return { text: '', problem: false }
+  const names = (l: readonly string[]): string => `「${l.join('」「')}」`
+  let text = `另有 ${n} 个节点经过额外中转（名字后面带「· 经 …」），只在手动选择时使用。`
+  let problem = false
+  // clients with chains go through the 订阅中转 (or a 转发端口 when it cannot carry a node)
+  const noPort = (g.chain ? s.viaAltNoPort : s.viaAltFwdNoPort) ?? []
+  const pending = (g.chain ? s.viaAltPending : s.viaAltFwdMissing) ?? []
+  const where = g.chain ? '订阅' : ' Shadowrocket、Quantumult X 和分享链接'
+  if (noPort.length) {
+    problem = true
+    text += `经${names(noPort)}的节点暂时不在${where}里：它没有空闲端口${g.chain ? '给订阅用' : '给它们转发'}。请在它的「NAT 端口」里多填几个 1024 以上的端口（不是 NAT 机器的话，把它的「放行的端口区间」放大），再点「立即部署」，完成后更新订阅。`
+  }
+  if (pending.length) {
+    problem = true
+    text += `经${names(pending)}的节点暂时不在${where}里（等它部署完成后更新订阅；如果它没有正在部署，请到它的页面点「立即部署」）。`
+  }
+  return { text, problem }
 }
 
 export const CLIENT_GUIDES: readonly ClientGuide[] = [

@@ -180,3 +180,26 @@ func TestGraphGroupInclude(t *testing.T) {
 	}
 	t.Fatal("group exit missing")
 }
+
+// 额外中转: a group filled by name never lists the relay variants (nor the
+// direct twins) of a server's nodes.
+func TestGraphGroupIncludeSkipsTwins(t *testing.T) {
+	in := cleanInput()
+	in.Nodes[0].ServerID, in.Nodes[0].Name = i64(7), "家宽 · VLESS"
+	in.Nodes[1].ServerID, in.Nodes[1].Name, in.Nodes[1].ViaTwin, in.Nodes[1].RelayID = i64(7), "家宽 · VLESS · 经 丽萨", true, i64(4)
+	in.Profiles = []Profile{profile(model.RuleProfile{ID: 2, Name: "p", FinalTarget: "group:1",
+		Groups: []model.ProfileGroup{{ID: 1, Name: "家宽", Kind: model.GroupKindURLTest, Include: []string{"家宽"}}}})}
+	g, ok := Graph(in, GraphProfile, 2)
+	if !ok {
+		t.Fatal("no graph")
+	}
+	for _, e := range g.Exits {
+		if e.Ref == "group:1" {
+			if len(e.Members) != 1 || e.Members[0] != "node:1" {
+				t.Fatalf("group %+v", e)
+			}
+			return
+		}
+	}
+	t.Fatal("group exit missing")
+}

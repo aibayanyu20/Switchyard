@@ -234,6 +234,11 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 			req.ViaRelayHost = via.DialAddress()
 		}
 	}
+	for _, x := range rl.ViaExtraIDs {
+		if via, err := s.st.GetRelay(ctx, x); err == nil {
+			req.ExtraViaHosts = append(req.ExtraViaHosts, via.DialAddress())
+		}
+	}
 	if req.Options, err = s.serverOptions(ctx, rl); err != nil {
 		return nil, &storeErr{err}
 	}
@@ -386,7 +391,7 @@ func (s *Server) subReachable(ctx context.Context, req relay.DeployRequest, res 
 	if len(req.Options.Hop) > 0 && res.Spec.SubPort == 0 {
 		msg := relay.NoSubPortMsg
 		if relay.HasPortRange(res.Spec) {
-			msg = relay.RangeShortMsg(res.Spec, "订阅中转", 1, 0) + "。在那之前，订阅里经由这台中转的节点仍是直接连接"
+			msg = relay.RangeShortMsg(res.Spec, "订阅中转", 1, 0) + relay.SubDirectNote
 		}
 		_ = s.st.RaiseAlert(ctx, alertSubBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, msg))
 		return
@@ -424,7 +429,7 @@ func (s *Server) fwdReachable(ctx context.Context, req relay.DeployRequest, res 
 		msg := relay.NoFwdPortMsg(missing)
 		if relay.HasPortRange(res.Spec) {
 			n := len(res.Spec.SubFwd)
-			msg = relay.RangeShortMsg(res.Spec, "转发端口", n, n-missing) + "。在那之前，Quantumult X、Shadowrocket 和分享链接里经由这台中转的部分节点仍是直接连接"
+			msg = relay.RangeShortMsg(res.Spec, "转发端口", n, n-missing) + relay.FwdDirectNote
 		}
 		_ = s.st.RaiseAlert(ctx, alertFwdBlocked, pushRef(req.Relay.ID), model.AlertWarn, fmt.Sprintf("「%s」%s。", req.Relay.Name, msg))
 	case len(res.FwdBlocked) > 0:

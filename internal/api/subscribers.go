@@ -149,7 +149,7 @@ func (s *Server) serverOptionsP(ctx context.Context, rl model.Relay, persist boo
 }
 
 // hopUsers are the subscribers on the 订阅中转 of rl: those who may use an
-// exit server whose nodes go through rl.
+// exit server whose nodes go through rl (its relay or an extra relay).
 func (s *Server) hopUsers(ctx context.Context, rl model.Relay, persist bool) ([]relay.HopUser, error) {
 	if !rl.RoleRelay {
 		return nil, nil
@@ -160,7 +160,7 @@ func (s *Server) hopUsers(ctx context.Context, rl model.Relay, persist bool) ([]
 	}
 	dests := map[int64][]relay.HopDest{}
 	for _, r := range servers {
-		if r.ViaRelayID != nil && *r.ViaRelayID == rl.ID && r.Enabled && r.DeployedAt != nil {
+		if r.UsesRelay(rl.ID) && r.ID != rl.ID && r.Enabled && r.DeployedAt != nil {
 			dests[r.ID] = relay.HopDests(r)
 		}
 	}
@@ -179,7 +179,7 @@ func (s *Server) hopUsers(ctx context.Context, rl model.Relay, persist bool) ([]
 		}
 		u := relay.HopUser{Name: relay.HopUserName(x.ID)}
 		for _, r := range servers { // in id order
-			if x.UsesServer(r.ID) {
+			if x.UsesVia(r.ID, rl.ID) {
 				u.Dests = append(u.Dests, dests[r.ID]...)
 			}
 		}
@@ -199,8 +199,8 @@ func (s *Server) hopUsers(ctx context.Context, rl model.Relay, persist bool) ([]
 
 // hopForwards are the 转发端口 rl needs, with the ports of its last deploy
 // (or of the one before that left them out: SubFwdKept): one per inbound of
-// every exit server whose nodes go through rl and that an active subscriber
-// may use.
+// every exit server whose nodes go through rl (its relay or an extra
+// relay) and that an active subscriber may use.
 func (s *Server) hopForwards(ctx context.Context, rl model.Relay) ([]relay.HopFwd, error) {
 	if !rl.RoleRelay {
 		return nil, nil
@@ -211,7 +211,7 @@ func (s *Server) hopForwards(ctx context.Context, rl model.Relay) ([]relay.HopFw
 	}
 	var exits []model.Relay
 	for _, r := range servers {
-		if r.IsExit() && r.ViaRelayID != nil && *r.ViaRelayID == rl.ID && r.ID != rl.ID && r.Enabled && r.DeployedAt != nil {
+		if r.IsExit() && r.UsesRelay(rl.ID) && r.ID != rl.ID && r.Enabled && r.DeployedAt != nil {
 			exits = append(exits, r)
 		}
 	}
@@ -225,7 +225,7 @@ func (s *Server) hopForwards(ctx context.Context, rl model.Relay) ([]relay.HopFw
 	now := s.now()
 	var want []relay.HopFwd
 	for _, r := range exits { // in id order
-		if slices.ContainsFunc(subs, func(x model.Subscriber) bool { return x.Active(now) && x.UsesServer(r.ID) }) {
+		if slices.ContainsFunc(subs, func(x model.Subscriber) bool { return x.Active(now) && x.UsesVia(r.ID, rl.ID) }) {
 			want = append(want, relay.ExitForwards(r)...)
 		}
 	}
@@ -294,6 +294,22 @@ type subscriberView struct {
 	// ViaKeepDirectFwd: those of ViaKeepDirect that clients without chains
 	// get as well: they list a twin only next to a node at a 转发端口.
 	ViaKeepDirectFwd int `json:"viaKeepDirectFwd"`
+	// ViaAltNodes (额外中转): how many more nodes this person gets by way of
+	// the extra relays of the exits (one per relay and node, to pick by
+	// hand; not counted in ViaNodes).
+	ViaAltNodes int `json:"viaAltNodes"`
+	// ViaAltPending: the extra relays (none of these exits' relay) whose
+	// 订阅中转 is missing or outdated: clients with chains leave their
+	// nodes out until the deploy (never direct). ViaAltNoPort: NAT machines
+	// (or a full 放行的端口区间) without a free port for it.
+	ViaAltPending []string `json:"viaAltPending"`
+	ViaAltNoPort  []string `json:"viaAltNoPort"`
+	// ViaAltFwdMissing: the extra relays without the 转发端口 of some of
+	// those yet (clients without chains leave them out until the deploy);
+	// ViaAltFwdNoPort: those without a free port for some (a deploy alone
+	// does not help).
+	ViaAltFwdMissing []string `json:"viaAltFwdMissing"`
+	ViaAltFwdNoPort  []string `json:"viaAltFwdNoPort"`
 }
 
 // subBase is the public base URL of the subscription port.
@@ -350,6 +366,36 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 	if err != nil {
 		return nil, err
 	}
+	// v0.31 选择节点: the generated node of (server, inbound, route); route
+	// 0 = the node, -1 = its 「· 直连」 node, a relay id = its 「· 经 X」 node
+	type genKey struct {
+		server int64
+		key    string
+		route  int64
+	}
+	gen := map[genKey]int64{}
+	if slices.ContainsFunc(subs, model.Subscriber.NodeScope) {
+		nodes, err := s.st.ListNodes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes {
+			if n.ServerID == nil {
+				continue
+			}
+			k := genKey{*n.ServerID, n.ServerInbound, 0}
+			switch {
+			case n.DirectTwin:
+				k.route = -1
+			case n.ViaTwin:
+				if n.RelayID == nil {
+					continue
+				}
+				k.route = *n.RelayID
+			}
+			gen[k] = n.ID
+		}
+	}
 	pending, noPort := map[int64]string{}, map[int64]string{}
 	byID, relayPending := map[int64]model.Relay{}, map[int64]bool{}
 	for _, rl := range rls {
@@ -365,7 +411,8 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 	out := make([]subscriberView, 0, len(subs))
 	for _, x := range subs {
 		v := subscriberView{Subscriber: x, Active: x.Active(s.now()), ViaPending: []string{}, ViaNoPort: []string{}, ViaDirect: map[string]int{},
-			ViaFwdPending: []string{}, ViaFwdNoPort: []string{}}
+			ViaFwdPending: []string{}, ViaFwdNoPort: []string{},
+			ViaAltPending: []string{}, ViaAltNoPort: []string{}, ViaAltFwdMissing: []string{}, ViaAltFwdNoPort: []string{}}
 		v.Token = s.subToken(x)
 		if v.Token != "" {
 			v.URLs = subURLs(base, v.Token)
@@ -373,6 +420,9 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 		v.PeriodUp, v.PeriodDown, _ = s.st.SubscriberPeriodUsage(ctx, x.ID, x.PeriodStart)
 		if x.RuleProfileID != nil {
 			v.ProfileName = pname[*x.RuleProfileID]
+		}
+		picked := func(server int64, key string, route int64) bool {
+			return !x.NodeScope() || x.PicksNode(gen[genKey{server, key, route}])
 		}
 		for _, rl := range rls {
 			if rl.IsExit() && x.UsesServer(rl.ID) {
@@ -388,11 +438,12 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 					}
 				}
 				for _, sp := range rl.Inbounds {
-					if !relay.MultiUser(sp) {
+					if !relay.MultiUser(sp) || !picked(rl.ID, sp.Key, 0) {
 						continue
 					}
 					v.ViaNodes++
-					if rl.KeepDirect {
+					keepDirect := rl.KeepDirect && picked(rl.ID, sp.Key, -1)
+					if keepDirect {
 						v.ViaKeepDirect++
 					}
 					want := relay.HopFwd{Exit: rl.ID, Key: sp.Key, Host: strings.ToLower(rl.DialAddress()), DestPort: rl.PublicPort(sp.Port)}
@@ -400,7 +451,7 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 					switch {
 					case fwd:
 						v.ViaFwdReady++
-						if rl.KeepDirect {
+						if keepDirect {
 							v.ViaKeepDirectFwd++
 						}
 					case sp.Protocol == "shadowtls": // no client without chains has it
@@ -416,23 +467,74 @@ func (s *Server) subscriberViews(ctx context.Context, r *http.Request, subs []mo
 						}
 					}
 				}
-				if v.ViaNodes == n {
+				addRelay := func(l *[]string, name string) {
+					if name != "" && !slices.Contains(*l, name) {
+						*l = append(*l, name)
+					}
+				}
+				if v.ViaNodes != n {
+					addRelay(&v.ViaPending, pending[*rl.ViaRelayID])
+					addRelay(&v.ViaNoPort, noPort[*rl.ViaRelayID])
+				} else if !x.NodeScope() {
 					continue
 				}
-				if name := pending[*rl.ViaRelayID]; name != "" && !slices.Contains(v.ViaPending, name) {
-					v.ViaPending = append(v.ViaPending, name)
-				}
-				if name := noPort[*rl.ViaRelayID]; name != "" && !slices.Contains(v.ViaNoPort, name) {
-					v.ViaNoPort = append(v.ViaNoPort, name)
+				// 额外中转: the same nodes once more through each of them
+				// (never direct: left out where the relay is not ready)
+				for _, rid := range rl.ViaExtraIDs {
+					alt, ok := byID[rid]
+					if !ok {
+						continue
+					}
+					got := 0
+					for _, sp := range rl.Inbounds {
+						if !relay.MultiUser(sp) || !picked(rl.ID, sp.Key, rid) {
+							continue
+						}
+						got++
+						v.ViaAltNodes++
+						want := relay.HopFwd{Exit: rl.ID, Key: sp.Key, Host: strings.ToLower(rl.DialAddress()), DestPort: rl.PublicPort(sp.Port)}
+						_, _, fwd := relay.FwdEndpoint(alt, want)
+						switch {
+						case fwd, !v.Active, sp.Protocol == "shadowtls":
+						case relay.FwdNoPort(alt, want) && !relayPending[rid]:
+							addRelay(&v.ViaAltFwdNoPort, alt.Name)
+						default:
+							addRelay(&v.ViaAltFwdMissing, alt.Name)
+						}
+					}
+					if got == 0 {
+						continue
+					}
+					// apart from ViaPending / ViaNoPort: those nodes go
+					// direct, these are left out
+					addRelay(&v.ViaAltPending, pending[rid])
+					addRelay(&v.ViaAltNoPort, noPort[rid])
 				}
 			}
 		}
+		// a relay that is the relay of one exit and an extra one of another
+		// is told about once, as the relay
+		v.ViaAltPending = without(v.ViaAltPending, v.ViaPending, v.ViaNoPort)
+		v.ViaAltNoPort = without(v.ViaAltNoPort, v.ViaPending, v.ViaNoPort)
+		v.ViaAltFwdMissing = without(v.ViaAltFwdMissing, v.ViaFwdPending, v.ViaFwdNoPort)
+		v.ViaAltFwdNoPort = without(v.ViaAltFwdNoPort, v.ViaFwdPending, v.ViaFwdNoPort)
 		if x.IncludeExternal {
 			v.ExternalNodes = extNodes
 		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// without is l without the names in the others (never nil).
+func without(l []string, others ...[]string) []string {
+	out := []string{}
+	for _, n := range l {
+		if !slices.ContainsFunc(others, func(o []string) bool { return slices.Contains(o, n) }) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // deliverableExtNodeCount counts the external nodes buildProfile hands to a
@@ -476,6 +578,10 @@ type subscriberBody struct {
 	AllServers      *bool    `json:"allServers"`
 	ServerIDs       *[]int64 `json:"serverIds"`
 	IPv6Proxy       *bool    `json:"ipv6Proxy"`
+	// v0.31 选择节点: allServers:true wins; otherwise pickNodes chooses
+	// between nodeIds and serverIds. Absent fields keep their stored values.
+	PickNodes *bool    `json:"pickNodes"`
+	NodeIDs   *[]int64 `json:"nodeIds"`
 }
 
 func (b subscriberBody) apply(x *model.Subscriber) []string {
@@ -535,10 +641,70 @@ func (b subscriberBody) apply(x *model.Subscriber) []string {
 	if b.IPv6Proxy != nil {
 		x.IPv6Proxy = *b.IPv6Proxy
 	}
-	if b.ServerIDs != nil {
+	if b.ServerIDs != nil { // (ignored by the store in 选择节点)
 		x.ServerIDs = append([]int64{}, (*b.ServerIDs)...)
 	}
+	if b.PickNodes != nil {
+		x.PickNodes = *b.PickNodes
+	}
+	if b.NodeIDs != nil {
+		ids := append([]int64{}, (*b.NodeIDs)...)
+		if slices.ContainsFunc(ids, func(id int64) bool { return id <= 0 }) {
+			p = append(p, "节点编号无效")
+		}
+		slices.Sort(ids)
+		x.NodeIDs = slices.Compact(ids)
+	}
+	if x.AllServers {
+		x.PickNodes = false
+	}
+	if !x.NodeScope() {
+		x.NodeIDs = []int64{}
+	}
 	return p
+}
+
+// maxSubNodes is the most nodes 选择节点 takes.
+const maxSubNodes = 1000
+
+// checkSubscriberNodes checks the chosen nodes of x (v0.31 选择节点): there
+// is at least one and every one is a node of 我的服务器. Under s.mu.
+//
+// kept says the request left a stored node-mode choice as it was (no
+// pickNodes, no nodeIds): its list may have become empty because the
+// chosen nodes were removed (server deleted, 直连 off, extra relay
+// removed), and that must not block other edits such as 启用/停用.
+func (s *Server) checkSubscriberNodes(ctx context.Context, x *model.Subscriber, kept bool) ([]string, error) {
+	if !x.NodeScope() {
+		x.NodeIDs = []int64{}
+		return nil, nil
+	}
+	switch {
+	case len(x.NodeIDs) == 0 && kept:
+		return nil, nil
+	case len(x.NodeIDs) == 0:
+		return []string{"请至少选一个节点，或者改选「全部服务器」"}, nil
+	case len(x.NodeIDs) > maxSubNodes:
+		return []string{fmt.Sprintf("最多选 %d 个节点", maxSubNodes)}, nil
+	}
+	nodes, err := s.st.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gen := map[int64]bool{}
+	for _, n := range nodes {
+		gen[n.ID] = n.ServerID != nil
+	}
+	bad := 0
+	for _, id := range x.NodeIDs {
+		if !gen[id] {
+			bad++
+		}
+	}
+	if bad > 0 {
+		return []string{fmt.Sprintf("选中的节点有 %d 个已经不在了，或者不是「我的服务器」的节点，请刷新页面后重新选择", bad)}, nil
+	}
+	return nil, nil
 }
 
 func (s *Server) handleListSubscribers(w http.ResponseWriter, r *http.Request) {
@@ -628,6 +794,15 @@ func (s *Server) handleCreateSubscriber(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx := ctxNoCancel(r)
 	s.mu.Lock()
+	if p, err := s.checkSubscriberNodes(ctx, &x, false); err != nil || len(p) > 0 {
+		s.mu.Unlock()
+		if err != nil {
+			s.writeStoreErr(w, err)
+		} else {
+			writeProblems(w, "订阅用户无效", p)
+		}
+		return
+	}
 	if b.RuleProfileID == nil {
 		id, err := s.defaultProfile(ctx)
 		if err != nil {
@@ -684,6 +859,16 @@ func (s *Server) handleUpdateSubscriber(w http.ResponseWriter, r *http.Request) 
 	if p := b.apply(&x); len(p) > 0 {
 		s.mu.Unlock()
 		writeProblems(w, "订阅用户无效", p)
+		return
+	}
+	kept := prev.NodeScope() && b.PickNodes == nil && b.NodeIDs == nil
+	if p, err := s.checkSubscriberNodes(ctx, &x, kept); err != nil || len(p) > 0 {
+		s.mu.Unlock()
+		if err != nil {
+			s.writeStoreErr(w, err)
+		} else {
+			writeProblems(w, "订阅用户无效", p)
+		}
 		return
 	}
 	// lifting the limit that paused the user resumes it

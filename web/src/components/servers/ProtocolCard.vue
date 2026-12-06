@@ -159,18 +159,18 @@ async function runCheck(field: string) {
             </template>
           </a-form-item>
           <a-form-item v-else-if="SITE_FIELDS.has(p.field)" :label="p.label" :extra="p.help">
-            <div class="flex flex-wrap gap-2 items-center">
+            <a-space-compact class="w-[340px] max-w-full">
               <a-auto-complete
                 :value="selectValue(p.field)"
                 :options="siteOptions(p)"
-                class="w-[260px] max-w-full"
+                class="min-w-0 flex-1"
                 placeholder="www.microsoft.com"
                 @update:value="(v: string) => { set(p.field, v); check = null }"
               />
               <a-button v-if="checkReality" :loading="checking" :disabled="!isSiteHost(selectValue(p.field))" @click="runCheck(p.field)">
                 检测
               </a-button>
-            </div>
+            </a-space-compact>
             <div v-if="check && check.host === selectValue(p.field)" class="sy-row text-body-sm mt-1.5" :class="check.ok ? 'text-sy-ok' : 'text-sy-bad'">
               <CheckCircleFilled v-if="check.ok" />
               <CloseCircleFilled v-else />
@@ -195,12 +195,12 @@ async function runCheck(field: string) {
         <AdvancedSection v-if="advParams.length" :storage-key="`server-proto-${entry.id}`" title="高级选项">
           <template v-for="p in advParams" :key="p.field">
             <a-form-item v-if="SITE_FIELDS.has(p.field)" :label="p.label" :extra="p.help">
-              <div class="flex flex-wrap gap-2 items-center">
-                <a-auto-complete :value="selectValue(p.field)" :options="siteOptions(p)" class="w-[260px] max-w-full" placeholder="www.microsoft.com" @update:value="(v: string) => { set(p.field, v); check = null }" />
+              <a-space-compact class="w-[340px] max-w-full">
+                <a-auto-complete :value="selectValue(p.field)" :options="siteOptions(p)" class="min-w-0 flex-1" placeholder="www.microsoft.com" @update:value="(v: string) => { set(p.field, v); check = null }" />
                 <a-button v-if="checkReality" :loading="checking" :disabled="!isSiteHost(selectValue(p.field))" @click="runCheck(p.field)">
                   检测
                 </a-button>
-              </div>
+              </a-space-compact>
               <div v-if="check && check.host === selectValue(p.field)" class="sy-row text-body-sm mt-1.5" :class="check.ok ? 'text-sy-ok' : 'text-sy-bad'">
                 <CheckCircleFilled v-if="check.ok" />
                 <CloseCircleFilled v-else />

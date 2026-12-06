@@ -29,8 +29,13 @@ const finished = ref<number | null>(null)
 const saving = ref(false)
 const keyword = ref('')
 
+// nodes of 我的服务器 take their relay from their server (「经过哪台中转」): never picked here
+const pickable = computed(() => nodesStore.nodes.filter(n => !n.serverId))
+const pickableIds = computed(() => new Set(pickable.value.map(n => n.id)))
+const managedHere = computed(() => nodesStore.nodes.filter(n => !!n.serverId && n.relayId === props.relay.id))
+
 function resetSelection() {
-  selected.value = nodesStore.nodes.filter(n => n.relayId === props.relay.id).map(n => n.id)
+  selected.value = pickable.value.filter(n => n.relayId === props.relay.id).map(n => n.id)
 }
 // separate sources: compared one by one (a refreshed relay object must not reset the step)
 watch([() => props.relay.id, () => nodesStore.loaded], () => {
@@ -67,7 +72,7 @@ async function runSuggest() {
 
 watch(suggest, (s) => {
   if (s)
-    selected.value = mergeSuggestSelection(selected.value, s.items)
+    selected.value = mergeSuggestSelection(selected.value, s.items).filter(id => pickableIds.value.has(id))
 })
 
 const testStep = computed(() => job.value?.steps.find(s => s.id === 'test'))
@@ -76,7 +81,7 @@ const testStep = computed(() => job.value?.steps.find(s => s.id === 'test'))
 const groups = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   const m = new Map<string, Node[]>()
-  for (const n of nodesStore.nodes) {
+  for (const n of pickable.value) {
     if (kw && !n.name.toLowerCase().includes(kw) && !n.server.toLowerCase().includes(kw))
       continue
     const src = n.source || '手动添加'
@@ -183,8 +188,9 @@ function cellClass(it: SuggestItem | undefined, which: 'direct' | 'viaRelay') {
       检测地址 <span class="mono">{{ suggest.testUrl }}</span>，已按结果调整勾选（需要中转的勾上，直连即可的取消；未检测的节点和都不通的节点保持原样）。
     </div>
 
-    <a-empty v-if="!nodesStore.nodes.length" description="还没有节点，先去导入节点" />
+    <a-empty v-if="!pickable.length && !managedHere.length" description="还没有节点，先去导入节点" />
     <div v-else class="sy-nodes">
+      <!-- imported nodes; the ones of 我的服务器 follow, read-only -->
       <section v-for="g in groups" :key="g.source" class="sy-group">
         <header class="sy-group-head">
           <a-checkbox
@@ -228,6 +234,23 @@ function cellClass(it: SuggestItem | undefined, which: 'direct' | 'viaRelay') {
             </span>
           </template>
         </label>
+      </section>
+      <section v-if="managedHere.length" class="sy-group">
+        <header class="sy-group-head">
+          <span class="font-500">我的服务器生成的节点</span>
+          <span class="color-ant-text-tertiary">（{{ managedHere.length }}）</span>
+          <span class="flex-1" />
+          <span class="text-caption color-ant-text-tertiary">在服务器详情里设置</span>
+        </header>
+        <div v-for="n in managedHere" :key="n.id" class="sy-row sy-row-static">
+          <a-checkbox checked disabled />
+          <span class="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span class="truncate" :class="{ 'color-ant-text-tertiary': !n.enabled }">{{ n.name }}</span>
+            <router-link v-if="n.serverId" :to="{ name: 'server', params: { id: String(n.serverId) }, query: { section: 'protocols' } }" class="text-caption">
+              在服务器详情里设置
+            </router-link>
+          </span>
+        </div>
       </section>
     </div>
 
@@ -281,6 +304,7 @@ function cellClass(it: SuggestItem | undefined, which: 'direct' | 'viaRelay') {
 .sy-row-head {
   grid-template-columns: 22px minmax(0, 1fr) 64px 64px 72px;
 }
+.sy-row-static { cursor: default; }
 .sy-row-head {
   cursor: default;
   font-size: 12px;

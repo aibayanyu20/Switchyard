@@ -19,6 +19,9 @@ const stlsSuffix = "-stls"
 func (v *validator) validateServers(in Input, relays map[int64]model.Relay) {
 	for _, r := range in.Relays {
 		if r.ViaRelayID == nil {
+			if len(r.ViaExtraIDs) > 0 {
+				v.add("服务器 %s: 有额外中转就要有主中转", relayLabel(r))
+			}
 			continue
 		}
 		if *r.ViaRelayID == r.ID {
@@ -31,6 +34,24 @@ func (v *validator) validateServers(in Input, relays map[int64]model.Relay) {
 			v.add("服务器 %s: 经由的中转机 #%d 不存在", relayLabel(r), *r.ViaRelayID)
 		case !via.HasRelayRole():
 			v.add("服务器 %s 没有开启中转功能", relayLabel(via))
+		}
+		// 额外中转: each one more way to the same nodes
+		seen := map[int64]bool{}
+		for _, x := range r.ViaExtraIDs {
+			extra, ok := relays[x]
+			switch {
+			case x == r.ID:
+				v.add("服务器 %s: 不能经过自己中转", relayLabel(r))
+			case x == *r.ViaRelayID:
+				v.add("服务器 %s: 额外中转和主中转重复", relayLabel(r))
+			case !ok:
+				v.add("服务器 %s: 额外中转 #%d 不存在", relayLabel(r), x)
+			case seen[x]:
+				v.add("服务器 %s: 额外中转 %s 重复", relayLabel(r), relayLabel(extra))
+			case !extra.HasRelayRole():
+				v.add("服务器 %s 没有开启中转功能", relayLabel(extra))
+			}
+			seen[x] = true
 		}
 	}
 	// Naive nodes without libcronet are reported where nodes are emitted

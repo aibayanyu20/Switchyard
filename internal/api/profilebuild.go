@@ -130,7 +130,7 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 				if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key {
 					if n.DirectTwin {
 						twinID = n.ID
-					} else {
+					} else if !n.ViaTwin {
 						name, nodeID = n.Name, n.ID
 					}
 				}
@@ -147,10 +147,67 @@ func (s *Server) buildProfile(ctx context.Context, x model.Subscriber, base, tok
 					// and public port, as before 经由中转
 					px.KeepDirect = r.KeepDirect
 					px.TwinNodeID = twinID
+					// 额外中转: the same node by way of each extra relay
+					for _, rid := range r.ViaExtraIDs {
+						v := vias[rid]
+						if v == nil {
+							continue
+						}
+						if v.Pending && v.Outbound != nil && !relay.HopCarries(byRelay[rid], r.ID) {
+							// its 订阅中转 does not let anybody through to r
+							// yet (it was just added): no chain until the
+							// deploy, only a 转发端口 (which it has not got
+							// either) or nothing
+							c := *v
+							c.Outbound = nil
+							v = &c
+						}
+						a := subscribe.Alt{Via: v}
+						for _, n := range nodes {
+							if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key && n.ViaTwin &&
+								n.RelayID != nil && *n.RelayID == rid {
+								a.NodeID = n.ID
+							}
+						}
+						a.Fwd = forwardedProxy(byRelay[rid], r, sp, view, model.ViaTwinName(name, v.Name), ob, wr, v.Pending)
+						px.Alts = append(px.Alts, a)
+					}
 				}
 			}
 			if sp.Security == "tls" && sp.TLSMode != "acme" && sp.Protocol != "naive" && sec.Cert != nil {
 				px.CertSHA256 = relay.CertDERSHA256(sec.Cert.CertPEM)
+			}
+			if x.NodeScope() {
+				// v0.31 选择节点: only the chosen ones of the node, its
+				// 「· 经 X」 nodes and its 「· 直连」 node
+				twinPicked := twinID != 0 && x.PicksNode(twinID)
+				px.KeepDirect = px.KeepDirect && twinPicked
+				var alts []subscribe.Alt
+				for _, a := range px.Alts {
+					if a.NodeID != 0 && x.PicksNode(a.NodeID) {
+						alts = append(alts, a)
+					}
+				}
+				px.Alts = alts
+				if !x.PicksNode(nodeID) {
+					// the node is not chosen: its chosen variants and
+					// twin on their own, in the same order
+					for _, a := range px.Alts {
+						p.Proxies = append(p.Proxies, subscribe.Proxy{Name: model.ViaTwinName(name, a.Via.Name),
+							Outbound: ob, Wrapper: wr, CertSHA256: px.CertSHA256, ServerID: r.ID, ServerName: r.Name,
+							NodeID: a.NodeID, Via: a.Via, Fwd: a.Fwd, NoDirect: true})
+					}
+					if twinPicked {
+						tn := model.DirectTwinName(name)
+						t := subscribe.Proxy{Name: tn, Outbound: ob, Wrapper: wr, CertSHA256: px.CertSHA256,
+							ServerID: r.ID, ServerName: r.Name, NodeID: twinID}
+						if links, _ := ShareLinks(r, sp, view, tn); len(links) > 0 {
+							t.Link = links[0].Text
+						}
+						p.Proxies = append(p.Proxies, t)
+					}
+					continue
+				}
 			}
 			p.Proxies = append(p.Proxies, px)
 		}

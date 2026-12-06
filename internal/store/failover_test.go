@@ -198,9 +198,10 @@ func TestMigration14Backups(t *testing.T) {
 		`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
 		`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
 		`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`, `ALTER TABLE relays DROP COLUMN ssh_via_id`, `ALTER TABLE relays DROP COLUMN sub_port`, `ALTER TABLE relays DROP COLUMN sub_key`, `ALTER TABLE relays DROP COLUMN sub_hash`, `ALTER TABLE relays DROP COLUMN sub_dests`, `ALTER TABLE relays DROP COLUMN sub_fwd`, `ALTER TABLE relays DROP COLUMN port_range`, `ALTER TABLE relays DROP COLUMN keep_direct`, `ALTER TABLE subscribers DROP COLUMN ipv6_proxy`, `DROP TABLE request_log`, `DROP TABLE request_ignored`,
-		`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
+		`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
+		`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
 		`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-14)} {
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-16)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -216,9 +217,9 @@ func TestMigration14Backups(t *testing.T) {
 	// v0.21 one more (NAT 端口), v0.25 one more (待处理请求), v0.27 one more
 	// (连接方式), another one (订阅中转), one more (转发端口), one more (放行的端口区间)
 	// and one more (保留直连节点), one more (我的网络有 IPv6); v0.30 one
-	// more (直连节点 on the gateway).
-	if SchemaVersion() != 26 {
-		t.Fatalf("schema version %d, want 26", SchemaVersion())
+	// more (直连节点 on the gateway); v0.31 two more (额外中转, 选择节点).
+	if SchemaVersion() != 28 {
+		t.Fatalf("schema version %d, want 28", SchemaVersion())
 	}
 	var ver int
 	if err := s2.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != SchemaVersion() {

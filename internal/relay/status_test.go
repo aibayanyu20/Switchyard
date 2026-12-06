@@ -21,11 +21,11 @@ import (
 )
 
 func TestParseStatusLine(t *testing.T) {
-	s, ok := ParseStatusLine("cpu=12.5 mt=33101234176 ma=25156608000 dt=105088483328 du=7944916992 rx=123 tx=456 up=527571 l1=0.08")
+	s, ok := ParseStatusLine("cpu=12.5 mt=33101234176 ma=25156608000 dt=105088483328 du=7944916992 rx=123 tx=456 up=527571 l1=0.08 l5=0.04 l15=0.01")
 	if !ok {
 		t.Fatal("not parsed")
 	}
-	want := StatusSample{CPU: 12.5, MemTotal: 33101234176, MemAvail: 25156608000, DiskTotal: 105088483328, DiskUsed: 7944916992, RX: 123, TX: 456, Uptime: 527571, Load1: 0.08}
+	want := StatusSample{CPU: 12.5, MemTotal: 33101234176, MemAvail: 25156608000, DiskTotal: 105088483328, DiskUsed: 7944916992, RX: 123, TX: 456, Uptime: 527571, Load1: 0.08, Load5: 0.04, Load15: 0.01}
 	if s != want {
 		t.Fatalf("got %+v", s)
 	}
@@ -138,7 +138,8 @@ func TestStatusScriptRuns(t *testing.T) {
 		t.Fatalf("line %q", l)
 	}
 	if s.CPU != 65 || s.MemTotal != 32325424*1024 || s.MemAvail != 24567008*1024 ||
-		s.RX != 1003000 || s.TX != 507000 || s.Uptime != 527571 || s.Load1 != 0.08 {
+		s.RX != 1003000 || s.TX != 507000 || s.Uptime != 527571 || s.Load1 != 0.08 ||
+		s.Load5 != 0.12 || s.Load15 != 0.10 || !strings.Contains(l, " l5=0.12 l15=0.10 ") {
 		t.Fatalf("sample %+v from %q", s, l)
 	}
 	if s.DiskTotal <= 0 || s.DiskUsed <= 0 {

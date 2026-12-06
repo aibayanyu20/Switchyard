@@ -72,6 +72,11 @@ func (r *resolved) newHops() *hops {
 	for _, n := range r.twins {
 		h.used[n] = true
 	}
+	for _, l := range r.alts {
+		for _, n := range l {
+			h.used[n] = true
+		}
+	}
 	for n := range r.groupNames {
 		h.used[n] = true
 	}
@@ -159,6 +164,69 @@ func twin(p Proxy) (Proxy, bool) {
 	q := p
 	q.Name, q.Via, q.Fwd, q.Twin, q.KeepDirect, q.NodeID, q.TwinNodeID = p.Twin, nil, nil, "", false, p.TwinNodeID, 0
 	return q, true
+}
+
+// alts are the alts of p (Proxy.Alts, named by resolve) as proxies: p by
+// way of each extra relay.
+func alts(p Proxy) []Proxy {
+	if p.Via == nil || p.ExtID != 0 {
+		return nil
+	}
+	var out []Proxy
+	for _, a := range p.Alts {
+		if a.Name == "" || a.Via == nil {
+			continue
+		}
+		q := p
+		q.Name, q.Via, q.Fwd, q.NodeID = a.Name, a.Via, a.Fwd, a.NodeID
+		q.Twin, q.KeepDirect, q.TwinNodeID, q.Alts = "", false, 0, nil
+		out = append(out, q)
+	}
+	return out
+}
+
+// altWay is how a client with chains dials alt p (alts): through its relay
+// (chain), or by way of its 转发端口 (q is that node) when the relay cannot
+// carry it. An alt is only there when it really goes through its relay:
+// ok=false (with a warning) leaves it out, it never becomes a direct node.
+func (h *hops) altWay(p Proxy, w *warner) (q Proxy, chain, ok bool) {
+	v := p.Via
+	if v == nil { // (a NoDirect proxy without its relay: nothing to go through)
+		return p, false, false
+	}
+	if v.Outbound == nil || looksUpItself(p, w.target) {
+		if q, ok := forwarded(p); ok {
+			return q, false, true
+		}
+		altMissing(p, w, v.NoPort)
+		return p, false, false
+	}
+	if v.Pending {
+		w.proxy(p.Name, "中转「%s」还没有部署最新的改动，在那之前这个节点可能连不上。如果它没有正在部署，请到它的页面点「立即部署」", v.Name)
+	}
+	return p, true, true
+}
+
+// altFwd is alt p (alts) for a client without chains: by way of its
+// 转发端口, or left out with a warning (ok=false).
+func altFwd(p Proxy, w *warner) (Proxy, bool) {
+	if q, ok := forwarded(p); ok {
+		return q, true
+	}
+	altMissing(p, w, false)
+	return p, false
+}
+
+// altMissing warns that alt p is left out of the subscription.
+func altMissing(p Proxy, w *warner, noPort bool) {
+	if p.Via == nil {
+		return
+	}
+	if noPort || (p.Fwd != nil && p.Fwd.NoPort) {
+		w.proxy(p.Name, "中转「%s」没有空闲端口给订阅用，经它的这个节点暂时不在订阅里。请在「%s」的「NAT 端口」里多填一个 1024 以上的端口（或者放宽「放行的端口区间」），再点「立即部署」，完成后更新订阅", p.Via.Name, p.Via.Name)
+		return
+	}
+	w.proxy(p.Name, "中转「%s」还没有准备好给订阅用（或者没有这个节点的转发端口），经它的这个节点暂时不在订阅里。请到「%s」的页面点「立即部署」，完成后更新订阅", p.Via.Name, p.Via.Name)
 }
 
 const extDirect = "外部订阅的节点在订阅里不带中转「%s」，是直接连接"

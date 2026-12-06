@@ -18,7 +18,7 @@ export const DEFAULT_TRAFFIC_MODE: TrafficMode = 'both'
 // ---------------------------------------------------------------------------
 
 export const TRAFFIC_MODE_OPTIONS: readonly { label: string, value: TrafficMode }[] = [
-  { label: '入站+出站合计', value: 'both' },
+  { label: '入站+出站', value: 'both' },
   { label: '仅出站', value: 'out' },
   { label: '仅入站', value: 'in' },
 ]

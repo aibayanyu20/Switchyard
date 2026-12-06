@@ -93,6 +93,11 @@ body {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+/* numbers mixed with Chinese (「剩 86 天」, 「负载 0.20」): the body font, figures of equal width */
+.sy-num {
+  font-family: var(--sy-font-body);
+  font-variant-numeric: tabular-nums;
+}
 
 .sy-break {
   word-break: break-word;
@@ -159,6 +164,11 @@ body {
 }
 @media (min-width: 1400px) {
   .sy-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* v0.31 dashboard pages (route meta.wide, e.g. 我的服务器): a wider content column */
+main.sy-page.sy-page-wide {
+  max-width: 1680px;
 }
 
 /* small tinted chips used inside cards */

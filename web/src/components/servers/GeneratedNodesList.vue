@@ -2,11 +2,16 @@
 import type { Relay, ServerInboundResult } from '@/api/types'
 import { ShareAltOutlined } from '@antdv-next/icons'
 import { computed } from 'vue'
+import RelayBadge from '@/components/nodes/RelayBadge.vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { failureLabel } from '@/utils/servers'
 
-/** The exit protocols of a server and the node each one generated: 名称 / 协议 / 端口 / 延迟 / 分享. */
+/**
+ * The exit protocols of a server and the node each one generated: 名称 / 协议 / 端口 / 延迟 / 分享.
+ * v0.31 额外中转: under each protocol, its 「· 经 X」 nodes (latency from the node list; no share
+ * button: their link would be the one of the node, direct to the exit).
+ */
 const props = withDefaults(defineProps<{
   server: Relay
   /** results of the last deploy (fresher delays than the node list) */
@@ -29,6 +34,9 @@ const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
     nodeName: node?.name ?? ib.nodeName,
     ms,
     error: r?.error ?? '',
+    vias: nodesStore.nodes
+      .filter(n => n.viaTwin && n.serverId === props.server.id && n.serverInbound === ib.key)
+      .sort((a, b) => a.id - b.id),
   }
 }))
 </script>
@@ -55,6 +63,17 @@ const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
           </template>
         </a-button>
       </a-tooltip>
+      <ul v-if="r.vias.length" class="sy-gn-vias" :aria-label="`${r.label} 经额外中转的节点`">
+        <li v-for="v in r.vias" :key="v.id" class="sy-gn-via">
+          <div class="min-w-0 flex-1 sy-row gap-2">
+            <span class="text-body-sm truncate" :class="{ 'text-sy-faint': !v.enabled }">{{ v.name }}</span>
+            <RelayBadge :relay-id="v.relayId" server />
+          </div>
+          <!-- tested by the deploy (and on the 节点 page), not by this server's 检测; no share button: a share
+               link has no room for the relay, it is the link of the node above (direct to the exit) -->
+          <LatencyBadge :ms="v.latencyMs" />
+        </li>
+      </ul>
     </li>
   </ul>
 </template>
@@ -70,6 +89,7 @@ const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
 }
 .sy-gn-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -77,4 +97,18 @@ const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
   border-top: 1px solid var(--sy-line);
 }
 .sy-gn-row:first-child { border-top: 0; }
+.sy-gn-vias {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+  border-left: 2px solid var(--sy-line);
+}
+.sy-gn-via {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 4px 0;
+}
 </style>

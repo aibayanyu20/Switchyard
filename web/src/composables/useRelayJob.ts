@@ -106,5 +106,6 @@ export function useRelayJob(jobId: Readonly<Ref<string | null>>) {
     stop()
   })
 
-  return { job, running, expired, error, cancel, seed }
+  /** report a finished job fetched elsewhere (once per id, like a polled one) */
+  return { job, running, expired, error, cancel, seed, report: onFinished }
 }

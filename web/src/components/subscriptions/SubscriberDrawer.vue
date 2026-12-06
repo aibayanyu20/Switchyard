@@ -14,7 +14,7 @@ import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { relativeTime } from '@/utils/cards'
 import { confirm, feedback } from '@/utils/feedback'
 import { formatTime } from '@/utils/format'
-import { CLIENT_GUIDES, clientName, expiryText, PREVIEW_TABS, subscriberStatus, viaNodesHint, warningLayerText } from '@/utils/subscriptions'
+import { CLIENT_GUIDES, clientName, expiryText, PREVIEW_TABS, subscriberScopeText, subscriberStatus, viaNodesHint, warningLayerText } from '@/utils/subscriptions'
 import QuotaBar from './QuotaBar.vue'
 import RenewForm from './RenewForm.vue'
 import SubscriberEditForm from './SubscriberEditForm.vue'
@@ -203,12 +203,18 @@ const lang = computed(() => PREVIEW_TABS.find(p => p.key === previewTab.value)?.
         <div class="flex flex-wrap items-center gap-2">
           <StatusBadge v-if="status" :tone="status.tone" :label="status.label" />
           <span class="sy-chip">{{ s.ruleProfileName || '不用规则方案' }}</span>
-          <span class="sy-chip">{{ s.allServers ? '全部服务器' : `${s.serverCount} 台服务器` }}</span>
+          <span class="sy-chip" :class="{ 'sy-chip-warn': s.pickNodes && !s.nodeIds?.length }">{{ subscriberScopeText(s) }}</span>
           <span v-if="s.externalNodeCount > 0" class="sy-chip sy-chip-warn">含 {{ s.externalNodeCount }} 个外部订阅节点</span>
           <a-tooltip v-else-if="s.includeExternal" title="以后添加的外部订阅节点会自动给这个人">
             <span class="sy-chip">允许外部订阅节点（现在没有）</span>
           </a-tooltip>
         </div>
+        <a-alert
+          v-if="s.pickNodes && !s.nodeIds?.length"
+          type="warning"
+          show-icon
+          title="选的节点都已经不在了（服务器删掉了，或者去掉了中转、关掉了直连节点），这个人现在拿不到你服务器的节点。点「编辑」重新选择。"
+        />
         <div v-if="s.note" class="text-body-sm text-sy-muted sy-break">
           {{ s.note }}
         </div>

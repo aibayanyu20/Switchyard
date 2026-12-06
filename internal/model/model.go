@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -245,6 +246,15 @@ type Node struct {
 	// its own. Automatic choices (a whole server, url-test groups) leave it
 	// out unless it is picked by hand.
 	DirectTwin bool `json:"directTwin"`
+	// ViaTwin (额外中转): a generated node that is its source node (the
+	// one with the same ServerID / ServerInbound, DirectTwin and ViaTwin
+	// false) by way of one of the server's extra relays, RelayID (one row
+	// per relay in Relay.ViaExtraIDs, nodes.via_twin = that relay's id). The
+	// store derives it like a direct twin (outbound and credentials follow
+	// the source, name ViaTwinName); enabled and rules are its own. It is
+	// never chosen automatically (a whole server, url-test groups), only by
+	// hand.
+	ViaTwin bool `json:"viaTwin"`
 	// Wrapper (v0.9) is an optional second outbound (without tag/detour) the
 	// node is dialled through, e.g. the shadowtls client of a ShadowTLS v3
 	// node. The compiler emits it as "node-<id>-stls". Server-side only.
@@ -268,6 +278,11 @@ type Node struct {
 	CreatedAt time.Time  `json:"createdAt"`
 	UpdatedAt time.Time  `json:"updatedAt"`
 }
+
+// IsTwin reports whether n is derived from another generated node (a
+// direct twin or a relay variant): never the source of its inbound, never
+// chosen automatically.
+func (n Node) IsTwin() bool { return n.DirectTwin || n.ViaTwin }
 
 // SummarizeOutbound fills Protocol/Server/Port/Transport/Security from
 // n.Outbound. Unknown or missing fields are left empty / zero.
@@ -1285,6 +1300,12 @@ type Relay struct {
 	// get each node of this exit as it is, "<name> · 直连", to pick by hand
 	// where no relay is needed. On for new and existing exits.
 	KeepDirect bool `json:"keepDirect"`
+	// ViaExtraIDs (额外中转): further relays, in order, the generated nodes
+	// can also be dialled through; each gives every node a variant
+	// "<name> · 经 <relay>" (Node.ViaTwin) to pick by hand. Requires
+	// ViaRelayID; never contains it, the server itself or duplicates; at
+	// most MaxViaExtras. Always an array in JSON.
+	ViaExtraIDs []int64 `json:"viaExtraIds"`
 	// ExitDNS (v0.13): resolver the exit uses for destinations, e.g.
 	// "1.1.1.1", "tls://8.8.8.8", "https://1.1.1.1/dns-query". "" = the
 	// server's own system resolver (/etc/resolv.conf).
@@ -1364,6 +1385,24 @@ type ServerInfo struct {
 	ExpiresAt   string `json:"expiresAt,omitempty"`   // YYYY-MM-DD (server local date of expiry)
 	RenewURL    string `json:"renewUrl,omitempty"`    // 续费官网, http(s)
 	AutoRenew   bool   `json:"autoRenew"`             // 自动续费
+}
+
+// MaxViaExtras is the most extra relays (Relay.ViaExtraIDs) a server has.
+const MaxViaExtras = 8
+
+// UsesRelay reports whether the generated nodes of r go through relay id:
+// it is the primary relay or one of the extra relays.
+func (r Relay) UsesRelay(id int64) bool {
+	return (r.ViaRelayID != nil && *r.ViaRelayID == id) || slices.Contains(r.ViaExtraIDs, id)
+}
+
+// ViaIDs are the relays of r: the primary first, then the extras.
+func (r Relay) ViaIDs() []int64 {
+	var out []int64
+	if r.ViaRelayID != nil {
+		out = append(out, *r.ViaRelayID)
+	}
+	return append(out, r.ViaExtraIDs...)
 }
 
 // IsExit reports whether the server has exit inbounds.

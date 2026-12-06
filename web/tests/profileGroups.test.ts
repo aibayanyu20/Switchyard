@@ -235,3 +235,12 @@ test('v0.17 English keywords match whole words only (US is not Russia)', () => {
   assert.equal(matchesKeywords('美国洛杉矶', ['洛杉矶'], []), true)
   assert.equal(matchesKeywords('US 家宽', ['US'], ['家宽']), false)
 })
+
+test('v0.31: 「· 经 X」 nodes are in the preview of select groups only, never in 整台', () => {
+  const ns = [...nodes, { id: 9, name: '东京 · 经 丽萨美国', serverId: 1, viaTwin: true }, { id: 10, name: '东京 · 直连', serverId: 1, directTwin: true }]
+  assert.deepEqual(previewPool(ns, id => id === 7).map(n => n.id), [1, 2, 3, 4])
+  assert.deepEqual(previewPool(ns, id => id === 7, undefined, true).map(n => n.id), [1, 9, 10, 2, 3, 4])
+  const t = memberPickerTree({ servers: [{ id: 1, name: '东京VPS' }], exts: [], nodes: ns, groups: [], selfId: 1, selected: [] })
+  assert.equal(t[1]!.children![0]!.title, '东京VPS（整台，1 个节点）')
+  assert.deepEqual(t[1]!.children![0]!.children!.map(c => c.title), [ns[0]!.name, '东京 · 经 丽萨美国（经额外中转，「整台」不含它）', '东京 · 直连（不经中转，「整台」不含它）'])
+})

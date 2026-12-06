@@ -143,7 +143,7 @@ func TestUnsupportedNodesNeverDirect(t *testing.T) {
 	}
 	for target, want := range map[string][]string{
 		TargetQuanX: {"static = AI, 自动选择\n", "static = 大阪, 节点选择\n", "static = 机场A, 自动选择\n",
-			"available = 备用, 自动选择, direct, ", "static = 直连优先, direct\n", "static = 别人的, 节点选择, direct\n"},
+			"available = 备用, 自动选择, direct\n", "static = 直连优先, direct\n", "static = 别人的, 节点选择, direct\n"},
 		TargetShadowrocket: {"AI = select,自动选择\n", "大阪 = select,节点选择\n", "机场A = select,自动选择\n",
 			"备用 = fallback,自动选择,DIRECT,", "直连优先 = select,DIRECT\n", "别人的 = select,节点选择,DIRECT\n"},
 	} {

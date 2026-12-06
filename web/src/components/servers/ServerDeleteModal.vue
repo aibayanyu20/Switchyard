@@ -10,6 +10,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { nodesViaRelay } from '@/utils/relay'
+import { viaUsersOf, viaUsersText } from '@/utils/servers'
 import { sshViaUsers } from '@/utils/sshVia'
 
 /** 删除服务器 (with exit protocols): its generated nodes go with it; optionally uninstall first. */
@@ -37,10 +38,14 @@ watch(open, (v) => {
 })
 
 const generated = computed(() => (props.server ? nodesStore.nodes.filter(n => n.serverId === props.server!.id) : []))
-const chained = computed(() => (props.server ? nodesViaRelay(nodesStore.nodes, props.server.id).filter(n => n.serverId !== props.server!.id) : []))
+// imported nodes through it can become direct (detach); nodes of other servers follow their server's
+// 「经过哪台中转」 (primary or 额外中转), which has to be changed there first
+const chained = computed(() => (props.server ? nodesViaRelay(nodesStore.nodes, props.server.id).filter(n => !n.serverId) : []))
+/** exits that go through this one (v0.31: also as an 额外中转): the panel refuses the delete */
+const viaUsers = computed(() => viaUsersText(props.server ? viaUsersOf(relaysStore.relays, props.server.id) : { primary: [], extra: [] }))
 /** servers logged in to through this one: the panel refuses the delete */
 const sshUsers = computed(() => (props.server ? sshViaUsers(relaysStore.relays, props.server.id) : []))
-const canDelete = computed(() => !sshUsers.value.length && (!chained.value.length || detach.value))
+const canDelete = computed(() => !sshUsers.value.length && !viaUsers.value && (!chained.value.length || detach.value))
 
 async function confirm() {
   const s = props.server
@@ -81,6 +86,7 @@ function onRemoved() {
     <template v-if="server">
       <div v-if="!started" class="grid gap-3 text-body-sm">
         <a-alert v-if="sshUsers.length" type="warning" show-icon :title="`「${sshUsers.join('、')}」正经由这台服务器连接`" description="请先在它们的「编辑登录信息」里修改「连接方式」，再删除这台。" />
+        <a-alert v-if="viaUsers" type="warning" show-icon :title="viaUsers" description="请先在这些服务器的「经过哪台中转」里改掉或去掉它，再删除这台。" />
         <div>
           删除后，这台服务器生成的
           <b>{{ generated.length }}</b> 个节点也会一起删除。如果有设备或规则正在用这些节点，需要先把它们改成别的出口。

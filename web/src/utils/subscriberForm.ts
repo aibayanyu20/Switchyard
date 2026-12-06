@@ -4,13 +4,19 @@
 import type { Subscriber, SubscriberInput, SubscriberRenewInput } from '../api/types.ts'
 import { bytesToGb, endOfLocalDay, gbToBytes, localDate } from './subscriptions.ts'
 
+/** 能用哪些服务器: 全部服务器（以后加的也算） / 选择服务器 / v0.31 选择节点 */
+export type SubscriberScope = 'all' | 'servers' | 'nodes'
+
 export interface SubscriberFormState {
   name: string
   note: string
   /** 0 = none, -1 = let the server pick / create the first profile */
   ruleProfileId: number
-  allServers: boolean
+  scope: SubscriberScope
+  /** 选择服务器 (in node mode: the servers of the chosen nodes, so switching to 选择服务器 keeps them) */
   serverIds: number[]
+  /** 选择节点: node ids */
+  nodeIds: number[]
   quotaGb: number | null
   quotaResetDay: number
   /** local YYYY-MM-DD, '' = never */
@@ -27,8 +33,9 @@ export function subscriberFormState(s: Subscriber | null, firstProfileId?: numbe
     name: s?.name ?? '',
     note: s?.note ?? '',
     ruleProfileId: s ? (s.ruleProfileId ?? 0) : (firstProfileId ?? -1),
-    allServers: s ? s.allServers : true,
+    scope: !s || s.allServers ? 'all' : s.pickNodes ? 'nodes' : 'servers',
     serverIds: [...(s?.serverIds ?? [])],
+    nodeIds: [...(s?.nodeIds ?? [])],
     quotaGb: s?.quotaBytes ? bytesToGb(s.quotaBytes) : null,
     quotaResetDay: s ? s.quotaResetDay : 1,
     expiresAt: localDate(s?.expiresAt),
@@ -45,8 +52,10 @@ export function subscriberFormProblems(f: SubscriberFormState): string[] {
     p.push('请填写名字')
   else if ([...n].length > 64)
     p.push('名字最多 64 个字')
-  if (!f.allServers && !f.serverIds.length)
+  if (f.scope === 'servers' && !f.serverIds.length)
     p.push('请至少选一台服务器，或选「全部服务器」')
+  if (f.scope === 'nodes' && !f.nodeIds.length)
+    p.push('请至少选一个节点，或选「全部服务器」')
   return p
 }
 
@@ -55,8 +64,11 @@ export function subscriberFormInput(f: SubscriberFormState): SubscriberInput {
     name: f.name.trim(),
     note: f.note.trim(),
     ...(f.ruleProfileId >= 0 ? { ruleProfileId: f.ruleProfileId } : {}),
-    allServers: f.allServers,
-    serverIds: f.allServers ? [] : [...f.serverIds],
+    // all four always sent (an omitted one would keep the stored value)
+    allServers: f.scope === 'all',
+    pickNodes: f.scope === 'nodes',
+    serverIds: f.scope === 'servers' ? [...f.serverIds] : [],
+    nodeIds: f.scope === 'nodes' ? [...new Set(f.nodeIds)].sort((a, b) => a - b) : [],
     quotaBytes: gbToBytes(f.quotaGb),
     quotaResetDay: f.quotaGb ? f.quotaResetDay : 0,
     expiresAt: f.expiresAt ? endOfLocalDay(f.expiresAt) : '',

@@ -201,7 +201,7 @@ func fwdMissing(fwd []HopFwd) int {
 
 // NoFwdPortMsg: a NAT machine has no port left for n forwards.
 func NoFwdPortMsg(n int) string {
-	return fmt.Sprintf("没有空闲端口给 %d 个「转发端口」用：Quantumult X、Shadowrocket 和分享链接里经由这台中转的这些节点仍是直接连接。请在「NAT 端口」里多填 %d 个 1024 以上的端口后重新部署", n, n)
+	return fmt.Sprintf("没有空闲端口给 %d 个「转发端口」用：Quantumult X、Shadowrocket 和分享链接里经由这台中转的这些节点仍是直接连接"+altNote+"。请在「NAT 端口」里多填 %d 个 1024 以上的端口后重新部署", n, n)
 }
 
 // repickFwdPorts moves the forwards of spec whose port another program (or a
@@ -244,11 +244,9 @@ func repickFwdPorts(ctx context.Context, ex Executor, spec *model.Relay, pr Prob
 		}
 	}
 	if n := fwdMissing(fwd); n > 0 && ranged && FreeInRange(*spec) > 0 {
-		msgs = append(msgs, RangeBusyMsg(*spec, "转发端口", n)+
-			"。在那之前，Quantumult X、Shadowrocket 和分享链接里经由这台中转的部分节点仍是直接连接")
+		msgs = append(msgs, RangeBusyMsg(*spec, "转发端口", n)+FwdDirectNote)
 	} else if n > 0 && ranged {
-		msgs = append(msgs, RangeShortMsg(*spec, "转发端口", len(fwd), len(fwd)-n)+
-			"。在那之前，Quantumult X、Shadowrocket 和分享链接里经由这台中转的部分节点仍是直接连接")
+		msgs = append(msgs, RangeShortMsg(*spec, "转发端口", len(fwd), len(fwd)-n)+FwdDirectNote)
 	} else if n > 0 {
 		msgs = append(msgs, NoFwdPortMsg(n))
 	}

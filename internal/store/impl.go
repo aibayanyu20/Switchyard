@@ -227,10 +227,29 @@ var migrations = []string{
 	// v0.30: the direct twins of generated nodes on the gateway
 	// (model.Node.DirectTwin): a twin shares server_id / server_inbound with
 	// its source node. migrate creates the twins of the servers there are
-	// (syncDirectTwinsTx).
+	// (syncTwinsTx).
 	`ALTER TABLE nodes ADD COLUMN direct_twin INTEGER NOT NULL DEFAULT 0;
 	DROP INDEX nodes_server_inbound;
 	CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound, direct_twin) WHERE server_id IS NOT NULL;`,
+	// v0.31: 额外中转 of an exit (model.Relay.ViaExtraIDs, a JSON array of
+	// relay ids) and the relay variants of its generated nodes
+	// (model.Node.ViaTwin): via_twin is the id of the extra relay of the
+	// variant, 0 = not a variant. No data changes: every exit starts with
+	// no extra relays.
+	`ALTER TABLE relays ADD COLUMN via_extra TEXT NOT NULL DEFAULT '[]';
+	ALTER TABLE nodes ADD COLUMN via_twin INTEGER NOT NULL DEFAULT 0;
+	DROP INDEX nodes_server_inbound;
+	CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound, direct_twin, via_twin) WHERE server_id IS NOT NULL;`,
+	// v0.31: 选择节点 of a subscriber (model.Subscriber.PickNodes / NodeIDs).
+	// A deleted node leaves the list by itself. No data changes: every
+	// subscriber keeps all_servers / subscriber_servers.
+	`ALTER TABLE subscribers ADD COLUMN pick_nodes INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE subscriber_nodes (
+		subscriber_id INTEGER NOT NULL REFERENCES subscribers(id) ON DELETE CASCADE,
+		node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+		PRIMARY KEY (subscriber_id, node_id)
+	);
+	CREATE INDEX subscriber_nodes_node ON subscriber_nodes(node_id);`,
 }
 
 // migrationDirectTwins is the user_version that has nodes.direct_twin.
@@ -434,7 +453,7 @@ const nodeCols = `id, name, source, protocol, server, port, transport, security,
 	share_link, enabled, latency_ms, latency_at, created_at, updated_at, relay_id,
 	server_id, server_inbound, wrapper, COALESCE((SELECT r.name FROM relays r WHERE r.id = nodes.server_id), ''),
 	ext_sub_id, ext_key, ext_removed, COALESCE((SELECT e.name FROM external_subs e WHERE e.id = nodes.ext_sub_id), ''),
-	direct_twin`
+	direct_twin, via_twin`
 
 func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 	var (
@@ -449,10 +468,11 @@ func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 		extID              sql.NullInt64
 		extRemoved         int
 		directTwin         int
+		viaTwin            int64
 	)
 	if err := sc.Scan(&n.ID, &n.Name, &n.Source, &n.Protocol, &n.Server, &n.Port, &n.Transport,
 		&n.Security, &outbound, &n.ShareLink, &enabled, &latMs, &latAt, &createdAt, &updated, &relayID,
-		&serverID, &n.ServerInbound, &wrapper, &n.ServerName, &extID, &n.ExtKey, &extRemoved, &n.ExtSubName, &directTwin); err != nil {
+		&serverID, &n.ServerInbound, &wrapper, &n.ServerName, &extID, &n.ExtKey, &extRemoved, &n.ExtSubName, &directTwin, &viaTwin); err != nil {
 		return n, err
 	}
 	if relayID.Valid {
@@ -472,6 +492,7 @@ func scanNode(sc interface{ Scan(...any) error }) (model.Node, error) {
 	}
 	n.ExtRemoved = extRemoved != 0
 	n.DirectTwin = directTwin != 0
+	n.ViaTwin = viaTwin != 0
 	n.Outbound = json.RawMessage(outbound)
 	n.Enabled = enabled != 0
 	if latMs.Valid {
@@ -620,13 +641,13 @@ func (s *Store) updateNode(ctx context.Context, n model.Node) (model.Node, error
 		if c, _ := res.RowsAffected(); c == 0 {
 			return fmt.Errorf("%w: node %d", ErrNotFound, n.ID)
 		}
-		// a generated node renamed: its direct twin follows
+		// a generated node renamed: its direct twin and relay variants follow
 		var server sql.NullInt64
 		if err := tx.QueryRowContext(ctx, `SELECT server_id FROM nodes WHERE id=?`, n.ID).Scan(&server); err != nil {
 			return err
 		}
 		if server.Valid {
-			if _, _, err := syncDirectTwinsTx(ctx, tx, server.Int64); err != nil {
+			if _, _, err := syncTwinsTx(ctx, tx, server.Int64); err != nil {
 				return err
 			}
 		}

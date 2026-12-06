@@ -1,10 +1,10 @@
 // v0.18 服务器详情 page (/servers/:id, was a drawer with modals on top). Pure helpers, no Vue
 // (unit-tested in tests/serverDetail.test.ts).
 
-import type { InboundInput, Relay, ServerTestResponse } from '../api/types.ts'
+import type { InboundInput, JobKind, Relay, RelayJob, ServerTestResponse } from '../api/types.ts'
 import { inboundsOkText } from './servers.ts'
 
-/** Sections of the page, in reading order (ids: `sec-<name>`) */
+/** Sections of the page, in phone reading order (ids: `sec-<name>`; wide screens put deploy + overview in the side column) */
 export const SERVER_SECTIONS = ['deploy', 'protocols', 'relay', 'overview', 'settings', 'info'] as const
 export type ServerSection = typeof SERVER_SECTIONS[number]
 
@@ -53,7 +53,7 @@ export function serverDeployLabel(s: DeployFields): string {
   return s.upgradeAvailable ? '升级' : '重新部署'
 }
 
-/** Heading of the inline job (was the ServerJobModal / RelayJobModal title) */
+/** Heading of the progress dialog (ServerJobModal) for a job started from the page or a card */
 export function serverJobTitle(s: DeployFields, kind: 'deploy' | 'uninstall', adoptLegacy = false): string {
   if (kind === 'uninstall')
     return '卸载服务'
@@ -64,6 +64,87 @@ export function serverJobTitle(s: DeployFields, kind: 'deploy' | 'uninstall', ad
   if (s.pendingDeploy)
     return '部署改动'
   return s.upgradeAvailable ? '升级' : '重新部署'
+}
+
+/** 部署 / 卸载 / 检测节点: the verb of a job kind */
+export function jobVerb(kind: JobKind | undefined): string {
+  return kind === 'uninstall' ? '卸载' : kind === 'suggest' ? '检测节点' : '部署'
+}
+
+export interface JobLine {
+  /** running: spinner; ok / warn / bad: the result icon; muted: canceled */
+  tone: 'running' | 'ok' | 'warn' | 'bad' | 'muted'
+  text: string
+  /** the button that opens the progress dialog */
+  action: '查看进度' | '查看详情'
+}
+
+/**
+ * v0.31 the one line a card shows for a job (the steps themselves live in the progress dialog):
+ * 「正在部署：安装 sing-box…（3/7）」 while it runs, then 「部署成功」 / 「部署失败：原因」. The reason
+ * is left out when `statusMessage` (the server's, shown below the line) already starts with it.
+ */
+export function jobLine(job: Pick<RelayJob, 'kind' | 'status' | 'steps' | 'error'> | null | undefined, statusMessage = ''): JobLine | null {
+  if (!job)
+    return null
+  const verb = jobVerb(job.kind)
+  const steps = job.steps ?? []
+  if (job.status === 'running') {
+    let i = steps.findIndex(s => s.status === 'running')
+    if (i < 0)
+      i = steps.findIndex(s => s.status === 'pending')
+    const step = i >= 0 ? steps[i] : undefined
+    return { tone: 'running', action: '查看进度', text: step ? `正在${verb}：${step.title}…（${i + 1}/${steps.length}）` : `正在${verb}…` }
+  }
+  if (job.status === 'succeeded') {
+    const warns = steps.filter(s => s.status === 'warn').length
+    return warns
+      ? { tone: 'warn', action: '查看详情', text: `${verb}完成，有 ${warns} 个提醒` }
+      : { tone: 'ok', action: '查看详情', text: `${verb}成功` }
+  }
+  if (job.status === 'canceled')
+    return { tone: 'muted', action: '查看详情', text: `已取消${verb}` }
+  const failed = steps.find(s => s.status === 'failed')
+  const why = job.error || (failed ? `${failed.title}没有完成` : '')
+  // the server's own status message (the card's message icon lists it) already says why
+  if (!why || (!!job.error && statusMessage.startsWith(job.error)))
+    return { tone: 'bad', action: '查看详情', text: `${verb}失败` }
+  return { tone: 'bad', action: '查看详情', text: `${verb}失败：${why}` }
+}
+
+/**
+ * r14 the same line for a narrow cell (the servers table, under the name): 「部署中 2/4」,
+ * 「部署成功」, 「部署失败」, 「部署完成 · 2 个提醒」 — no step title or reason (the full line
+ * is the title, the steps are in the progress dialog).
+ */
+export function jobLineShort(job: Pick<RelayJob, 'kind' | 'status' | 'steps' | 'error'> | null | undefined): string {
+  if (!job)
+    return ''
+  const verb = jobVerb(job.kind)
+  const steps = job.steps ?? []
+  if (job.status === 'running') {
+    let i = steps.findIndex(s => s.status === 'running')
+    if (i < 0)
+      i = steps.findIndex(s => s.status === 'pending')
+    return i >= 0 ? `${verb}中 ${i + 1}/${steps.length}` : `${verb}中`
+  }
+  if (job.status === 'succeeded') {
+    const warns = steps.filter(s => s.status === 'warn').length
+    return warns ? `${verb}完成 · ${warns} 个提醒` : `${verb}成功`
+  }
+  if (job.status === 'canceled')
+    return `已取消${verb}`
+  return `${verb}失败`
+}
+
+/**
+ * The job whose finish a card's line missed: the server's activeJobId went from `prev` to nothing
+ * (another poller, the dialog's or the 15 s list reload, refreshed the server first) and the line
+ * never saw `prev` finish (`seen` is the id of the last finished job it has). The line fetches
+ * that job once so 「部署成功 / 部署失败」 still shows.
+ */
+export function missedFinish(prev: string | null | undefined, next: string | null | undefined, seen: string | null | undefined): string | null {
+  return prev && !next && seen !== prev ? prev : null
 }
 
 /** The toast after 检测 of one server (exit protocols first, then the relay port) */

@@ -129,6 +129,9 @@ test('relaySelectionChanges', () => {
   const nodes = [{ id: 1, relayId: null }, { id: 2, relayId: 7 }, { id: 3, relayId: 7 }, { id: 4, relayId: 9 }]
   assert.deepEqual(relaySelectionChanges(nodes, 7, [1, 2, 4]), { set: [1, 4], clear: [3] })
   assert.deepEqual(relaySelectionChanges(nodes, 7, [2, 3]), { set: [], clear: [] })
+  // nodes of 我的服务器 follow their server (the API refuses them): never set or cleared here
+  const gen = [...nodes, { id: 5, relayId: 7, serverId: 2 }, { id: 6, relayId: null, serverId: 2 }]
+  assert.deepEqual(relaySelectionChanges(gen, 7, [2, 3, 6]), { set: [], clear: [] })
 })
 
 test('nodesViaRelay / matchRelayFilter', () => {

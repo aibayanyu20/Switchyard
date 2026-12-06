@@ -128,12 +128,12 @@ defineExpose({ dirty, reset })
       <SectionCard title="下载加速" description="服务器连不上 GitHub 时，规则集和中转机安装包会下载失败">
         <div data-focus="githubMirror">
           <a-form-item name="githubMirror" label="GitHub 下载加速前缀" extra="留空 = 直连 GitHub" class="mb-0">
-            <div class="flex flex-wrap gap-2">
-              <a-input v-model:value="draft.githubMirror" class="mono flex-1 min-w-[220px]" :placeholder="`例如 ${RECOMMENDED_MIRROR}`" allow-clear />
+            <a-space-compact block>
+              <a-input v-model:value="draft.githubMirror" class="mono flex-1 min-w-0" :placeholder="`例如 ${RECOMMENDED_MIRROR}`" allow-clear />
               <a-button :disabled="draft.githubMirror === RECOMMENDED_MIRROR" @click="draft.githubMirror = RECOMMENDED_MIRROR">
                 使用推荐镜像
               </a-button>
-            </div>
+            </a-space-compact>
           </a-form-item>
         </div>
       </SectionCard>

@@ -7,6 +7,7 @@ package api
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +24,8 @@ const (
 	shareWarnPlain      = "这是不加密的代理，只适合在自己的网络里临时使用"
 	shareWarnViaRelay   = "此节点在 Switchyard 里经由中转机，分享出去的链接是直连出口服务器的。"
 	shareWarnPending    = "服务器有改动未部署，链接以部署后为准。"
+	// shareWarnViaTwin: a 「· 经 X」 variant (额外中转) is shared as its node
+	shareWarnViaTwin = "这是经额外中转「%[1]s」的节点，但分享出去的链接和原节点的一样，是直连出口服务器的，不经过「%[1]s」。想让别人经「%[1]s」连接，请把他加进「订阅」。"
 )
 
 type shareLink struct {
@@ -241,7 +244,14 @@ func (s *Server) handleNodeShare(w http.ResponseWriter, r *http.Request) {
 	}
 	links, warn := ShareLinks(rl, *spec, sec, n.Name)
 	var extra []string
-	if n.RelayID != nil {
+	switch {
+	case n.ViaTwin && n.RelayID != nil:
+		name := fmt.Sprintf("#%d", *n.RelayID)
+		if v, err := s.st.GetRelay(ctx, *n.RelayID); err == nil {
+			name = v.Name
+		}
+		extra = append(extra, fmt.Sprintf(shareWarnViaTwin, name))
+	case n.RelayID != nil:
 		extra = append(extra, shareWarnViaRelay)
 	}
 	if s.pendingDeployOf(r.Context(), rl) {

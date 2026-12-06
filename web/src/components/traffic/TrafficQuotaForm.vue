@@ -70,17 +70,19 @@ defineExpose({ problem })
     <div class="sy-tqf-grid">
       <div class="sy-tqf-field">
         <label class="sy-tqf-label" for="sy-tqf-quota">每月额度</label>
-        <a-input-number
-          id="sy-tqf-quota"
-          :value="model.quotaGb || null"
-          :min="0"
-          :max="1000000"
-          :precision="0"
-          placeholder="不限"
-          addon-after="GB"
-          class="w-full! max-w-[220px]"
-          @update:value="(v: any) => patch({ quotaGb: Math.max(0, Math.round(Number(v) || 0)) })"
-        />
+        <a-space-compact block class="max-w-[220px]">
+          <a-input-number
+            id="sy-tqf-quota"
+            :value="model.quotaGb || null"
+            :min="0"
+            :max="1000000"
+            :precision="0"
+            placeholder="不限"
+            class="flex-1 min-w-0"
+            @update:value="(v: any) => patch({ quotaGb: Math.max(0, Math.round(Number(v) || 0)) })"
+          />
+          <a-space-addon>GB</a-space-addon>
+        </a-space-compact>
         <div class="sy-tqf-help">
           留空或 0 = 不限（不提醒）
         </div>
@@ -120,24 +122,25 @@ defineExpose({ problem })
         </a-tag>
         <span v-if="!model.warnPercents.length" class="text-body-sm text-sy-faint">不提前提醒，只在用完时提醒</span>
         <template v-if="model.warnPercents.length < MAX_WARN_PERCENTS">
-          <a-input-number
-            v-model:value="adding"
-            size="small"
-            :min="1"
-            :max="99"
-            :precision="0"
-            placeholder="如 90"
-            addon-after="%"
-            class="w-[110px]!"
-            aria-label="新的提醒阈值（百分比）"
-            @press-enter="addThreshold"
-          />
-          <a-button size="small" :disabled="adding === null" @click="addThreshold">
-            <template #icon>
-              <PlusOutlined />
-            </template>
-            添加
-          </a-button>
+          <a-space-compact size="small">
+            <a-input-number
+              v-model:value="adding"
+              :min="1"
+              :max="99"
+              :precision="0"
+              placeholder="如 90"
+              class="w-[76px]!"
+              aria-label="新的提醒阈值（百分比）"
+              @press-enter="addThreshold"
+            />
+            <a-space-addon>%</a-space-addon>
+            <a-button :disabled="adding === null" @click="addThreshold">
+              <template #icon>
+                <PlusOutlined />
+              </template>
+              添加
+            </a-button>
+          </a-space-compact>
         </template>
       </div>
       <div v-if="addError" class="sy-tqf-help text-sy-bad!" role="alert">

@@ -29,6 +29,18 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 	kept := map[string]bool{}
 	hops := r.newHops()
 	for _, p := range r.allProxies() {
+		if p.NoDirect {
+			if q, chain, ok := hops.altWay(p, w); ok {
+				if m, ok := clashProxy(q, w); ok {
+					if chain {
+						m["dialer-proxy"] = hops.name(p.Via)
+					}
+					proxies = append(proxies, m)
+					kept[p.Name] = true
+				}
+			}
+			continue
+		}
 		q, chain, relayed := hops.way(p, w)
 		if m, ok := clashProxy(q, w); ok {
 			if chain {
@@ -36,6 +48,19 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 			}
 			proxies = append(proxies, m)
 			kept[p.Name] = true
+			for _, a := range alts(p) {
+				aq, chain, ok := hops.altWay(a, w)
+				if !ok {
+					continue
+				}
+				if m, ok := clashProxy(aq, w); ok {
+					if chain {
+						m["dialer-proxy"] = hops.name(a.Via)
+					}
+					proxies = append(proxies, m)
+					kept[a.Name] = true
+				}
+			}
 			if d, ok := twin(p); ok && relayed {
 				if m, ok := clashProxy(d, w); ok {
 					proxies = append(proxies, m)
@@ -63,6 +88,11 @@ func renderClash(r *resolved, w *warner) ([]byte, error) {
 		for _, p := range r.allProxies() {
 			if kept[p.Name] {
 				all = append(all, p.Name)
+			}
+			for _, a := range p.Alts {
+				if a.Name != "" && kept[a.Name] {
+					all = append(all, a.Name)
+				}
 			}
 			if kept[p.Twin] {
 				all = append(all, p.Twin)
@@ -311,10 +341,23 @@ func renderShadowrocket(r *resolved, w *warner) []byte {
 	usable := map[string]bool{}
 	v6 := false
 	for _, p := range r.allProxies() {
+		if p.NoDirect {
+			if q, ok := altFwd(p, w); ok && q.Link != "" {
+				usable[p.Name] = true
+				v6 = v6 || ipv6Server(q)
+			}
+			continue
+		}
 		if q, fwd := forwarded(p); q.Link != "" { // the nodes come from the links subscription
 			usable[p.Name] = true
 			v6 = v6 || ipv6Server(q)
 			viaWarn(p, w)
+			for _, a := range alts(p) {
+				if aq, ok := altFwd(a, w); ok && aq.Link != "" {
+					usable[a.Name] = true
+					v6 = v6 || ipv6Server(aq)
+				}
+			}
 			if d, ok := twin(p); ok && fwd && d.Link != "" {
 				usable[d.Name] = true
 				v6 = v6 || ipv6Server(d)
@@ -466,6 +509,15 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	var srv []string
 	kept := map[string]bool{}
 	for _, p := range r.allProxies() {
+		if p.NoDirect {
+			if q, ok := altFwd(p, w); ok {
+				if l, ok := quanxProxy(q, w); ok && !hasLineBreak(l) {
+					srv = append(srv, l)
+					kept[p.Name] = true
+				}
+			}
+			continue
+		}
 		q, fwd := forwarded(p)
 		if l, ok := quanxProxy(q, w); ok {
 			if hasLineBreak(l) {
@@ -475,6 +527,14 @@ func renderQuanX(r *resolved, w *warner) []byte {
 			srv = append(srv, l)
 			kept[p.Name] = true
 			viaWarn(p, w)
+			for _, a := range alts(p) {
+				if aq, ok := altFwd(a, w); ok {
+					if l, ok := quanxProxy(aq, w); ok && !hasLineBreak(l) {
+						srv = append(srv, l)
+						kept[a.Name] = true
+					}
+				}
+			}
 			if d, ok := twin(p); ok && fwd {
 				if l, ok := quanxProxy(d, w); ok && !hasLineBreak(l) {
 					srv = append(srv, l)
@@ -485,7 +545,7 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s — 由 Switchyard 生成\n", r.p.Name)
-	fmt.Fprintf(&b, "[general]\nserver_check_url = %s\nresource_parser_url =\n\n%s\n", r.testURL(), quanxDNS)
+	fmt.Fprintf(&b, "[general]\nserver_check_url=%s\n\n%s\n", quanxCheckURL(r.testURL()), quanxDNS)
 	b.WriteString("[policy]\n")
 	for _, g := range r.groups {
 		var mem []string
@@ -504,9 +564,10 @@ func renderQuanX(r *resolved, w *warner) []byte {
 		case "url-test":
 			fmt.Fprintf(&b, "url-latency-benchmark = %s, %s, check-interval=600, tolerance=50\n", g.Name, list)
 		case "fallback":
-			fmt.Fprintf(&b, "available = %s, %s, check-interval=600\n", g.Name, list)
+			// check-interval is a parameter of url-latency-benchmark only
+			fmt.Fprintf(&b, "available = %s, %s\n", g.Name, list)
 		case "load-balance":
-			fmt.Fprintf(&b, "round-robin = %s, %s, check-interval=600\n", g.Name, list)
+			fmt.Fprintf(&b, "round-robin = %s, %s\n", g.Name, list)
 		default:
 			fmt.Fprintf(&b, "static = %s, %s\n", g.Name, list)
 		}
@@ -521,6 +582,27 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	return []byte(b.String())
 }
 
+// quanxCheckDefault is the server check of a Quantumult X config whose test
+// URL cannot be used there.
+const quanxCheckDefault = "http://www.gstatic.com/generate_204"
+
+// quanxCheckURL is u as Quantumult X takes it for server_check_url: written
+// right after "=" (its sample writes the URL keys "key =value": a space after
+// "=" made it report "malformed server check URL"), and over plain HTTP like
+// every sample and public config (the app only sends a HEAD request and
+// waits for the 204; the generate_204 addresses answer on both). A URL that
+// is not a clean http(s) address becomes quanxCheckDefault.
+func quanxCheckURL(u string) string {
+	u = strings.TrimSpace(u)
+	if rest, ok := strings.CutPrefix(u, "https://"); ok {
+		u = "http://" + rest
+	}
+	if !strings.HasPrefix(u, "http://") || len(u) == len("http://") || strings.ContainsAny(u, " \t\r\n\x00,;#") {
+		return quanxCheckDefault
+	}
+	return u
+}
+
 // ---------------------------------------------------------------------------
 // links
 // ---------------------------------------------------------------------------
@@ -528,6 +610,12 @@ func renderQuanX(r *resolved, w *warner) []byte {
 func renderLinks(r *resolved, w *warner) []byte {
 	var lines []string
 	for _, x := range r.allProxies() {
+		if x.NoDirect {
+			if q, ok := altFwd(x, w); ok && q.Link != "" {
+				lines = append(lines, renameLink(q.Link, q.Name))
+			}
+			continue
+		}
 		p, fwd := forwarded(x)
 		if p.Link == "" {
 			w.proxy(p.Name, "这个节点没有通用分享链接，链接订阅里不包含它")
@@ -535,6 +623,11 @@ func renderLinks(r *resolved, w *warner) []byte {
 		}
 		viaWarn(x, w)
 		lines = append(lines, renameLink(p.Link, p.Name))
+		for _, a := range alts(x) {
+			if aq, ok := altFwd(a, w); ok && aq.Link != "" {
+				lines = append(lines, renameLink(aq.Link, aq.Name))
+			}
+		}
 		if d, ok := twin(x); ok && fwd && d.Link != "" {
 			lines = append(lines, renameLink(d.Link, d.Name))
 		}
@@ -644,9 +737,20 @@ func renderSingBox(r *resolved, w *warner) ([]byte, error) {
 		return true
 	}
 	for _, x := range r.allProxies() {
+		if x.NoDirect {
+			if q, chain, ok := hops.altWay(x, w); ok {
+				add(q, chain)
+			}
+			continue
+		}
 		p, chain, relayed := hops.way(x, w)
 		if !add(p, chain) {
 			continue
+		}
+		for _, a := range alts(x) {
+			if aq, chain, ok := hops.altWay(a, w); ok {
+				add(aq, chain)
+			}
 		}
 		if d, ok := twin(x); ok && relayed {
 			add(d, false)

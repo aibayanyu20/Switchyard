@@ -141,3 +141,89 @@ func TestQuanXReorderWarning(t *testing.T) {
 		}
 	}
 }
+
+// TestQuanXGeneral pins the [general] block: Quantumult X rejected
+// "server_check_url = https://…" ("malformed server check URL"); its sample
+// writes the URL keys right after "=" and every config checks over http.
+func TestQuanXGeneral(t *testing.T) {
+	for _, c := range []struct{ test, want string }{
+		{"", "http://www.gstatic.com/generate_204"},
+		{"https://cp.cloudflare.com/generate_204", "http://cp.cloudflare.com/generate_204"},
+		{"http://www.qualcomm.cn/generate_204", "http://www.qualcomm.cn/generate_204"},
+		{"https://", "http://www.gstatic.com/generate_204"},
+		{"https://a.example/x, y", "http://www.gstatic.com/generate_204"},
+		{"ftp://a.example/", "http://www.gstatic.com/generate_204"},
+	} {
+		p := testProfile()
+		p.TestURL = c.test
+		body, _, _, err := Render(p, TargetQuanX)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, s, ok := strings.Cut(string(body), "[general]\n")
+		if !ok {
+			t.Fatalf("no [general]:\n%s", body)
+		}
+		gen, _, _ := strings.Cut(s, "\n[")
+		if want := "server_check_url=" + c.want + "\n"; gen != want {
+			t.Fatalf("test URL %q: [general] = %q, want %q", c.test, gen, want)
+		}
+	}
+}
+
+// TestQuanXShape checks every line of a whole config against the forms of the
+// app's sample.conf: comments, section headers, "key=value" in [general]
+// (no spaces around "=", no empty values), "key = value" directives in [dns]
+// and [policy], and only url-latency-benchmark carries check-interval.
+func TestQuanXShape(t *testing.T) {
+	body, _, _, err := Render(groupsProfile(), TargetQuanX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	general := regexp.MustCompile(`^[a-z_]+=\S`)
+	section := regexp.MustCompile(`^\[[a-z_]+\]$`)
+	directive := regexp.MustCompile(`^[a-z0-9-]+ = \S`)
+	policy := regexp.MustCompile(`^(static|available|round-robin|url-latency-benchmark) = [^,]+, \S`)
+	sections := []string{}
+	cur := ""
+	for i, l := range strings.Split(string(body), "\n") {
+		switch {
+		case l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, ";"):
+			continue
+		case section.MatchString(l):
+			cur = l
+			sections = append(sections, l)
+			continue
+		}
+		bad := false
+		switch cur {
+		case "":
+			bad = true
+		case "[general]":
+			bad = !general.MatchString(l)
+		case "[dns]":
+			bad = !directive.MatchString(l)
+		case "[policy]":
+			bad = !policy.MatchString(l) ||
+				strings.Contains(l, "check-interval") != strings.HasPrefix(l, "url-latency-benchmark")
+		case "[server_local]":
+			bad = !regexp.MustCompile(`^(shadowsocks|vmess|vless|trojan|http|socks5)=\S+, .*, tag=\S`).MatchString(l)
+		case "[filter_remote]":
+			bad = !regexp.MustCompile(`^https?://\S+, tag=[^,]+, force-policy=[^,]+, `).MatchString(l) || !strings.HasSuffix(l, "enabled=true")
+		case "[filter_local]":
+			bad = !regexp.MustCompile(`^[A-Za-z0-9-]+,`).MatchString(l)
+		default:
+			bad = true // the other sections stay empty
+		}
+		if bad {
+			t.Errorf("line %d in %s: %q", i+1, cur, l)
+		}
+	}
+	want := "[general] [dns] [policy] [server_remote] [filter_remote] [filter_local] [server_local] [rewrite_remote] [rewrite_local] [mitm]"
+	if got := strings.Join(sections, " "); got != want {
+		t.Fatalf("sections %s, want %s", got, want)
+	}
+	if t.Failed() {
+		t.Logf("%s", body)
+	}
+}

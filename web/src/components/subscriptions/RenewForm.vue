@@ -47,12 +47,20 @@ defineExpose({ submit, saving, valid })
   <a-form layout="vertical" @submit.prevent="submit">
     <a-form-item label="延长有效期" :extra="subscriber?.expiresAt ? '从到期日（已过期则从今天）往后算' : '现在是长期有效；填了就会从今天起算到期日'">
       <div class="flex flex-wrap gap-2 items-center">
-        <a-input-number v-model:value="form.days" :min="0" :max="3650" :precision="0" placeholder="不延长" class="w-[140px]!" addon-after="天" />
+        <a-space-compact class="w-[160px]">
+          <a-input-number v-model:value="form.days" :min="0" :max="3650" :precision="0" placeholder="不延长" class="flex-1 min-w-0" />
+          <a-space-addon>天</a-space-addon>
+        </a-space-compact>
         <a-segmented size="small" :value="form.days ?? 0" :options="dayOptions" @change="(v: unknown) => (form.days = Number(v))" />
       </div>
     </a-form-item>
     <a-form-item label="增加流量" :extra="subscriber?.quotaBytes ? '加到本期额度上' : '现在不限量，不用加'">
-      <a-input-number v-model:value="form.addGb" :min="0" :max="100000" placeholder="不加" class="w-[140px]!" addon-after="GB" :disabled="!subscriber?.quotaBytes" />
+      <a-space-compact class="w-[160px]">
+        <a-input-number v-model:value="form.addGb" :min="0" :max="100000" placeholder="不加" class="flex-1 min-w-0" :disabled="!subscriber?.quotaBytes" />
+        <a-space-addon :disabled="!subscriber?.quotaBytes">
+          GB
+        </a-space-addon>
+      </a-space-compact>
     </a-form-item>
     <a-form-item class="mb-0!">
       <a-checkbox v-model:checked="form.resetUsage">

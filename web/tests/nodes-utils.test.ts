@@ -1,7 +1,7 @@
 import type { Node } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { defaultImportSource, detectImportInput, fastestNode, formatBytes, groupNodesBySource, importErrorKind, importKindLabel, isHttpProxyLink, nodeRouteChip, orderTwins, preferredNodeRef, protocolCounts, sourceLabel, urlHost, usageSummary } from '../src/components/nodes/nodeUtils.ts'
+import { defaultImportSource, detectImportInput, fastestNode, formatBytes, groupNodesBySource, importErrorKind, importKindLabel, isHttpProxyLink, isTwin, nodeRouteChip, orderTwins, preferredNodeRef, protocolCounts, sourceLabel, urlHost, usageSummary } from '../src/components/nodes/nodeUtils.ts'
 
 function n(id: number, latencyMs: number | null, enabled = true, protocol = 'vless'): Node {
   return { id, name: `n${id}`, source: '', protocol, server: 'x', port: 1, transport: '', security: '', outbound: {}, shareLink: '', enabled, latencyMs, latencyAt: null, createdAt: '', updatedAt: '' }
@@ -131,4 +131,27 @@ test('nodeRouteChip: 经 X / 直连 with a one-line explanation, nothing for pla
   assert.equal(nodeRouteChip({ relayId: 3 }, '台湾节点')?.title, '经 台湾节点：先连 台湾节点，再由它连到这个节点')
   assert.equal(nodeRouteChip({ relayId: 3, serverId: 7 })?.text, '经 #3')
   assert.deepEqual(nodeRouteChip({ relayId: null, serverId: 7, directTwin: true }), { kind: 'direct', text: '直连', title: '直连：从这里直接连这台服务器，不经过中转' })
+})
+
+test('v0.31 orderTwins: the node, its 「· 经 X」 nodes, then its 直连 node, each once', () => {
+  const g = (id: number, key: string, kind: '' | 'direct' | 'via' = '', serverId: number | null = 7) => ({ id, serverId, serverInbound: key, directTwin: kind === 'direct', viaTwin: kind === 'via' })
+  // 直连 twin created before the variants (lower id); variants by id
+  const list = [g(1, 'a'), g(2, 'b'), g(3, 'a', 'direct'), g(12, 'a', 'via'), g(10, 'a', 'via'), g(4, 'b', 'via'), g(9, '', '', null)]
+  assert.deepEqual(orderTwins(list).map(x => x.id), [1, 10, 12, 3, 2, 4, 9])
+  // a variant whose node is filtered out stays where it is
+  assert.deepEqual(orderTwins([g(10, 'a', 'via'), g(2, 'b'), g(3, 'a', 'direct')]).map(x => x.id), [10, 2, 3])
+  // two non-twin rows of one key (should not happen): the twins still come once
+  assert.deepEqual(orderTwins([g(1, 'a'), g(5, 'a'), g(3, 'a', 'direct'), g(10, 'a', 'via')]).map(x => x.id), [1, 10, 3, 5])
+  assert.equal(isTwin({ viaTwin: true }), true)
+  assert.equal(isTwin({ directTwin: true }), true)
+  assert.equal(isTwin({}), false)
+})
+
+test('v0.31 nodeRouteChip: a 「· 经 X」 node says it is an extra relay, for manual choice', () => {
+  assert.deepEqual(nodeRouteChip({ relayId: 4, serverId: 7, viaTwin: true }, '丽萨美国'), {
+    kind: 'via',
+    text: '经 丽萨美国',
+    title: '经 丽萨美国（额外中转）：先连 丽萨美国，再由它转到这台服务器；只在手动选择时使用',
+  })
+  assert.equal(nodeRouteChip({ relayId: 4, serverId: 7, viaTwin: true })?.text, '经 #4')
 })

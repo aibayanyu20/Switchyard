@@ -8,6 +8,7 @@ import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { nodesViaRelay } from '@/utils/relay'
+import { viaUsersOf, viaUsersText } from '@/utils/servers'
 import { sshViaUsers } from '@/utils/sshVia'
 import RelayJobPanel from './RelayJobPanel.vue'
 
@@ -35,11 +36,14 @@ watch(open, (v) => {
   error.value = null
 })
 
-const chained = computed(() => (props.relay ? nodesViaRelay(nodesStore.nodes, props.relay.id) : []))
-const count = computed(() => Math.max(chained.value.length, props.relay?.nodeCount ?? 0))
+// only imported nodes can be made direct; nodes of 我的服务器 follow their server's 「经过哪台中转」
+const chained = computed(() => (props.relay ? nodesViaRelay(nodesStore.nodes, props.relay.id).filter(n => !n.serverId) : []))
+const count = computed(() => (nodesStore.loaded ? chained.value.length : Math.max(chained.value.length, props.relay?.nodeCount ?? 0)))
+/** exits that go through this one (v0.31: also as an 额外中转): the panel refuses the delete */
+const viaUsers = computed(() => viaUsersText(props.relay ? viaUsersOf(relaysStore.relays, props.relay.id) : { primary: [], extra: [] }))
 /** servers logged in to through this one: the panel refuses the delete */
 const sshUsers = computed(() => (props.relay ? sshViaUsers(relaysStore.relays, props.relay.id) : []))
-const canDelete = computed(() => !sshUsers.value.length && (count.value === 0 || choice.value === 'detach'))
+const canDelete = computed(() => !sshUsers.value.length && !viaUsers.value && (count.value === 0 || choice.value === 'detach'))
 
 async function confirm() {
   const r = props.relay
@@ -78,6 +82,7 @@ async function confirm() {
     <template v-if="relay">
       <div v-if="!started" class="grid gap-4">
         <a-alert v-if="sshUsers.length" type="warning" show-icon :title="`「${sshUsers.join('、')}」正经由这台服务器连接`" description="请先在它们的「编辑登录信息」里修改「连接方式」，再删除这台。" />
+        <a-alert v-if="viaUsers" type="warning" show-icon :title="viaUsers" description="请先在这些服务器的「经过哪台中转」里改掉或去掉它，再删除这台。" />
         <template v-if="count > 0">
           <div class="text-body-sm">
             还有 <b>{{ count }}</b> 个节点经由这台中转机：
@@ -106,7 +111,7 @@ async function confirm() {
         <div v-else-if="relay.deployedAt" class="text-body-sm color-ant-warning -mt-2">
           不卸载的话，中转服务会继续在服务器上运行。
         </div>
-        <a-alert v-if="error && !sshUsers.length" type="error" show-icon :title="error.error">
+        <a-alert v-if="error && !sshUsers.length && !viaUsers" type="error" show-icon :title="error.error">
           <template v-if="error.code === 'relay_referenced'" #description>
             有设备、规则或设置直接把这台中转机当作出口，请先改掉它们，例如
             <router-link :to="{ name: 'rules' }" @click="open = false">

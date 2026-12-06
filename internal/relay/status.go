@@ -24,7 +24,7 @@ import (
 // background cat watches it) or its stdout does (SIGPIPE): the SSH session
 // ended. A line:
 //
-//	cpu=12.5 mt=33101234176 ma=25156608000 dt=105088483328 du=7944916992 rx=123 tx=456 up=527571 l1=0.08 os=ubuntu ar=x86_64
+//	cpu=12.5 mt=33101234176 ma=25156608000 dt=105088483328 du=7944916992 rx=123 tx=456 up=527571 l1=0.08 l5=0.04 l15=0.01 os=ubuntu ar=x86_64
 //
 // A system without /proc/stat prints "err=notlinux" and exits 3.
 const StatusScript = `P=${SY_PROC:-/proc}
@@ -40,7 +40,7 @@ mem() { awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2;h=1}/^MemFree:/{f=$2}/^Buff
 dsk() { df -P -k / 2>/dev/null | awk 'NR==2{printf "dt=%.0f du=%.0f",$2*1024,$3*1024}'; }
 net() { awk 'NR>2{sub(/^[ \t]+/,"");i=index($0,":");if(!i)next;n=substr($0,1,i-1);if(n=="lo"||n~/^(docker|veth|br-|virbr|tun|sy-)/)next;split(substr($0,i+1),a);r+=a[1];t+=a[9]}END{printf "rx=%.0f tx=%.0f",r,t}' "$P/net/dev" 2>/dev/null; }
 upt() { awk '{printf "up=%.0f",$1}' "$P/uptime" 2>/dev/null; }
-ld() { awk '{printf "l1=%s",$1}' "$P/loadavg" 2>/dev/null; }
+ld() { awk '{printf "l1=%s l5=%s l15=%s",$1,$2,$3}' "$P/loadavg" 2>/dev/null; }
 O=$(. /etc/os-release 2>/dev/null; printf '%s' "$ID" | tr -cd 'a-zA-Z0-9._-')
 M=$(uname -m 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
 A=$(cpu)
@@ -64,8 +64,10 @@ type StatusSample struct {
 	RX, TX    int64 // since boot, all real interfaces
 	Uptime    int64
 	Load1     float64
-	OS        string // os_id of /etc/os-release, "" = unknown
-	Arch      string // amd64, arm64, else uname -m
+	Load5     float64 // v0.31
+	Load15    float64 // v0.31
+	OS        string  // os_id of /etc/os-release, "" = unknown
+	Arch      string  // amd64, arm64, else uname -m
 }
 
 // ErrStatusNotLinux: the server has no /proc (StatusScript printed err=notlinux).
@@ -116,6 +118,10 @@ func ParseStatusLine(line string) (StatusSample, bool) {
 			s.Uptime = n
 		case "l1":
 			s.Load1 = x
+		case "l5":
+			s.Load5 = x
+		case "l15":
+			s.Load15 = x
 		default:
 			continue
 		}

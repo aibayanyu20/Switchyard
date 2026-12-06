@@ -25,7 +25,7 @@ const (
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
 	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, sub_port, sub_key, sub_hash, sub_dests, sub_fwd, port_range, keep_direct`
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, sub_port, sub_key, sub_hash, sub_dests, sub_fwd, port_range, keep_direct, via_extra`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -70,11 +70,12 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 		info, nat, subDests string
 		subFwd              string
 		keepDirect          int
+		viaExtra            string
 	)
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
 		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
-		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat, &sshVia, &r.SubPort, &r.SubKey, &r.SubHash, &subDests, &subFwd, &r.PortRange, &keepDirect); err != nil {
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat, &sshVia, &r.SubPort, &r.SubKey, &r.SubHash, &subDests, &subFwd, &r.PortRange, &keepDirect, &viaExtra); err != nil {
 		return r, err
 	}
 	if info != "" {
@@ -86,6 +87,15 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 	if inbounds != "" {
 		if err := json.Unmarshal([]byte(inbounds), &r.Inbounds); err != nil {
 			return r, fmt.Errorf("relay %d: inbounds: %w", r.ID, err)
+		}
+	}
+	r.ViaExtraIDs = []int64{}
+	if viaExtra != "" {
+		if err := json.Unmarshal([]byte(viaExtra), &r.ViaExtraIDs); err != nil {
+			return r, fmt.Errorf("relay %d: via_extra: %w", r.ID, err)
+		}
+		if r.ViaExtraIDs == nil {
+			r.ViaExtraIDs = []int64{}
 		}
 	}
 	r.NATPorts = []model.NATPort{}
@@ -215,13 +225,13 @@ func (s *Store) createRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		res, err := tx.ExecContext(ctx, `INSERT INTO relays (name, host, ssh_port, ssh_user, auth_type, credentials,
 			host_key_fp, server_address, protocol, method, listen_port, psk, status, status_message, arch, os,
 			singbox_version, deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, port_range, keep_direct)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, port_range, keep_direct, via_extra)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.Name, r.Host, r.SSHPort, r.SSHUser, string(r.AuthType), creds, r.HostKeyFingerprint, r.ServerAddress,
 			r.Protocol, r.Method, r.ListenPort, r.Key, string(r.Status), r.StatusMessage, r.Arch, r.OS,
 			r.SingBoxVersion, optTime(r.DeployedAt), optTime(r.LastCheckAt), delay, b2i(r.Enabled), t, t,
 			b2i(r.RoleRelay), inb, blobArg(r.InboundSecrets), relayArg(r.ViaRelayID), b2i(r.FirewallAuto),
-			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info), r.ExitDNS, natJSON(r.NATPorts), relayArg(r.SSHViaID), r.PortRange, b2i(r.KeepDirect))
+			b2i(r.ExitAllowPrivate), r.DeployedHash, infoJSON(r.Info), r.ExitDNS, natJSON(r.NATPorts), relayArg(r.SSHViaID), r.PortRange, b2i(r.KeepDirect), idsJSON(r.ViaExtraIDs))
 		if err != nil {
 			return mapRelayFK(mapRelayUnique(err, r.Name), r.ViaRelayID)
 		}
@@ -245,9 +255,9 @@ func (s *Store) updateRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		// Only guard host uniqueness when the SSH endpoint actually changes:
 		// pre-v0.9 databases may already hold rows sharing host:ssh_port, and
 		// those must stay editable (rename / enable / credential saves).
-		var oldHost string
+		var oldHost, oldName string
 		var oldPort int
-		if err := tx.QueryRowContext(ctx, `SELECT host, ssh_port FROM relays WHERE id=?`, r.ID).Scan(&oldHost, &oldPort); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT host, ssh_port, name FROM relays WHERE id=?`, r.ID).Scan(&oldHost, &oldPort, &oldName); errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: 中转机 %d", ErrNotFound, r.ID)
 		} else if err != nil {
 			return err
@@ -267,10 +277,55 @@ func (s *Store) updateRelay(ctx context.Context, r model.Relay) (model.Relay, er
 		if c, _ := res.RowsAffected(); c == 0 {
 			return fmt.Errorf("%w: 中转机 %d", ErrNotFound, r.ID)
 		}
+		if oldName != r.Name {
+			// the relay variants "… · 经 <name>" of the exits that list it
+			// as an extra relay follow the new name
+			if err := syncViaUsersTx(ctx, tx, r.ID); err != nil {
+				return err
+			}
+		}
 		result, err = getRelayQ(ctx, tx, r.ID)
 		return err
 	})
 	return result, err
+}
+
+// syncViaUsersTx syncs the twins (syncTwinsTx) of every server that has
+// relay id among its extra relays.
+func syncViaUsersTx(ctx context.Context, tx *sql.Tx, id int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM relays
+		WHERE EXISTS (SELECT 1 FROM json_each(relays.via_extra) WHERE value=?) ORDER BY id`, id)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var eid int64
+		if err := rows.Scan(&eid); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, eid)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, eid := range ids {
+		if _, _, err := syncTwinsTx(ctx, tx, eid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// idsJSON is a list of ids as stored in a JSON column ("[]" for none).
+func idsJSON(ids []int64) string {
+	if len(ids) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(ids)
+	return string(b)
 }
 
 // SetRelaySub stores the 订阅中转 of relay id (port 0 = not deployed).
@@ -443,20 +498,25 @@ func relayRefParts(ctx context.Context, tx *sql.Tx, id int64) ([]string, error) 
 	if inGlobal {
 		parts = append(parts, "「全局规则」")
 	}
-	vrows, err := tx.QueryContext(ctx, `SELECT name, via_relay_id IS ?1, ssh_via_id IS ?1 FROM relays
-		WHERE (via_relay_id=?1 OR ssh_via_id=?1) AND id<>?1 ORDER BY id`, id)
+	vrows, err := tx.QueryContext(ctx, `SELECT name, via_relay_id IS ?1, ssh_via_id IS ?1,
+		EXISTS (SELECT 1 FROM json_each(relays.via_extra) WHERE value=?1) FROM relays
+		WHERE (via_relay_id=?1 OR ssh_via_id=?1 OR EXISTS (SELECT 1 FROM json_each(relays.via_extra) WHERE value=?1))
+		AND id<>?1 ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
 	for vrows.Next() {
 		var nm string
-		var traffic, login bool
-		if err := vrows.Scan(&nm, &traffic, &login); err != nil {
+		var traffic, login, extra bool
+		if err := vrows.Scan(&nm, &traffic, &login, &extra); err != nil {
 			vrows.Close()
 			return nil, err
 		}
 		if traffic {
 			parts = append(parts, "「服务器 "+nm+" 的中转入口」")
+		}
+		if extra {
+			parts = append(parts, "「服务器 "+nm+" 的额外中转」")
 		}
 		if login {
 			parts = append(parts, "「服务器 "+nm+" 的连接方式」")
@@ -554,7 +614,9 @@ func (s *Store) deleteRelay(ctx context.Context, id int64, detach bool) error {
 			if !detach {
 				return fmt.Errorf("%w: 仍有 %d 个节点经由此中转机：%s", ErrConflict, len(names), strings.Join(names, ", "))
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=NULL WHERE relay_id=?`, id); err != nil {
+			// only nodes of the user's own: the generated nodes of an exit
+			// (its relay routes) are never quietly made direct
+			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=NULL WHERE relay_id=? AND server_id IS NULL`, id); err != nil {
 				return err
 			}
 		}

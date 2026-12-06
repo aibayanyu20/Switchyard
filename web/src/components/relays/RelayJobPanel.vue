@@ -76,6 +76,8 @@ let pending: { listenPort?: number, binarySource?: RelayBinarySource, regenerate
 const retest = ref<RelayTestResponse | null>(null)
 const retesting = ref(false)
 let reportedId = ''
+/** the kind of the job shown (an attached job may not be props.kind): 重试 repeats it, never the other one */
+const runKind = computed<'deploy' | 'uninstall'>(() => (job.value?.kind === 'deploy' || job.value?.kind === 'uninstall' ? job.value.kind : props.kind))
 
 async function start(opts: { listenPort?: number, binarySource?: RelayBinarySource, regenerate?: boolean } = {}) {
   pending = opts
@@ -84,7 +86,7 @@ async function start(opts: { listenPort?: number, binarySource?: RelayBinarySour
   starting.value = true
   try {
     const credentials = held.value ?? undefined
-    const res = props.kind === 'deploy'
+    const res = runKind.value === 'deploy'
       ? await relaysApi.deploy(props.relay.id, { credentials, binarySource: opts.binarySource ?? 'auto', ...(opts.listenPort !== undefined ? { listenPort: opts.listenPort } : {}), ...(opts.regenerate ? { regenerate: true } : {}), ...(props.adoptLegacy ? { adoptLegacy: true } : {}) })
       : await relaysApi.uninstall(props.relay.id, { credentials, removeRecord: props.removeRecord, detach: props.detach })
     promptOpen.value = false
@@ -202,7 +204,7 @@ const port = computed(() => deployResult.value?.listenPort || relaysStore.byId(p
 const succeeded = computed(() => job.value?.status === 'succeeded')
 /** installed but not reachable from here: one combined alert (no separate error alert) */
 const unreachableOnly = computed(() => code.value === 'unreachable_port' || code.value === 'chain_unreachable')
-const showSecurityGroup = computed(() => props.kind === 'deploy' && finished.value && (succeeded.value || code.value === 'unreachable_port' || code.value === 'chain_unreachable'))
+const showSecurityGroup = computed(() => runKind.value === 'deploy' && finished.value && (succeeded.value || code.value === 'unreachable_port' || code.value === 'chain_unreachable'))
 const retestOk = computed(() => !!retest.value?.tcp.ok || (props.exit && !!(retest.value as { inbounds?: { delayMs: number }[] } | null)?.inbounds?.some(i => i.delayMs >= 0)))
 const reachable = computed(() => (succeeded.value && (props.exit ? serverDeployUsable(deployResult.value) : deployResult.value?.tcpOk !== false)) || retestOk.value)
 const nat = computed(() => isNat(relaysStore.byId(props.relay.id) ?? props.relay))
@@ -278,13 +280,14 @@ defineExpose({ start, running })
         请先在「编辑」里重新信任服务器指纹。
       </div>
     </RelayErrorAlert>
-    <div v-if="!job && !startError && !starting && !expired && !promptOpen" class="flex justify-center py-4">
+    <div v-if="!job && !currentJobId && !startError && !starting && !expired && !promptOpen" class="flex justify-center py-4">
       <a-button type="primary" @click="start()">
-        {{ kind === 'deploy' ? '开始部署' : '开始卸载' }}
+        {{ runKind === 'deploy' ? '开始部署' : '开始卸载' }}
       </a-button>
     </div>
     <a-spin v-if="starting && !job" class="py-4" />
-    <DeployProgress v-if="job || expired" :job="job" :expired="expired" :canceling="canceling" @cancel="doCancel" />
+    <!-- an attached job (jobId) shows its skeleton until the first poll answers -->
+    <DeployProgress v-if="job || expired || currentJobId" :job="job" :expired="expired" :canceling="canceling" @cancel="doCancel" />
 
     <template v-if="finished && failed">
       <RelayErrorAlert v-if="!unreachableOnly" :code="code" :error="job?.error || (job?.status === 'canceled' ? '已取消' : '失败')" :hint="job?.hint" :via="!!relay.sshViaId" :self-id="relay.id" :retrusting="retrusting" @retrust="retrust" />
@@ -365,7 +368,7 @@ defineExpose({ start, running })
         </span>
       </div>
     </template>
-    <div v-if="kind === 'uninstall' && succeeded" class="flex items-center gap-2 text-body-sm">
+    <div v-if="runKind === 'uninstall' && succeeded" class="flex items-center gap-2 text-body-sm">
       <CheckCircleFilled class="color-ant-success" />
       <span>{{ removeRecord ? `已从服务器卸载，并删除了这条${exit ? '服务器' : '中转机'}记录${exit ? '和它生成的节点' : ''}` : '已从服务器卸载' }}</span>
     </div>
@@ -373,7 +376,7 @@ defineExpose({ start, running })
     <CredentialsInline
       v-if="promptOpen"
       :relay="relay"
-      :action="promptFor === 'retrust' ? '连接' : kind === 'deploy' ? '部署' : '卸载'"
+      :action="promptFor === 'retrust' ? '连接' : runKind === 'deploy' ? '部署' : '卸载'"
       :loading="starting || retrusting"
       :error="promptError"
       @submit="onPrompt"

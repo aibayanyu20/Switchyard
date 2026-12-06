@@ -43,6 +43,14 @@ export function serverRoleChips(r: Pick<Relay, 'roleRelay' | 'inbounds'>): strin
   return out
 }
 
+/** v0.31 the one role chip of a 我的服务器 card / table row: 「出口 · 2 个协议」, 「出口+中转 · 2 个协议」, 「中转」 */
+export function serverRoleChip(r: Pick<Relay, 'roleRelay' | 'inbounds'>): string {
+  const n = r.inbounds?.length ?? 0
+  if (!n)
+    return '中转'
+  return `${hasRelayRole(r) ? '出口+中转' : '出口'} · ${n} 个协议`
+}
+
 // ---- L4 / ports (mirrors relay.L4Of / ServerPorts / fmtPorts) ----
 
 export function l4Of(protocol: ServerProtocol | string): { tcp: boolean, udp: boolean } {
@@ -423,6 +431,10 @@ export function serverErrorHelp(code: string | null | undefined): string {
       return '服务器密钥丢失（可能换过数据目录或加密密钥）。点「重新生成密钥并部署」即可，已生成的节点会自动更新，但之前分享出去的链接会失效。'
     case 'not_relay':
       return '这台服务器没有开启中转功能。'
+    case 'direct_twin_in_use':
+      return '直连节点还在被使用，请先改成对应的原节点。'
+    case 'via_twin_in_use':
+      return '经这台中转的节点还在被设备、规则或规则方案使用，请先把它们改成对应的原节点，再去掉这条中转。'
     default:
       return ''
   }
@@ -547,4 +559,100 @@ export function keepDirectHint(s: Pick<Relay, 'keepDirect'>): string {
   if (s.keepDirect ?? true)
     return '除了经由中转的节点，「节点」页和订阅里都再给一个直接连这台服务器的节点，名字后面带「直连」。在不需要中转的地方可以手动选它；自动选择仍然只用经由中转的节点。改了立即生效，不用重新部署（订阅用户更新订阅即可）。'
   return '只有经由中转的节点。打开后，「节点」页和订阅里会再给一个直接连这台服务器的节点（名字后面带「直连」），在不需要中转的地方可以手动选它。'
+}
+
+// ---- v0.31 额外中转 (one exit through several relays) ----
+
+/** mirrors the API limit on viaExtraIds */
+export const MAX_VIA_EXTRAS = 8
+
+/** the text under 「也经过这些中转」 on the server page */
+export const VIA_EXTRA_HINT = '每加一台中转，「节点」页和订阅里就多一组名字后面带「· 经 它的名字」的节点，可以手动选。自动选择、整台服务器仍然只用主中转。经过 Switchyard 上网的设备立即生效；订阅要等那台中转自动重新部署一次（保存了 SSH 凭据会自动进行），然后更新订阅。出口服务器的安全组如果只放行了主中转的 IP，也要放行新中转的 IP。'
+
+export function viaExtraHint(): string {
+  return VIA_EXTRA_HINT
+}
+
+/** The chip of an exit behind relays: 「经由 台湾节点」 / 「经由 台湾节点，另有 丽萨美国」; '' = direct. */
+export function viaRelaysLabel(s: Pick<Relay, 'viaRelayName'> & Partial<Pick<Relay, 'viaRelayId' | 'viaExtras'>>): string {
+  const primary = s.viaRelayName || (s.viaRelayId ? `#${s.viaRelayId}` : '')
+  if (!primary)
+    return ''
+  const extras = (s.viaExtras ?? []).map(x => x.name || `#${x.id}`)
+  return extras.length ? `经由 ${primary}，另有 ${extras.join('、')}` : `经由 ${primary}`
+}
+
+type ViaExit = Pick<Relay, 'id'> & Partial<Pick<Relay, 'viaRelayId' | 'viaExtraIds'>>
+type ViaCandidate = Pick<Relay, 'id' | 'roleRelay' | 'inbounds'>
+
+/** Servers exit s can go through: the ones with the relay role, except s itself. */
+export function viaCandidates<R extends ViaCandidate>(s: Pick<Relay, 'id'>, relays: readonly R[]): R[] {
+  return relays.filter(r => r.id !== s.id && hasRelayRole(r))
+}
+
+/** Relays that can still become an 额外中转 of s (none without a primary, or at MAX_VIA_EXTRAS). */
+export function extraRelayChoices<R extends ViaCandidate>(s: ViaExit, relays: readonly R[]): R[] {
+  const extras = s.viaExtraIds ?? []
+  if (!s.viaRelayId || extras.length >= MAX_VIA_EXTRAS)
+    return []
+  return viaCandidates(s, relays).filter(r => r.id !== s.viaRelayId && !extras.includes(r.id))
+}
+
+/**
+ * Options of the primary 「经过哪台中转」 select. The current extras are listed too: choosing one
+ * swaps it with the primary (the API keeps every node id on its route). 「不经过中转」 is disabled
+ * while extras exist.
+ */
+export function primaryViaOptions<R extends ViaCandidate & Pick<Relay, 'name'>>(
+  s: ViaExit,
+  relays: readonly R[],
+  pill: (r: R) => string,
+): { value: number, label: string, disabled?: boolean, title?: string }[] {
+  const extras = s.viaExtraIds ?? []
+  const direct = extras.length
+    ? { value: 0, label: '不经过中转（直接连接）', disabled: true, title: '先去掉下面的额外中转' }
+    : { value: 0, label: '不经过中转（直接连接）' }
+  return [direct, ...viaCandidates(s, relays).map(r => ({
+    value: r.id,
+    label: extras.includes(r.id) ? `${r.name}（额外中转，选它会和主中转互换）` : `${r.name}（${pill(r)}）`,
+  }))]
+}
+
+/** PUT body that appends relay id to the extras of s. */
+export function addExtraBody(s: ViaExit, id: number): { viaExtraIds: number[] } {
+  const list = s.viaExtraIds ?? []
+  return { viaExtraIds: list.includes(id) ? [...list] : [...list, id] }
+}
+
+/** PUT body that drops relay id from the extras of s. */
+export function removeExtraBody(s: ViaExit, id: number): { viaExtraIds: number[] } {
+  return { viaExtraIds: (s.viaExtraIds ?? []).filter(x => x !== id) }
+}
+
+/**
+ * 新增节点 › 多加一条中转线路: the body that makes exit s go through relay id as well.
+ * Without a primary yet the relay becomes the primary (「经过哪台中转」).
+ */
+export function relayRouteBody(s: ViaExit, id: number): { viaRelayId: number } | { viaExtraIds: number[] } {
+  return s.viaRelayId ? addExtraBody(s, id) : { viaRelayId: id }
+}
+
+/** Exits that go through server id: as their primary relay, and as an 额外中转 (names, sorted). */
+export function viaUsersOf(relays: readonly (Pick<Relay, 'id' | 'name'> & Partial<Pick<Relay, 'viaRelayId' | 'viaExtraIds'>>)[], id: number): { primary: string[], extra: string[] } {
+  const others = relays.filter(r => r.id !== id)
+  const sort = (l: string[]) => l.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  return {
+    primary: sort(others.filter(r => r.viaRelayId === id).map(r => r.name)),
+    extra: sort(others.filter(r => (r.viaExtraIds ?? []).includes(id)).map(r => r.name)),
+  }
+}
+
+/** 「服务器 A 经过它中转；服务器 B 把它当作额外中转」 ('' = none) */
+export function viaUsersText(u: { primary: readonly string[], extra: readonly string[] }): string {
+  const out: string[] = []
+  if (u.primary.length)
+    out.push(`服务器「${u.primary.join('」「')}」经过它中转`)
+  if (u.extra.length)
+    out.push(`服务器「${u.extra.join('」「')}」把它当作额外中转`)
+  return out.join('；')
 }

@@ -225,28 +225,40 @@ export function groupNodesBySource<T extends Pick<Node, 'source' | 'latencyMs' |
     })
 }
 
-type TwinKey = Pick<Node, 'id' | 'serverId' | 'serverInbound' | 'directTwin'>
+type TwinKey = Pick<Node, 'id' | 'serverId' | 'serverInbound' | 'directTwin'> & Partial<Pick<Node, 'viaTwin'>>
 
 const twinKey = (n: TwinKey) => `${n.serverId}/${n.serverInbound ?? ''}`
 
+/** v0.30 直连 twin or v0.31 额外中转 node: generated next to a node, chosen by hand only. */
+export const isTwin = (n: Partial<Pick<Node, 'directTwin' | 'viaTwin'>>): boolean => !!(n.directTwin || n.viaTwin)
+
 /**
- * v0.30: each 直连 twin right after its node (the one behind the relay), the rest in the
- * given order. A twin whose node is not in the list stays where it is.
+ * The node behind the primary relay and its twins in this order: the node, its 「· 经 X」 nodes
+ * (v0.31 额外中转, by id), its 「· 直连」 node (v0.30); the rest in the given order. Twins whose
+ * node is not in the list stay where they are.
  */
 export function orderTwins<T extends TwinKey>(nodes: readonly T[]): T[] {
-  const sources = new Set(nodes.filter(n => n.serverId && !n.directTwin).map(twinKey))
-  const twins = new Map<string, T[]>()
+  const sources = new Set(nodes.filter(n => n.serverId && !isTwin(n)).map(twinKey))
+  const follows = (n: T) => !!n.serverId && isTwin(n) && sources.has(twinKey(n))
+  const vias = new Map<string, T[]>()
+  const directs = new Map<string, T[]>()
   for (const n of nodes) {
-    if (n.serverId && n.directTwin && sources.has(twinKey(n)))
-      twins.set(twinKey(n), [...(twins.get(twinKey(n)) ?? []), n])
+    if (!follows(n))
+      continue
+    const m = n.viaTwin ? vias : directs
+    m.set(twinKey(n), [...(m.get(twinKey(n)) ?? []), n])
   }
   const out: T[] = []
+  const placed = new Set<string>()
   for (const n of nodes) {
-    if (n.serverId && n.directTwin && sources.has(twinKey(n)))
+    if (follows(n))
       continue
     out.push(n)
-    if (n.serverId && !n.directTwin)
-      out.push(...(twins.get(twinKey(n)) ?? []))
+    if (!n.serverId || isTwin(n) || placed.has(twinKey(n)))
+      continue
+    // once per key, even when two source rows share it
+    placed.add(twinKey(n))
+    out.push(...[...(vias.get(twinKey(n)) ?? [])].sort((a, b) => a.id - b.id), ...(directs.get(twinKey(n)) ?? []))
   }
   return out
 }
@@ -262,12 +274,14 @@ export interface RouteChip {
  * v0.30: the route chip of a node of 我的服务器: 「经 X」 behind a relay, 「直连」 for a 直连
  * twin, none for the other nodes (a server without a relay needs no extra chip).
  */
-export function nodeRouteChip(n: Pick<Node, 'relayId' | 'directTwin' | 'serverId'>, relayName?: string): RouteChip | null {
+export function nodeRouteChip(n: Pick<Node, 'relayId' | 'directTwin' | 'serverId'> & Partial<Pick<Node, 'viaTwin'>>, relayName?: string): RouteChip | null {
   if (n.directTwin)
     return { kind: 'direct', text: '直连', title: '直连：从这里直接连这台服务器，不经过中转' }
   if (!n.relayId)
     return null
   const x = relayName || `#${n.relayId}`
+  if (n.viaTwin && n.serverId)
+    return { kind: 'via', text: `经 ${x}`, title: `经 ${x}（额外中转）：先连 ${x}，再由它转到这台服务器；只在手动选择时使用` }
   return {
     kind: 'via',
     text: `经 ${x}`,

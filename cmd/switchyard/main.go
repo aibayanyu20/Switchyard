@@ -234,6 +234,8 @@ Flags:
 	go srv.RunPortRecheck(ctx)
 	// 服务器实时状态: SSH sessions only while the 服务器 page is open.
 	go srv.RunServerStatus(ctx)
+	// v0.31 家到服务器的延迟: TCP connects only while the 服务器 page is open.
+	go srv.RunServerPing(ctx)
 	go srv.RunExternalRefresh(ctx)
 	// v0.22: the community lists of the built-in rule library, once a day.
 	go srv.RunRuleListRefresh(ctx)

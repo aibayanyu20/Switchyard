@@ -361,6 +361,8 @@ type serverStatusView struct {
 	TxRate     int64      `json:"txRate"`
 	Uptime     int64      `json:"uptime"` // seconds
 	Load1      float64    `json:"load1"`
+	Load5      float64    `json:"load5"`        // v0.31
+	Load15     float64    `json:"load15"`       // v0.31
 	OS         string     `json:"os,omitempty"` // as seen live (a server never deployed has none saved)
 	Arch       string     `json:"arch,omitempty"`
 }
@@ -393,7 +395,7 @@ func (m *statusMon) view(id int64, live bool) serverStatusView {
 	v.MemTotal, v.MemUsed = x.MemTotal, x.MemTotal-x.MemAvail
 	v.DiskTotal, v.DiskUsed = x.DiskTotal, x.DiskUsed
 	v.RxTotal, v.TxTotal = x.RX, x.TX
-	v.Uptime, v.Load1 = x.Uptime, x.Load1
+	v.Uptime, v.Load1, v.Load5, v.Load15 = x.Uptime, x.Load1, x.Load5, x.Load15
 	v.OS, v.Arch = x.OS, x.Arch
 	if v.Online {
 		v.RxRate, v.TxRate = int64(math.Round(e.rxRate)), int64(math.Round(e.txRate))
@@ -417,10 +419,14 @@ func (s *Server) handleServerStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]serverStatusView{}
+	ping := map[string]serverPingView{} // v0.31 家到服务器的延迟 (serverping.go)
 	for _, rl := range rls {
 		if statusEligible(rl) {
 			out[fmt.Sprint(rl.ID)] = s.stat.view(rl.ID, live)
 		}
+		if pingEligible(rl) {
+			ping[fmt.Sprint(rl.ID)] = s.ping.view(rl)
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servers": out})
+	writeJSON(w, http.StatusOK, map[string]any{"servers": out, "ping": ping})
 }

@@ -82,6 +82,9 @@ type ServerConfig struct {
 	PortRange *string
 	// KeepDirect (保留直连节点): nil = keep.
 	KeepDirect *bool
+	// ViaExtraIDs (额外中转): nil = keep (the deploy and the Trojan
+	// takeover never touch them); otherwise the new list.
+	ViaExtraIDs *[]int64
 	// Secrets: nil = keep; otherwise the new sealed blob (empty slice = clear).
 	Secrets []byte
 	// ListenPort: nil = keep.
@@ -94,6 +97,17 @@ func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (
 		inb, err := inboundsJSON(c.Inbounds)
 		if err != nil {
 			return err
+		}
+		var oldVia sql.NullInt64
+		var oldExtraJSON string
+		if err := tx.QueryRowContext(ctx, `SELECT via_relay_id, via_extra FROM relays WHERE id=?`, id).Scan(&oldVia, &oldExtraJSON); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: 服务器 %d", ErrNotFound, id)
+		} else if err != nil {
+			return err
+		}
+		var oldExtra []int64
+		if err := json.Unmarshal([]byte(oldExtraJSON), &oldExtra); err != nil {
+			return fmt.Errorf("relay %d: via_extra: %w", id, err)
 		}
 		sets := []string{"role_relay=?", "inbounds=?", "via_relay_id=?", "firewall_auto=?", "exit_allow_private=?", "exit_dns=?", "nat_ports=?", "updated_at=?"}
 		args := []any{b2i(c.RoleRelay), inb, relayArg(c.ViaRelayID), b2i(c.FirewallAuto), b2i(c.ExitAllowPrivate), c.ExitDNS, natJSON(c.NATPorts), fmtTime(now())}
@@ -109,6 +123,9 @@ func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (
 		if c.KeepDirect != nil {
 			sets, args = append(sets, "keep_direct=?"), append(args, b2i(*c.KeepDirect))
 		}
+		if c.ViaExtraIDs != nil {
+			sets, args = append(sets, "via_extra=?"), append(args, idsJSON(*c.ViaExtraIDs))
+		}
 		args = append(args, id)
 		res, err := tx.ExecContext(ctx, `UPDATE relays SET `+strings.Join(sets, ", ")+` WHERE id=?`, args...)
 		if err != nil {
@@ -117,22 +134,95 @@ func (s *Store) setServerConfig(ctx context.Context, id int64, c ServerConfig) (
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("%w: 服务器 %d", ErrNotFound, id)
 		}
+		// 额外中转: an extra relay made the primary one swaps roles with
+		// the old primary, so that every node keeps its route (and id,
+		// delay and the things that picked it): the variants through the
+		// new primary become the source nodes (with their names), the old
+		// source nodes become the variants through the old primary (kept
+		// or removed by the sync below).
+		if oldVia.Valid && c.ViaRelayID != nil && *c.ViaRelayID != oldVia.Int64 && slices.Contains(oldExtra, *c.ViaRelayID) {
+			if err := promoteViaTx(ctx, tx, id, oldVia.Int64, *c.ViaRelayID); err != nil {
+				return err
+			}
+		}
 		// Generated nodes follow the server's relay (中转 + 出口); their
 		// direct twins (v0.30) never go through it, and come and go with
-		// ViaRelayID / KeepDirect.
+		// ViaRelayID / KeepDirect; the relay variants keep their relay.
 		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET relay_id=?1,
 			latency_ms=CASE WHEN relay_id IS ?1 THEN latency_ms ELSE NULL END,
 			latency_at=CASE WHEN relay_id IS ?1 THEN latency_at ELSE NULL END
-			WHERE server_id=?2 AND direct_twin=0`, relayArg(c.ViaRelayID), id); err != nil {
+			WHERE server_id=?2 AND direct_twin=0 AND via_twin=0`, relayArg(c.ViaRelayID), id); err != nil {
 			return mapRelayFK(err, c.ViaRelayID)
 		}
-		if _, _, err := syncDirectTwinsTx(ctx, tx, id); err != nil {
+		if _, _, err := syncTwinsTx(ctx, tx, id); err != nil {
 			return err
 		}
 		result, err = getRelayQ(ctx, tx, id)
 		return err
 	})
 	return result, err
+}
+
+// promoteViaTx swaps the source nodes of server id (through oldVia) with
+// their variants through newVia, per inbound: the source becomes the
+// variant through oldVia and the variant the source, under the source's
+// name. An inbound without such a variant keeps its source node (the
+// re-point that follows moves it to newVia).
+func promoteViaTx(ctx context.Context, tx *sql.Tx, id, oldVia, newVia int64) error {
+	type row struct {
+		id   int64
+		name string
+	}
+	read := func(q string, args ...any) (map[string]row, error) {
+		rows, err := tx.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[string]row{}
+		for rows.Next() {
+			var r row
+			var key string
+			if err := rows.Scan(&r.id, &key, &r.name); err != nil {
+				return nil, err
+			}
+			out[key] = r
+		}
+		return out, rows.Err()
+	}
+	sources, err := read(`SELECT id, server_inbound, name FROM nodes WHERE server_id=? AND direct_twin=0 AND via_twin=0`, id)
+	if err != nil {
+		return err
+	}
+	variants, err := read(`SELECT id, server_inbound, name FROM nodes WHERE server_id=? AND via_twin=?`, id, newVia)
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(sources))
+	for k := range sources {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	t := fmtTime(now())
+	for _, k := range keys {
+		src := sources[k]
+		v, ok := variants[k]
+		if !ok {
+			continue
+		}
+		// source first: the (inbound, via_twin=0) slot must be free before
+		// the variant takes it (nodes_server_inbound)
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET via_twin=?1, relay_id=?1,
+			latency_ms=CASE WHEN relay_id IS ?1 THEN latency_ms ELSE NULL END,
+			latency_at=CASE WHEN relay_id IS ?1 THEN latency_at ELSE NULL END,
+			updated_at=?2 WHERE id=?3`, oldVia, t, src.id); err != nil {
+			return mapRelayFK(err, &oldVia)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE nodes SET via_twin=0, name=?, updated_at=? WHERE id=?`, src.name, t, v.id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) setServerSecrets(ctx context.Context, id int64, blob []byte) error {
@@ -156,8 +246,8 @@ func (s *Store) setDeployedHash(ctx context.Context, id int64, hash string) erro
 }
 
 // GeneratedNode is one node a server deploy produces (UpsertServerNodes).
-// The direct twins (model.Node.DirectTwin) are not listed: the store
-// derives them.
+// The direct twins (model.Node.DirectTwin) and relay variants
+// (model.Node.ViaTwin) are not listed: the store derives them.
 type GeneratedNode struct {
 	InboundKey string
 	// Name is the automatic name: used on create, and (v0.30) on an
@@ -168,7 +258,7 @@ type GeneratedNode struct {
 	AutoNames []string
 	Outbound  json.RawMessage
 	Wrapper   json.RawMessage // nil = none
-	RelayID   *int64          // = the server's ViaRelayID
+	RelayID   *int64          // = the server's primary ViaRelayID; direct twins and relay variants are derived by the store
 }
 
 // nodeRefParts lists the references to node:id (devices, node rules, global
@@ -310,7 +400,7 @@ func (s *Store) upsertServerNodes(ctx context.Context, serverID int64, gen []Gen
 			n := prepared[i]
 			var id int64
 			var name string
-			err := tx.QueryRowContext(ctx, `SELECT id, name FROM nodes WHERE server_id=? AND server_inbound=? AND direct_twin=0`, serverID, g.InboundKey).Scan(&id, &name)
+			err := tx.QueryRowContext(ctx, `SELECT id, name FROM nodes WHERE server_id=? AND server_inbound=? AND direct_twin=0 AND via_twin=0`, serverID, g.InboundKey).Scan(&id, &name)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				res, err := tx.ExecContext(ctx, `INSERT INTO nodes
@@ -346,8 +436,9 @@ func (s *Store) upsertServerNodes(ctx context.Context, serverID int64, gen []Gen
 				updated = append(updated, id)
 			}
 		}
-		// v0.30: the direct twins follow (保留直连节点)
-		tc, tr, err := syncDirectTwinsTx(ctx, tx, serverID)
+		// v0.30: the direct twins follow (保留直连节点), v0.31 the relay
+		// variants (额外中转)
+		tc, tr, err := syncTwinsTx(ctx, tx, serverID)
 		if err != nil {
 			return err
 		}

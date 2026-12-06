@@ -68,6 +68,18 @@ func HopDests(r model.Relay) []HopDest {
 	return out
 }
 
+// HopCarries: the last deploy of relay r let subscribers through to exit
+// server exit. A deploy plans the 转发端口 of every exit it lets subscribers
+// through to (SubFwd, with or without a port), so an exit there was one of
+// them. An exit whose inbounds are all ShadowTLS has no 转发端口 and never
+// counts: false only means "not known to".
+func HopCarries(r model.Relay, exit int64) bool {
+	if !HopReady(r) {
+		return false
+	}
+	return slices.ContainsFunc(r.SubFwd, func(f HopFwd) bool { return f.Exit == exit })
+}
+
 // HopReady: r has a 订阅中转 that clients can reach. 停用 does not count: it
 // only ends the checks, nodes never turn direct because of it.
 func HopReady(r model.Relay) bool {
@@ -230,7 +242,17 @@ func PickSubPort(r model.Relay) int {
 }
 
 // NoSubPortMsg: a NAT machine has no port left for the 订阅中转.
-const NoSubPortMsg = "没有空闲端口给「订阅中转」用：订阅里经由这台中转的节点仍是直接连接。请在「NAT 端口」里多填一个 1024 以上的端口后重新部署"
+const NoSubPortMsg = "没有空闲端口给「订阅中转」用：订阅里经由这台中转的节点仍是直接连接" + altNote + "。请在「NAT 端口」里多填一个 1024 以上的端口后重新部署"
+
+// altNote: the nodes of the exits that have the relay as an extra one (额外中转)
+// are left out of subscriptions instead, never direct.
+const altNote = "（把它当作额外中转的服务器，经它的节点暂时不在订阅里）"
+
+// SubDirectNote follows a message on a 订阅中转 that has no port yet.
+const SubDirectNote = "。在那之前，订阅里经由这台中转的节点仍是直接连接" + altNote
+
+// FwdDirectNote follows a message on 转发端口 that have no port yet.
+const FwdDirectNote = "。在那之前，Quantumult X、Shadowrocket 和分享链接里经由这台中转的部分节点仍是直接连接" + altNote
 
 // repickSubPort moves the 订阅中转 of spec when another program (or a port
 // chosen meanwhile) has its port. Never fatal: the relay works without it.
@@ -272,9 +294,9 @@ func repickSubPort(ctx context.Context, ex Executor, spec *model.Relay, pr Probe
 	spec.SubPort = 0
 	switch {
 	case ranged && FreeInRange(*spec) > 0:
-		return []string{RangeBusyMsg(*spec, "订阅中转", 1) + "。在那之前，订阅里经由这台中转的节点仍是直接连接"}, nil
+		return []string{RangeBusyMsg(*spec, "订阅中转", 1) + SubDirectNote}, nil
 	case ranged:
-		return []string{RangeShortMsg(*spec, "订阅中转", 1, 0) + "。在那之前，订阅里经由这台中转的节点仍是直接连接"}, nil
+		return []string{RangeShortMsg(*spec, "订阅中转", 1, 0) + SubDirectNote}, nil
 	}
 	return []string{NoSubPortMsg}, nil
 }

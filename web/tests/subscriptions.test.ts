@@ -14,6 +14,7 @@ import {
   isSubTarget,
   quotaPercent,
   splitGlobalRules,
+  subscriberScopeText,
   subscriberStatus,
   subTargetLabel,
   subTargetOptions,
@@ -163,4 +164,44 @@ test('nodes behind a relay: the kept direct twins (保留直连节点) are no wa
   const w = text('quanx', { viaNodeCount: 1, viaKeepDirect: 1, viaFwdPending: ['香港'] })!
   assert.equal(w.type, 'warning')
   assert.doesNotMatch(w.text, /「直连」/)
+})
+
+test('v0.31 额外中转 in the client hint', () => {
+  const guide = (key: string) => CLIENT_GUIDES.find(g => g.key === key)!
+  const text = (key: string, v: Parameters<typeof viaNodesHint>[1]) => viaNodesHint(guide(key), v)
+  assert.match(text('clash', { viaNodeCount: 2, viaAltNodes: 2 })!.text, /自动先连中转。另有 2 个节点经过额外中转（名字后面带「· 经 …」），只在手动选择时使用。$/)
+  // no chains: the extra relays without their 转发端口 are named; a warning, the main text stays
+  const qx = text('quanx', { viaNodeCount: 2, viaAltNodes: 2, viaAltFwdMissing: ['丽萨美国'] })!
+  assert.equal(qx.type, 'warning')
+  assert.match(qx.text, /会连中转的「转发端口」.*另有 2 个节点经过额外中转.*经「丽萨美国」的节点暂时不在 Shadowrocket、Quantumult X 和分享链接里（等它部署完成后更新订阅/)
+  // no free port: a deploy alone does not help
+  const np = text('quanx', { viaNodeCount: 2, viaAltNodes: 2, viaAltFwdNoPort: ['丽萨美国'] })!
+  assert.match(np.text, /经「丽萨美国」的节点暂时不在 Shadowrocket.*没有空闲端口.*NAT 端口.*放行的端口区间/)
+  assert.doesNotMatch(np.text, /等它部署完成/)
+  // Clash chains: the 转发端口 do not matter
+  const cl = text('clash', { viaNodeCount: 2, viaAltNodes: 2, viaAltFwdMissing: ['丽萨美国'], viaAltFwdNoPort: ['X'] })!
+  assert.equal(cl.type, 'info')
+  assert.doesNotMatch(cl.text, /暂时不在/)
+  // an extra relay that is not ready: its nodes are left out, never 「直接连接」; the main relay is fine
+  for (const v of [{ viaAltPending: ['丽萨美国'] }, { viaAltNoPort: ['丽萨美国'] }]) {
+    const h = text('clash', { viaNodeCount: 2, viaAltNodes: 2, ...v })!
+    assert.equal(h.type, 'warning')
+    assert.match(h.text, /^有 2 个节点要经由中转，这个客户端会自动先连中转。.*经「丽萨美国」的节点暂时不在订阅里/)
+    assert.doesNotMatch(h.text, /直接连接/)
+  }
+  // the alt lists only count with alts
+  assert.equal(text('clash', { viaNodeCount: 2, viaAltPending: ['丽萨美国'] })!.type, 'info')
+  // a warning keeps the extra text; nothing without alts
+  assert.match(text('clash', { viaNodeCount: 2, viaPending: ['丽萨美国'], viaAltNodes: 1 })!.text, /还没有给订阅准备好.*另有 1 个节点经过额外中转/)
+  assert.doesNotMatch(text('clash', { viaNodeCount: 2 })!.text, /额外中转/)
+})
+
+test('subscriberScopeText: 全部服务器 / N 台服务器 / N 个节点 / 没有节点', () => {
+  assert.equal(subscriberScopeText({ allServers: true, serverCount: 3 }), '全部服务器')
+  assert.equal(subscriberScopeText({ allServers: true, serverCount: 3, pickNodes: true, nodeIds: [1] }), '全部服务器', 'allServers wins')
+  assert.equal(subscriberScopeText({ allServers: false, serverCount: 2 }), '2 台服务器')
+  assert.equal(subscriberScopeText({ allServers: false, serverCount: 2, pickNodes: false, nodeIds: [] }), '2 台服务器')
+  assert.equal(subscriberScopeText({ allServers: false, serverCount: 2, pickNodes: true, nodeIds: [4, 5, 6] }), '3 个节点')
+  assert.equal(subscriberScopeText({ allServers: false, serverCount: 0, pickNodes: true, nodeIds: [] }), '没有节点')
+  assert.equal(subscriberScopeText({ allServers: false, serverCount: 0, pickNodes: true }), '没有节点')
 })

@@ -365,6 +365,9 @@ type DeployRequest struct {
 	Hooks   ServerHooks
 	// ViaRelayHost is the dial address of Relay.ViaRelayID (error hints).
 	ViaRelayHost string
+	// ExtraViaHosts are the dial addresses of Relay.ViaExtraIDs (额外中转,
+	// error hints).
+	ExtraViaHosts []string
 	// Options: subscriber users and the usage agent (plan §5.2 / §6.2).
 	Options ServerOptions
 	// Legacy (adoption): stop the old install before the system step,

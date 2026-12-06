@@ -243,7 +243,10 @@ func TestDirectTwinsMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`DELETE FROM nodes WHERE direct_twin=1`, `DROP INDEX nodes_server_inbound`,
+	// (the 额外中转 and 选择节点 migrations are undone too, so they re-run on top)
+	for _, q := range []string{`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
+		`DELETE FROM nodes WHERE direct_twin=1`, `DROP INDEX nodes_server_inbound`,
+		`ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`,
 		`ALTER TABLE nodes DROP COLUMN direct_twin`,
 		`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
 		fmt.Sprintf(`PRAGMA user_version = %d`, migrationDirectTwins-1)} {
@@ -252,7 +255,7 @@ func TestDirectTwinsMigration(t *testing.T) {
 		}
 	}
 	db.Close()
-	if migrationDirectTwins != len(migrations) {
+	if migrationDirectTwins+2 != len(migrations) {
 		t.Skip("a later migration would re-run on top: undo it here too")
 	}
 	s, err = Open(path)

@@ -182,7 +182,8 @@ func addData(t *testing.T, i *instance) {
 	if _, err := i.st.CreateRelay(ctx, model.Relay{Name: "东京", Host: "203.0.113.7", SSHPort: 22, SSHUser: "root",
 		AuthType: model.RelayAuthPassword, HostKeyFingerprint: "SHA256:x", ListenPort: 34127,
 		Key: "c2VjcmV0LXBzay0xNmJ5dA==", Enabled: true, Credentials: blob, PortRange: "30000-30100",
-		KeepDirect: false}); err != nil { // v0.29 保留直连节点 turned off (the default is on)
+		KeepDirect:  false,                     // v0.29 保留直连节点 turned off (the default is on)
+		ViaExtraIDs: []int64{9}}); err != nil { // v0.31 额外中转 (only stored here)
 		t.Fatal(err)
 	}
 	nodes := []model.Node{
@@ -599,15 +600,16 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					`DROP TABLE host_traffic_hourly`, `ALTER TABLE server_extras DROP COLUMN traffic_mode`, `ALTER TABLE server_extras DROP COLUMN warn_pcts`,
 					`ALTER TABLE rule_profiles DROP COLUMN "groups"`, `ALTER TABLE rule_profiles DROP COLUMN geoip_no_resolve`,
 					`ALTER TABLE devices DROP COLUMN rule_profile_id`, `ALTER TABLE relays DROP COLUMN nat_ports`, `ALTER TABLE relays DROP COLUMN ssh_via_id`, `ALTER TABLE relays DROP COLUMN sub_port`, `ALTER TABLE relays DROP COLUMN sub_key`, `ALTER TABLE relays DROP COLUMN sub_hash`, `ALTER TABLE relays DROP COLUMN sub_dests`, `ALTER TABLE relays DROP COLUMN sub_fwd`, `ALTER TABLE relays DROP COLUMN port_range`, `ALTER TABLE relays DROP COLUMN keep_direct`, `ALTER TABLE subscribers DROP COLUMN ipv6_proxy`, `DROP TABLE request_log`, `DROP TABLE request_ignored`,
-					`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
+					`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
+					`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
 					`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
-					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-14)} {
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-16)} {
 					if _, err := db.Exec(q); err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}
 				}
 				db.Close()
-				snap.Manifest.Schema = store.SchemaVersion() - 12
+				snap.Manifest.Schema = store.SchemaVersion() - 13
 			}
 			var buf bytes.Buffer
 			if err := snap.WriteTo(&buf, testPW); err != nil {
@@ -646,13 +648,17 @@ func TestBackupsSurviveRestore(t *testing.T) {
 				if rs, _ := b.st.ListRelays(ctx); len(rs) != 1 || !rs[0].KeepDirect {
 					t.Fatalf("migrated keepDirect: %+v", rs)
 				}
+				// v0.31: and with no 额外中转
+				if rs, _ := b.st.ListRelays(ctx); len(rs) != 1 || rs[0].ViaExtraIDs == nil || len(rs[0].ViaExtraIDs) != 0 {
+					t.Fatalf("migrated viaExtraIds: %+v", rs)
+				}
 				return
 			}
 			if subs, _ := b.st.ListSubscribers(ctx); len(subs) != 1 || !subs[0].IPv6Proxy {
 				t.Fatalf("restored subscriber 我的网络有 IPv6: %+v", subs)
 			}
-			if rs, _ := b.st.ListRelays(ctx); len(rs) != 1 || rs[0].KeepDirect {
-				t.Fatalf("restored keepDirect: %+v", rs)
+			if rs, _ := b.st.ListRelays(ctx); len(rs) != 1 || rs[0].KeepDirect || !slices.Equal(rs[0].ViaExtraIDs, []int64{9}) {
+				t.Fatalf("restored keepDirect / viaExtraIds: %+v", rs)
 			}
 			if profs, _ := b.st.ListRuleProfiles(ctx); len(profs) != 1 || !reflect.DeepEqual(profs[0].Groups, testGroups) || !profs[0].GeoIPNoResolve {
 				t.Fatalf("restored profile groups / geoipNoResolve: %+v", profs)

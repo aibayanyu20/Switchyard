@@ -130,8 +130,10 @@ const password = computed(() => showPassword.value ? props.device.password : MAS
       <!-- macOS -->
       <template v-else-if="tab === 'macos'">
         <div class="sy-row flex-wrap text-body-sm">
-          <span>网络名称</span>
-          <a-input v-model:value="macService" class="sy-cg-svc" size="small" aria-label="网络服务名称" />
+          <a-space-compact size="small">
+            <a-space-addon>网络名称</a-space-addon>
+            <a-input v-model:value="macService" class="sy-cg-svc" aria-label="网络服务名称" />
+          </a-space-compact>
           <span class="sy-cg-faint">一般是 Wi-Fi；有线网可能叫 Ethernet</span>
         </div>
         <ConnectSnippet title="在「终端」里粘贴执行（设置系统代理）" :code="s.mac.code" :display="s.mac.display">

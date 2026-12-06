@@ -46,6 +46,12 @@ export interface Node {
    * (the exit's own address, never through the server's relay; name 「<node> · 直连」, managed by the server)
    */
   directTwin?: boolean
+  /**
+   * v0.31 额外中转: this generated node is the node of the same serverId / serverInbound by way of an
+   * extra relay of the server (relayId = that relay; name 「<node> · 经 <relay>」, managed by the
+   * server, renamed with it). Chosen by hand only: 整台服务器 and automatic groups never take it.
+   */
+  viaTwin?: boolean
   /** v0.10 外部订阅: refreshed by this external subscription (null/absent = not external) */
   extSubId?: number | null
   extSubName?: string
@@ -831,6 +837,12 @@ export interface ServerInfo {
   autoRenew: boolean
 }
 
+/** v0.31: a relay of an exit, by id and name */
+export interface ViaRef {
+  id: number
+  name: string
+}
+
 export interface Relay {
   id: number
   name: string
@@ -866,8 +878,16 @@ export interface Relay {
   /** the ss2022 relay inbound is deployed (every pre-v0.9 relay: true) */
   roleRelay?: boolean
   inbounds?: ServerInboundView[]
+  /** the primary relay (主中转): the exit's nodes go through it */
   viaRelayId?: number | null
   viaRelayName?: string
+  /**
+   * v0.31 额外中转, in order: each adds one 「· 经 X」 node per protocol (viaTwin), chosen by hand only.
+   * Requires viaRelayId; never contains it, the server itself or duplicates; at most 8. Always an array.
+   */
+  viaExtraIds?: number[]
+  /** v0.31: viaExtraIds with their names (「#N」 when missing) */
+  viaExtras?: ViaRef[]
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
   /** v0.29 保留直连节点: with viaRelayId, subscriptions also get each node direct ("<name> · 直连"), for manual choice */
@@ -1202,7 +1222,7 @@ export interface ServerInboundView extends InboundSpec {
 }
 
 /** A Relay record seen through /api/servers (same object, all v0.9 fields present). */
-export type Server = Relay & Required<Pick<Relay, 'roleRelay' | 'inbounds' | 'viaRelayId' | 'viaRelayName'
+export type Server = Relay & Required<Pick<Relay, 'roleRelay' | 'inbounds' | 'viaRelayId' | 'viaRelayName' | 'viaExtraIds' | 'viaExtras'
   | 'firewallAuto' | 'exitAllowPrivate' | 'pendingDeploy' | 'securityGroupPorts' | 'generatedNodeCount'>>
 
 export interface CatalogParam {
@@ -1283,6 +1303,8 @@ export interface ServerCreateInput extends Partial<RelayCreateInput> {
   roleRelay?: boolean
   inbounds?: InboundInput[]
   viaRelayId?: number | null
+  /** v0.31 额外中转 (needs viaRelayId; absent = none) */
+  viaExtraIds?: number[]
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
   exitDns?: string
@@ -1296,8 +1318,14 @@ export interface ServerUpdateInput extends RelayUpdateInput {
   roleRelay?: boolean
   /** the full desired list, matched by key (new entries have no key) */
   inbounds?: InboundInput[]
-  /** null clears */
+  /**
+   * The primary relay; null clears (only together with viaExtraIds: [] while extras exist).
+   * A body with only viaRelayId never touches the extras; choosing a current extra swaps the two
+   * (sending viaExtraIds in the same body is then a 400).
+   */
   viaRelayId?: number | null
+  /** v0.31 额外中转, the full ordered list: absent = keep, [] = none */
+  viaExtraIds?: number[]
   firewallAuto?: boolean
   exitAllowPrivate?: boolean
   /** v0.29 保留直连节点 */
@@ -1337,6 +1365,7 @@ export interface NodeShareResponse {
 /** Error codes of /api/servers (body.code). */
 export type ServerErrorCode = 'server_exists' | 'inbound_in_use' | 'relay_in_use' | 'server_managed'
   | 'unreachable_port' | 'chain_unreachable' | 'reality_target_unreachable' | 'secrets_lost' | 'not_relay'
+  | 'direct_twin_in_use' | 'via_twin_in_use'
 
 // ---- v0.10 订阅、用量工作台、外部订阅 (docs/API.md v0.10) ----
 
@@ -1363,7 +1392,15 @@ export interface Subscriber {
   active: boolean
   includeExternal: boolean
   allServers: boolean
+  /**
+   * 选择服务器: the chosen servers. With pickNodes (v0.31 选择节点): read-only, the servers of the chosen
+   * nodes (ascending). [] with allServers.
+   */
   serverIds: number[] | null
+  /** v0.31 选择节点 (always false when allServers): the user gets exactly nodeIds. Absent from older servers. */
+  pickNodes?: boolean
+  /** v0.31: with pickNodes, the chosen generated nodes of 我的服务器 (ascending; a deleted node leaves by itself); [] otherwise */
+  nodeIds?: number[]
   /** v0.29「我的网络有 IPv6」: Clash / Shadowrocket send IPv6 through the rules too (off: IPv6 stays outside the TUN) */
   ipv6Proxy?: boolean
   periodUp: number
@@ -1389,6 +1426,20 @@ export interface Subscriber {
   viaKeepDirect?: number
   /** v0.29: those of viaKeepDirect that clients without chains get too (only next to a node at a 转发端口) */
   viaKeepDirectFwd?: number
+  /** v0.31: nodes that also come by way of an 额外中转 (「· 经 X」), one per extra relay, to pick by hand */
+  viaAltNodes?: number
+  /**
+   * v0.31: extra relays (none of these exits' main relay) whose 订阅中转 is missing or outdated: their 「· 经 X」
+   * nodes are left out of Clash / sing-box until the deploy (never direct). Apart from viaPending, which is
+   * about main relays (whose nodes go direct meanwhile).
+   */
+  viaAltPending?: string[]
+  /** v0.31: extra relays that are NAT machines (or have a full 放行的端口区间) without a free port for it */
+  viaAltNoPort?: string[]
+  /** v0.31: extra relays without a 转发端口 for some of those yet (missing in Shadowrocket / Quantumult X / links until the deploy) */
+  viaAltFwdMissing?: string[]
+  /** v0.31: extra relays without a free port for some of those 转发端口 (a deploy alone does not help) */
+  viaAltFwdNoPort?: string[]
   token: string
   /** auto (by User-Agent), clash, shadowrocket, quanx, singbox, links; absent when the token cannot be opened */
   urls?: Partial<Record<'auto' | SubFormat, string>> | null
@@ -1411,8 +1462,13 @@ export interface SubscriberInput {
   quotaBytes?: number
   quotaResetDay?: number
   includeExternal?: boolean
+  /** wins over pickNodes */
   allServers?: boolean
+  /** v0.31 选择节点: the user gets exactly nodeIds (serverIds ignored) */
+  pickNodes?: boolean
   serverIds?: number[]
+  /** v0.31: with pickNodes, the chosen node ids (non-empty) */
+  nodeIds?: number[]
   ipv6Proxy?: boolean
 }
 
@@ -2335,12 +2391,47 @@ export interface ServerLiveStatus {
   /** seconds; while online it already counts the time since the sample */
   uptime: number
   load1: number
+  /** v0.31 (absent on older backends) */
+  load5?: number
+  load15?: number
   /** seen live (os_id / amd64…); absent on older answers */
   os?: string
   arch?: string
 }
 
+/**
+ * v0.31 家到服务器的延迟: what the panel dials (first match wins): the relay port of a deployed relay,
+ * the first TCP exit port of a deployed exit, the SSH port (when not logged in through another
+ * server), or nothing (`error` says why).
+ */
+export type ServerPingKind = 'relay' | 'inbound' | 'ssh' | 'none'
+
+export interface ServerPingRound {
+  at: string
+  /** median ms of the answered attempts; null = none answered */
+  ms: number | null
+  sent: number
+  lost: number
+  error?: string
+}
+
+export interface ServerPing {
+  kind: ServerPingKind
+  port?: number
+  /** seconds between rounds */
+  every: number
+  /** last round */
+  ms: number | null
+  /** percent over `rounds`, null = no rounds */
+  loss: number | null
+  /** oldest first, ≤ 30 */
+  rounds: ServerPingRound[]
+  error?: string
+}
+
 /** a server is absent when no live data can exist (disabled, no saved credentials, host key not trusted) */
 export interface ServerStatusResponse {
   servers: Record<string, ServerLiveStatus>
+  /** v0.31 家到服务器的延迟 (absent on older backends) */
+  ping?: Record<string, ServerPing>
 }

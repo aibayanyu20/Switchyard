@@ -5,6 +5,7 @@ package subscribe
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -293,6 +294,10 @@ func (r *resolved) customGroups(cs []namedCustom) []customOut {
 					}
 					if x.TwinNodeID == id && x.Twin != "" { // v0.30: the gateway's direct twin
 						add(x.Twin, 0)
+						break
+					}
+					if i := slices.IndexFunc(x.Alts, func(a Alt) bool { return a.NodeID == id && a.Name != "" }); i >= 0 {
+						add(x.Alts[i].Name, 0) // 额外中转: the gateway's relay variant
 						break
 					}
 				}

@@ -110,7 +110,7 @@ const menuItems = computed(() => [
   { key: 'info', label: `${hostPort(props.node.server, props.node.port)} · ${props.usedBy.length ? `${props.usedBy.length} 台在用：${props.usedBy.join('、')}` : '还没有设备用它'}`, disabled: true },
   ...(sourceLabel.value ? [{ key: 'source', label: `${sourceLabel.value} ›` }] : []),
   { type: 'divider' as const },
-  { key: 'edit', label: props.node.directTwin ? '查看' : managed.value || external.value ? '改名' : '编辑' },
+  { key: 'edit', label: props.node.directTwin || props.node.viaTwin ? '查看' : managed.value || external.value ? '改名' : '编辑' },
   { key: 'test', label: '测速', disabled: props.testing || !props.node.enabled },
   managed.value ? { key: 'share', label: '分享链接 / 二维码' } : { key: 'copy', label: '复制链接', disabled: !props.node.shareLink },
   ...(props.showRules ? [{ key: 'rules', label: ruleCount.value ? `本节点专属规则（${ruleCount.value} 条）` : '本节点专属规则（高级）' }] : []),
@@ -118,7 +118,9 @@ const menuItems = computed(() => [
   { type: 'divider' as const },
   props.node.directTwin
     ? { key: 'remove', label: '删除（到服务器详情关掉「同时保留直连节点」）', disabled: true }
-    : managed.value
+    : props.node.viaTwin
+      ? { key: 'remove', label: '删除（经额外中转的节点：到服务器详情里去掉这条中转）', disabled: true }
+      : managed.value
       ? { key: 'remove', label: '删除（请到「我的服务器」移除协议）', disabled: true }
       : external.value
         ? { key: 'remove', label: '删除（由外部订阅管理）', disabled: true }

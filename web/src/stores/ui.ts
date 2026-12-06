@@ -4,7 +4,12 @@ import { defineStore } from 'pinia'
 import { reactive, ref, shallowRef } from 'vue'
 
 export type AddDeviceMode = 'proxy' | 'gateway'
-export type AddNodeTab = 'paste' | 'manual'
+/**
+ * 添加节点 opens on: 'choose' = what to add (v0.31: with 我的服务器 a protocol or a relay route
+ * of a server; without servers it is 'paste'), 'server' / 'relay' those two, 'paste' / 'manual'
+ * 导入别人的节点.
+ */
+export type AddNodeTab = 'choose' | 'paste' | 'manual' | 'server' | 'relay'
 
 /** App-wide UI state: the globally mounted 添加设备 / 添加节点 dialogs and the offline flag. */
 export const useUiStore = defineStore('ui', () => {

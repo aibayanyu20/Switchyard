@@ -29,12 +29,22 @@ type Subscriber struct {
 	PausedReason    string     `json:"pausedReason"`  // "" | quota | expired
 	IncludeExternal bool       `json:"includeExternal"`
 	AllServers      bool       `json:"allServers"`
-	ServerIDs       []int64    `json:"serverIds"` // when !AllServers
-	LastFetchAt     *time.Time `json:"lastFetchAt"`
-	LastFetchUA     string     `json:"lastFetchUa"`
-	LastFetchIP     string     `json:"lastFetchIp"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	UpdatedAt       time.Time  `json:"updatedAt"`
+	// ServerIDs: 选择服务器: the chosen servers; 选择节点: the servers of the
+	// chosen nodes (derived by the store, ascending, read-only); 全部: [].
+	ServerIDs []int64 `json:"serverIds"`
+	// PickNodes (v0.31 选择节点, only when !AllServers): the user gets
+	// exactly the nodes in NodeIDs.
+	PickNodes bool `json:"pickNodes"`
+	// NodeIDs: with PickNodes the chosen generated nodes of 我的服务器,
+	// ascending; [] otherwise. Never nil from the store.
+	NodeIDs []int64 `json:"nodeIds"`
+	// Picks: where each chosen node goes (filled by the store with NodeIDs).
+	Picks       []NodePick `json:"-"`
+	LastFetchAt *time.Time `json:"lastFetchAt"`
+	LastFetchUA string     `json:"lastFetchUa"`
+	LastFetchIP string     `json:"lastFetchIp"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	UpdatedAt   time.Time  `json:"updatedAt"`
 
 	// IPv6Proxy (v0.29, 「我的网络有 IPv6」): Clash and Shadowrocket take
 	// all IPv6 into the TUN and through the rules, for a network that
@@ -56,12 +66,63 @@ func (s Subscriber) Active(now time.Time) bool {
 	return s.ExpiresAt == nil || now.Before(*s.ExpiresAt)
 }
 
-// UsesServer reports whether s may use server id.
+// NodePick is one chosen node of 我的服务器 (Subscriber.Picks, v0.31).
+type NodePick struct {
+	NodeID   int64
+	ServerID int64 // nodes.server_id
+	RelayID  int64 // nodes.relay_id; 0 = direct (a 「· 直连」 node, or an exit without relay)
+}
+
+// NodeScope reports 选择节点 (v0.31): s gets exactly NodeIDs.
+func (s Subscriber) NodeScope() bool { return !s.AllServers && s.PickNodes }
+
+// UsesServer reports whether s may use server id (选择节点: some chosen
+// node is on it).
 func (s Subscriber) UsesServer(id int64) bool {
 	if s.AllServers {
 		return true
 	}
+	if s.NodeScope() {
+		for _, p := range s.Picks {
+			if p.ServerID == id {
+				return true
+			}
+		}
+		return false
+	}
 	for _, x := range s.ServerIDs {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// UsesVia reports whether s needs relay rl to reach exit server exit: in
+// 选择节点 some chosen node of exit goes through rl; otherwise
+// UsesServer(exit) (callers only ask for exits that use rl).
+func (s Subscriber) UsesVia(exit, rl int64) bool {
+	if !s.NodeScope() {
+		return s.UsesServer(exit)
+	}
+	for _, p := range s.Picks {
+		if p.ServerID == exit && p.RelayID == rl {
+			return true
+		}
+	}
+	return false
+}
+
+// PicksNode reports whether s gets node id: in 选择节点 id is chosen (0
+// never is); otherwise true.
+func (s Subscriber) PicksNode(id int64) bool {
+	if !s.NodeScope() {
+		return true
+	}
+	if id == 0 {
+		return false
+	}
+	for _, x := range s.NodeIDs {
 		if x == id {
 			return true
 		}

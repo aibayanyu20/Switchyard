@@ -187,11 +187,12 @@ func TestServerStatusLeaseAndRates(t *testing.T) {
 	e.status(true)
 	statusWait(t, "dial", func() bool { return d.count("203.0.113.1") == 1 })
 	x := d.exec("203.0.113.1")
-	x.lines <- "cpu=12.5 mt=1000 ma=400 dt=5000 du=2000 rx=1000 tx=500 up=100 l1=0.25"
+	x.lines <- "cpu=12.5 mt=1000 ma=400 dt=5000 du=2000 rx=1000 tx=500 up=100 l1=0.25 l5=0.2 l15=0.1"
 	statusWait(t, "sample", func() bool { return e.status(false).Servers[aid].At != nil })
 	v := e.status(false).Servers[aid]
 	if !v.Online || v.CPU != 12.5 || v.MemUsed != 600 || v.MemTotal != 1000 || v.DiskUsed != 2000 || v.DiskTotal != 5000 ||
-		v.RxTotal != 1000 || v.TxTotal != 500 || v.RxRate != 0 || v.Uptime != 100 || v.Load1 != 0.25 {
+		v.RxTotal != 1000 || v.TxTotal != 500 || v.RxRate != 0 || v.Uptime != 100 || v.Load1 != 0.25 ||
+		v.Load5 != 0.2 || v.Load15 != 0.1 {
 		t.Fatalf("first sample %+v", v)
 	}
 	clk.add(3 * time.Second)

@@ -37,6 +37,8 @@ const nodesStore = useNodesStore()
 const relaysStore = useRelaysStore()
 void relaysStore.ensure()
 const narrow = useMediaQuery('(max-width: 639px)')
+/** v0.31: the 额外中转 of a 「· 经 X」 node */
+const viaRelayName = computed(() => relaysStore.byId(props.node?.relayId)?.name ?? `#${props.node?.relayId ?? ''}`)
 
 const protocol = ref<ManualProtocol>('socks')
 const form = reactive<OutboundForm>(emptyOutboundForm())
@@ -152,8 +154,8 @@ async function save(test: boolean): Promise<boolean> {
     return false
   const outbound = managed.value && props.node ? props.node.outbound : mode.value === 'json' && jsonParsed.value.ok ? jsonParsed.value.value : currentOutbound()
   const input: NodeInput = {
-    // a 直连 twin (v0.30) is named after its node: send its name as it is
-    name: props.node?.directTwin ? props.node.name : meta.name.trim() || (managed.value && props.node ? props.node.name : mode.value === 'form' ? defaultNodeName(form) : String(outbound.type)),
+    // a 直连 twin (v0.30) or a 「· 经 X」 node (v0.31) is named after its node: send its name as it is
+    name: props.node?.directTwin || props.node?.viaTwin ? props.node.name : meta.name.trim() || (managed.value && props.node ? props.node.name : mode.value === 'form' ? defaultNodeName(form) : String(outbound.type)),
     source: meta.source.trim(),
     enabled: meta.enabled,
     outbound,
@@ -253,8 +255,19 @@ defineExpose({ canSave, saving, save })
         这是服务器「{{ node.serverName || `#${node.serverId}` }}」的直连节点
       </template>
       <template #description>
-        <span class="text-body-sm">从这里直接连这台服务器，不经过中转。名字跟着经由中转的那个节点走（改那个节点的名字，这里一起变），这里只能改启用状态。不需要它时，到服务器详情关掉「同时保留直连节点」。</span>
+        <span class="text-body-sm">从这里直接连这台服务器，不经过中转。名字跟着经由主中转的那个节点走（改那个节点的名字，这里一起变），这里只能改启用状态。不需要它时，到服务器详情关掉「同时保留直连节点」。</span>
         <RouterLink :to="{ name: 'servers' }" class="text-body-sm ml-1">
+          去服务器
+        </RouterLink>
+      </template>
+    </a-alert>
+    <a-alert v-else-if="node.viaTwin" type="info" show-icon class="mb-4">
+      <template #title>
+        这是服务器「{{ node.serverName || `#${node.serverId}` }}」经「{{ viaRelayName }}」的节点
+      </template>
+      <template #description>
+        <span class="text-body-sm">名字跟着原节点走，这里只能改启用状态；只在手动选择时使用。要去掉它，请到服务器详情的「经过哪台中转」里去掉「{{ viaRelayName }}」。</span>
+        <RouterLink v-if="node.serverId" :to="{ name: 'server', params: { id: String(node.serverId) }, query: { section: 'protocols' } }" class="text-body-sm ml-1">
           去服务器
         </RouterLink>
       </template>
@@ -271,7 +284,7 @@ defineExpose({ canSave, saving, save })
       </template>
     </a-alert>
     <a-form-item label="名称">
-      <a-input v-model:value="meta.name" :maxlength="128" :placeholder="node.name" :disabled="!!node.directTwin" />
+      <a-input v-model:value="meta.name" :maxlength="128" :placeholder="node.name" :disabled="!!node.directTwin || !!node.viaTwin" />
     </a-form-item>
     <a-form-item label="启用" class="mb-0!">
       <a-switch v-model:checked="meta.enabled" aria-label="启用" />

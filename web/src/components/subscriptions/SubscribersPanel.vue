@@ -12,7 +12,7 @@ import { useNow } from '@/composables/useNow'
 import { useSubscriptionsStore } from '@/stores/subscriptions'
 import { relativeTime } from '@/utils/cards'
 import { formatTime } from '@/utils/format'
-import { clientName, expiryText, subscriberStatus } from '@/utils/subscriptions'
+import { clientName, expiryText, subscriberScopeText, subscriberStatus } from '@/utils/subscriptions'
 import QuotaBar from './QuotaBar.vue'
 import SubscriberDrawer from './SubscriberDrawer.vue'
 import SubscriberEditModal from './SubscriberEditModal.vue'
@@ -134,7 +134,7 @@ defineExpose({ add })
           :selectable="false"
           :muted="!s.enabled"
           :subtitle="s.ruleProfileName || '不用规则方案'"
-          :meta-right="s.allServers ? '全部服务器' : `${s.serverCount} 台服务器`"
+          :meta-right="subscriberScopeText(s)"
         >
           <template #title>
             <button type="button" class="sy-sp-title" @click="detail(s)">

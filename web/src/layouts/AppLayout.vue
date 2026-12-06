@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Device } from '@/api/types'
 import { computed, onBeforeUnmount } from 'vue'
+import { useRoute } from 'vue-router'
 import AppSidebar from '@/components/common/AppSidebar.vue'
 import ApplyStatus from '@/components/common/ApplyStatus.vue'
 import MobileTabBar from '@/components/common/MobileTabBar.vue'
@@ -19,6 +20,7 @@ import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()
+const route = useRoute()
 const prefs = usePrefsStore()
 const stopPoll = useStatusStore().poll()
 onBeforeUnmount(stopPoll)
@@ -64,7 +66,7 @@ function toggleSider() {
     <div class="sy-shell-main">
       <MobileTopBar v-if="mobile" />
       <ApplyStatus />
-      <main class="sy-page">
+      <main class="sy-page" :class="{ 'sy-page-wide': route.meta.wide }">
         <router-view />
       </main>
     </div>

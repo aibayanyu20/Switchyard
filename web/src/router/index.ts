@@ -19,6 +19,8 @@ declare module 'vue-router' {
     icon?: Component
     /** add <meta name=referrer content=no-referrer> while on this page (setup token in the URL) */
     noReferrer?: boolean
+    /** v0.31 dashboard pages: the content column is 1680px wide instead of 1200px */
+    wide?: boolean
   }
 }
 
@@ -36,7 +38,7 @@ const routes: RouteRecordRaw[] = [
       // v0.16: node rules are a page (was a drawer); /nodes?rules=<id> redirects here
       { path: 'nodes/:id(\\d+)/rules', name: 'node-rules', component: () => import('@/views/NodeRulesView.vue'), meta: { title: '节点规则' }, props: r => ({ id: Number(r.params.id) }) },
       { path: 'nodes', name: 'nodes', component: () => import('@/views/NodesView.vue'), meta: { title: '节点', nav: 'main', order: 4, icon: GlobalOutlined } },
-      { path: 'servers', name: 'servers', component: () => import('@/views/ServersView.vue'), meta: { title: '我的服务器', nav: 'main', order: 5, icon: CloudServerOutlined } },
+      { path: 'servers', name: 'servers', component: () => import('@/views/ServersView.vue'), meta: { title: '我的服务器', nav: 'main', order: 5, icon: CloudServerOutlined, wide: true } },
       { path: 'gateway', name: 'gateway', component: () => import('@/views/GatewayView.vue'), meta: { title: '旁路由', nav: 'main', order: 3, icon: ApartmentOutlined } },
       // v0.18: rule profiles and server details are pages (were dialogs / a drawer with more dialogs on top)
       // v0.20: they moved from 订阅 to 分流规则 (devices use them too); the old links redirect

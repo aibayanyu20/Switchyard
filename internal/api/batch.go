@@ -240,7 +240,7 @@ func (s *Server) handleNodesBatch(w http.ResponseWriter, r *http.Request) {
 			}
 		case "delete":
 			if n.ServerID != nil {
-				out.fail(id, serverManagedDeleteMsg(n))
+				out.fail(id, s.serverManagedDeleteMsg(ctx, n))
 				continue
 			}
 			if n.ExtSubID != nil {

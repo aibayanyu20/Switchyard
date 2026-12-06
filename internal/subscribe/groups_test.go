@@ -393,8 +393,8 @@ func TestCustomGroupsShadowrocketQuanX(t *testing.T) {
 	for _, want := range []string{
 		"static = AI, 节点选择, 东京 · Trojan, 东京 · Reality, HK 01\n",
 		"url-latency-benchmark = 美国, US 01, us-02, check-interval=600, tolerance=50\n",
-		"available = 故障转移, HK 01, US 01, 美国 家宽, us-02, AI 2, direct, check-interval=600\n",
-		"round-robin = 均衡, 美国, 东京 · Trojan, 东京 · Reality, reject, check-interval=600\n",
+		"available = 故障转移, HK 01, US 01, 美国 家宽, us-02, AI 2, direct\n",
+		"round-robin = 均衡, 美国, 东京 · Trojan, 东京 · Reality, reject\n",
 		"static = 空, 自动选择\n",
 		"static = 东京, AI, 自动选择\n",
 		"tag=单独写的规则 1, force-policy=AI,", "final, 故障转移\n",

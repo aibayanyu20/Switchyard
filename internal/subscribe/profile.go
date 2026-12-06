@@ -126,6 +126,27 @@ type Proxy struct {
 	// of this node (0 = none): a custom group member "node:<TwinNodeID>"
 	// is Twin.
 	TwinNodeID int64
+	// Alts (额外中转): the same node by way of other relays of its server,
+	// after it and before its direct twin, in the groups chosen by hand
+	// only (never 自动选择 / url-test). Only with Via.
+	Alts []Alt
+	// NoDirect (v0.31 选择节点): a 「· 经 X」 node chosen without its node,
+	// on its own: like an alt it goes through Via or its 转发端口, or is
+	// left out with a warning — never direct. Only with Via.
+	NoDirect bool
+}
+
+// Alt is a node by way of an extra relay of its server (Proxy.Alts).
+type Alt struct {
+	Via *Via // the extra relay
+	// Fwd is the node by way of a 转发端口 of that relay (nil = none was
+	// planned).
+	Fwd *Fwd
+	// NodeID is the model.Node id of the gateway's relay variant (0 =
+	// none): a custom group member "node:<NodeID>" is this alt.
+	NodeID int64
+	// Name is set by resolve: "<name> · 经 <relay>", unique.
+	Name string
 }
 
 // ExtSource is one external subscription merged into the profile.
@@ -304,9 +325,11 @@ func (p *Profile) dedupeNames(groupNames []string) {
 }
 
 // nameTwins names the direct twins (Proxy.KeepDirect) of the own proxies:
-// "<name> · 直连", unique among every proxy, group and built-in name. The
-// proxies keep their names, so what a client has selected stays.
-func (p *Profile) nameTwins(groupNames []string) map[string]string {
+// "<name> · 直连", unique among every proxy, group and built-in name, then
+// their alts (Proxy.Alts): "<name> · 经 <relay>". The proxies keep their
+// names, so what a client has selected stays; the twins are named first,
+// so the alts never change their names.
+func (p *Profile) nameTwins(groupNames []string) (twins map[string]string, alts map[string][]string) {
 	taken := builtinNames()
 	for _, n := range groupNames {
 		taken[n] = true
@@ -320,7 +343,7 @@ func (p *Profile) nameTwins(groupNames []string) map[string]string {
 	for _, x := range p.Proxies {
 		taken[x.Name] = true
 	}
-	twins := map[string]string{}
+	twins = map[string]string{}
 	for i := range p.Proxies {
 		x := &p.Proxies[i]
 		x.Twin = ""
@@ -335,45 +358,53 @@ func (p *Profile) nameTwins(groupNames []string) map[string]string {
 		taken[n] = true
 		x.Twin, twins[x.Name] = n, n
 	}
-	return twins
+	alts = map[string][]string{}
+	for i := range p.Proxies {
+		x := &p.Proxies[i]
+		if len(x.Alts) == 0 {
+			continue
+		}
+		x.Alts = append([]Alt(nil), x.Alts...) // the caller's profile keeps its own
+		for j := range x.Alts {
+			a := &x.Alts[j]
+			a.Name = ""
+			if x.Via == nil || x.ExtID != 0 || a.Via == nil {
+				continue
+			}
+			base := model.ViaTwinName(x.Name, a.Via.Name) // as the gateway's relay variants
+			n := base
+			for k := 2; taken[n] || ReservedGroupName(n); k++ {
+				n = fmt.Sprintf("%s %d", base, k)
+			}
+			taken[n] = true
+			a.Name = n
+			alts[x.Name] = append(alts[x.Name], n)
+		}
+	}
+	return twins, alts
 }
 
-// withTwins is names with the direct twin of each right after it.
+// extrasOf are the names that follow proxy n in the groups chosen by
+// hand: its alts, then its direct twin.
+func (r *resolved) extrasOf(n string) []string {
+	out := r.alts[n]
+	if t, ok := r.twins[n]; ok {
+		out = append(append([]string(nil), out...), t)
+	}
+	return out
+}
+
+// withTwins is names with the alts and the direct twin of each right
+// after it.
 func (r *resolved) withTwins(names []string) []string {
-	if len(r.twins) == 0 {
+	if len(r.twins) == 0 && len(r.alts) == 0 {
 		return names
 	}
 	var out []string
 	for _, n := range names {
 		out = append(out, n)
-		if t, ok := r.twins[n]; ok && !contains(names, t) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-// withTwinsOf is the members of custom group g with the direct twins that
-// fit its keywords: a twin the Exclude keywords match stays out (Exclude
-// 「直连」 keeps them all out), and with Include keywords a twin they match
-// comes in even when its node does not (Include 「直连」 makes a group of
-// direct nodes).
-func (r *resolved) withTwinsOf(g customOut) []string {
-	if len(r.twins) == 0 {
-		return g.Members
-	}
-	var out []string
-	has := func(n string) bool { return contains(out, n) || contains(g.Members, n) }
-	for _, n := range g.Members {
-		out = append(out, n)
-		if t, ok := r.twins[n]; ok && !has(t) && !containsAny(strings.ToLower(t), g.exc) {
-			out = append(out, t)
-		}
-	}
-	if len(g.inc) > 0 {
-		for _, n := range r.allNames {
-			t, ok := r.twins[n]
-			if lt := strings.ToLower(t); ok && !has(t) && containsAny(lt, g.inc) && !containsAny(lt, g.exc) {
+		for _, t := range r.extrasOf(n) {
+			if !contains(names, t) {
 				out = append(out, t)
 			}
 		}
@@ -381,9 +412,60 @@ func (r *resolved) withTwinsOf(g customOut) []string {
 	return out
 }
 
+// withTwinsOf is the members of custom group g with the direct twins (and
+// alts) that fit its keywords: a twin the Exclude keywords match stays out
+// (Exclude 「直连」 keeps them all out), and with Include keywords a twin
+// they match comes in even when its node does not (Include 「直连」 makes a
+// group of direct nodes, Include a relay's name one of the nodes by way of
+// it).
+func (r *resolved) withTwinsOf(g customOut) []string {
+	if len(r.twins) == 0 && len(r.alts) == 0 {
+		return g.Members
+	}
+	var out []string
+	has := func(n string) bool { return contains(out, n) || contains(g.Members, n) }
+	for _, n := range g.Members {
+		out = append(out, n)
+		for _, t := range r.extrasOf(n) {
+			if !has(t) && !containsAny(strings.ToLower(t), g.exc) {
+				out = append(out, t)
+			}
+		}
+	}
+	if len(g.inc) > 0 {
+		// alts come in by keyword only when the keywords match no node
+		// at all (Include 「丽萨」 for the nodes by way of 丽萨美国), as on
+		// the gateway: a region keyword like 「美国」 would otherwise also
+		// match the relay part of another country's 「… · 经 丽萨美国」
+		alts := true
+		for _, n := range r.allNames {
+			if ln := strings.ToLower(n); containsAny(ln, g.inc) && !containsAny(ln, g.exc) {
+				alts = false
+			}
+		}
+		for _, n := range r.allNames {
+			for _, t := range r.extrasOf(n) {
+				if !alts && t != r.twins[n] {
+					continue
+				}
+				if lt := strings.ToLower(t); !has(t) && containsAny(lt, g.inc) && !containsAny(lt, g.exc) {
+					out = append(out, t)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// isTwin reports whether n is the name of a direct twin or an alt.
 func (r *resolved) isTwin(n string) bool {
 	for _, t := range r.twins {
 		if t == n {
+			return true
+		}
+	}
+	for _, l := range r.alts {
+		if contains(l, n) {
 			return true
 		}
 	}
@@ -411,6 +493,8 @@ type resolved struct {
 	allNames   []string
 	// twins: proxy name → name of its direct twin (Proxy.KeepDirect).
 	twins map[string]string
+	// alts: proxy name → names of its alts (Proxy.Alts), in order.
+	alts map[string][]string
 	// warns are general warnings found while resolving (custom groups).
 	warns []string
 }
@@ -438,7 +522,7 @@ func resolve(p Profile) *resolved {
 		taken[e.Name] = true
 	}
 	p.dedupeNames(groupNames)
-	r.twins = p.nameTwins(groupNames)
+	r.twins, r.alts = p.nameTwins(groupNames)
 	r.p = p
 	var own, all []string
 	byServer := map[int64][]string{}
@@ -520,6 +604,11 @@ func resolve(p Profile) *resolved {
 			}
 			for _, n := range r.twins {
 				busy[n] = true
+			}
+			for _, l := range r.alts {
+				for _, n := range l {
+					busy[n] = true
+				}
 			}
 			name = uniqueName(fmt.Sprintf("服务器 %d", id), busy)
 		}

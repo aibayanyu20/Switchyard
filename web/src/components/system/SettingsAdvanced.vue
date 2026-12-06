@@ -145,20 +145,20 @@ defineExpose({ dirty, reset })
             <template #label>
               <span class="sy-row">可信反向代理 <InfoTip text="经过反向代理后，所有拉订阅的请求看起来都来自代理本身，限速会被所有人共用。填上代理的地址，就能按真实来源 IP 限速、记录拉取 IP。只影响订阅端口，管理面板不受影响。注意：frp tcp、ssh 端口转发这类不加请求头的转发也是从 127.0.0.1 连过来的，用这类转发时不要填 127.0.0.1。" /></span>
             </template>
-            <div class="sy-row flex-wrap gap-2">
+            <a-space-compact block class="max-w-[540px]">
               <a-select
                 v-model:value="trustedProxies"
                 mode="tags"
                 :open="false"
                 :token-separators="[',', ' ', '，']"
-                class="mono w-full max-w-[420px]"
+                class="mono flex-1 min-w-0"
                 placeholder="例如 127.0.0.1、192.168.1.5，回车添加"
                 aria-label="可信反向代理"
               />
-              <a-button v-if="!hasLoopback" size="small" @click="addLoopback">
+              <a-button v-if="!hasLoopback" @click="addLoopback">
                 nginx 在本机
               </a-button>
-            </div>
+            </a-space-compact>
           </a-form-item>
         </div>
       </SectionCard>

@@ -37,6 +37,7 @@ import {
   serverPortSet,
   specFromEntry,
   specProblems,
+  viaRelaysLabel,
 } from '@/utils/servers'
 import { sameMachine, SSH_VIA_RELAY_NOTE, sshViaOffer, sshViaUnreachable } from '@/utils/sshVia'
 import GeneratedNodesList from './GeneratedNodesList.vue'
@@ -821,12 +822,12 @@ const WIDTH = 820
         <template #description>
           <div class="grid gap-2 text-body-sm">
             <span>域名 <span class="mono">{{ legacy.domain }}</span>。可以直接接管：不用重装，原来的客户端不用改，切换时断开几秒，不成功会自动恢复。</span>
-            <div class="flex flex-wrap items-center gap-2">
-              <a-input v-model:value="acmeEmail" class="max-w-60" placeholder="邮箱（申请证书用）" aria-label="邮箱" :status="acmeEmail && !isEmail(acmeEmail) ? 'error' : undefined" />
+            <a-space-compact class="w-full max-w-[360px]">
+              <a-input v-model:value="acmeEmail" placeholder="邮箱（申请证书用）" aria-label="邮箱" :status="acmeEmail && !isEmail(acmeEmail) ? 'error' : undefined" />
               <a-button type="primary" :loading="saving" :disabled="!isEmail(acmeEmail)" @click="adoptLegacy">
                 接管旧安装
               </a-button>
-            </div>
+            </a-space-compact>
             <span v-if="mode === 'chain'">接管后节点先直连，要经过中转的话，到服务器详情的「出口协议」里选。</span>
             <span v-if="saveError" class="text-sy-bad">{{ [saveError.error, ...saveError.problems].join('；') }}</span>
             <span class="text-sy-muted">不想接管就点下面的按钮继续，新协议要避开旧服务占用的 443 端口。</span>
@@ -976,6 +977,9 @@ const WIDTH = 820
           </div>
         </div>
       </a-radio-group>
+      <div class="text-caption text-sy-faint mt-3">
+        以后可以在服务器详情的「经过哪台中转」里再加几台中转
+      </div>
       <a-alert v-if="saveError" type="error" show-icon :title="saveError.error" class="mt-3">
         <template v-if="saveError.problems.length || serverErrorHelp(saveError.code)" #description>
           <div class="text-body-sm">
@@ -1071,7 +1075,7 @@ const WIDTH = 820
               「{{ liveExit.name }}」已经可以用了
             </div>
             <div class="text-body-sm text-sy-muted">
-              每个协议生成了一个节点，已经出现在「节点」页。{{ liveExit.viaRelayName ? `连接会先经过中转机「${liveExit.viaRelayName}」。` : '' }}
+              每个协议生成了一个节点，已经出现在「节点」页。{{ viaRelaysLabel(liveExit) ? `连接会先${viaRelaysLabel(liveExit)}。` : '' }}
             </div>
           </div>
         </div>

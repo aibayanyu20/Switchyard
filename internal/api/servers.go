@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,10 +52,20 @@ type serverFields struct {
 	PortRange *string `json:"portRange"`
 	// KeepDirect (v0.29, 保留直连节点; absent on create = on).
 	KeepDirect *bool `json:"keepDirect"`
+	// ViaExtraIDs (额外中转): absent = keep, [] = none. A body with only
+	// viaRelayId never touches them; viaRelayId set to one of them swaps
+	// the two (and may not come with viaExtraIds).
+	ViaExtraIDs *[]int64 `json:"viaExtraIds"`
 }
 
 func (f serverFields) present() bool {
-	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil || f.NATPorts != nil || f.PortRange != nil || f.KeepDirect != nil
+	return f.RoleRelay != nil || f.Inbounds != nil || f.ViaRelayID != nil || f.FirewallAuto != nil || f.ExitAllowPrivate != nil || f.ExitDNS != nil || f.NATPorts != nil || f.PortRange != nil || f.KeepDirect != nil || f.ViaExtraIDs != nil
+}
+
+// viaRef names a relay in a server view.
+type viaRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
 }
 
 // inboundView is an InboundSpec plus its generated node and public facts.
@@ -97,6 +109,22 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 			v.ViaRelayName = via.Name
 		}
 	}
+	v.ViaExtras = []viaRef{}
+	if len(r.ViaExtraIDs) > 0 {
+		names := map[int64]string{}
+		if all, err := s.st.ListRelays(context.Background()); err == nil {
+			for _, x := range all {
+				names[x.ID] = x.Name
+			}
+		}
+		for _, id := range r.ViaExtraIDs {
+			name, ok := names[id]
+			if !ok {
+				name = "#" + strconv.FormatInt(id, 10)
+			}
+			v.ViaExtras = append(v.ViaExtras, viaRef{ID: id, Name: name})
+		}
+	}
 	if r.SSHViaID != nil {
 		v.SSHViaName = "#" + strconv.FormatInt(*r.SSHViaID, 10)
 		if via, err := s.st.GetRelay(context.Background(), *r.SSHViaID); err == nil {
@@ -110,7 +138,7 @@ func (s *Server) fillServerView(v *relayView, nodes []model.Node) {
 	for _, sp := range r.Inbounds {
 		iv := inboundView{InboundSpec: sp, PublicPort: r.PublicPort(sp.Port), Label: relay.InboundLabel(sp), L4: l4Names(relay.L4Of(sp))}
 		for _, n := range nodes {
-			if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key && !n.DirectTwin {
+			if n.ServerID != nil && *n.ServerID == r.ID && n.ServerInbound == sp.Key && !n.IsTwin() {
 				id := n.ID
 				iv.NodeID, iv.NodeName, iv.LastDelayMs = &id, n.Name, n.LatencyMs
 			}
@@ -199,6 +227,24 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 	} else if set {
 		rl.ViaRelayID = via
 	}
+	// 额外中转: an extra relay made the primary one swaps with it (the old
+	// primary takes its place in the list)
+	if prev != nil && rl.ViaRelayID != nil && prev.ViaRelayID != nil && *rl.ViaRelayID != *prev.ViaRelayID &&
+		slices.Contains(prev.ViaExtraIDs, *rl.ViaRelayID) {
+		if f.ViaExtraIDs != nil {
+			p = append(p, "更换主中转和修改额外中转请分两次保存")
+		} else {
+			ex := slices.Clone(prev.ViaExtraIDs)
+			ex[slices.Index(ex, *rl.ViaRelayID)] = *prev.ViaRelayID
+			rl.ViaExtraIDs = ex
+		}
+	} else if f.ViaExtraIDs != nil {
+		rl.ViaExtraIDs = slices.Clone(*f.ViaExtraIDs)
+	}
+	if rl.ViaExtraIDs == nil {
+		rl.ViaExtraIDs = []int64{}
+	}
+	p = append(p, viaExtraProblems(*rl, prev, all)...)
 	if rl.ViaRelayID != nil {
 		found := false
 		for _, x := range all {
@@ -288,6 +334,53 @@ func (s *Server) applyServerFields(f serverFields, rl *model.Relay, prev *model.
 	return append(p, relay.ValidateServer(*rl, naive)...)
 }
 
+// viaExtraProblems checks the extra relays of rl (prev = stored record on
+// update, nil on create).
+func viaExtraProblems(rl model.Relay, prev *model.Relay, all []model.Relay) []string {
+	if len(rl.ViaExtraIDs) == 0 {
+		return nil
+	}
+	if len(rl.ViaExtraIDs) > model.MaxViaExtras {
+		return []string{fmt.Sprintf("最多再加 %d 台中转", model.MaxViaExtras)}
+	}
+	byID := map[int64]model.Relay{}
+	for _, x := range all {
+		byID[x.ID] = x
+	}
+	name := func(id int64) string {
+		if x, ok := byID[id]; ok {
+			return x.Name
+		}
+		return "#" + strconv.FormatInt(id, 10)
+	}
+	if rl.ViaRelayID == nil {
+		names := make([]string, len(rl.ViaExtraIDs))
+		for i, id := range rl.ViaExtraIDs {
+			names[i] = name(id)
+		}
+		return []string{"还有额外中转（" + strings.Join(names, "、") + "）：请先去掉它们，或者先选一台主中转"}
+	}
+	var p []string
+	seen := map[int64]bool{}
+	for _, id := range rl.ViaExtraIDs {
+		x, ok := byID[id]
+		switch {
+		case !ok:
+			p = append(p, fmt.Sprintf("中转机 #%d 不存在", id))
+		case prev != nil && id == prev.ID:
+			p = append(p, "不能经过自己中转")
+		case id == *rl.ViaRelayID:
+			p = append(p, x.Name+" 已经是主中转")
+		case seen[id]:
+			p = append(p, x.Name+" 重复了")
+		case !x.HasRelayRole():
+			p = append(p, fmt.Sprintf("服务器 %s 没有开启中转功能", x.Name))
+		}
+		seen[id] = true
+	}
+	return p
+}
+
 // generatedNodeRefs lists refs to generated nodes of server whose key is
 // not in keep (nil = all).
 func generatedNodeRefs(in snapshotLike, server int64, keep map[string]bool) []string {
@@ -314,9 +407,23 @@ func wantsDirectTwins(r model.Relay) bool { return r.ViaRelayID != nil && r.Keep
 // with the same id, so a 规则方案 pointing at it would block that traffic
 // on the devices that use it.
 func directTwinRefs(in snapshotLike, profiles []model.RuleProfile, server int64) []string {
+	return twinRefs(in, profiles, server, func(n model.Node) bool { return n.DirectTwin })
+}
+
+// viaTwinRefs is directTwinRefs for the relay variants of server through
+// the relays in relays (额外中转).
+func viaTwinRefs(in snapshotLike, profiles []model.RuleProfile, server int64, relays map[int64]bool) []string {
+	return twinRefs(in, profiles, server, func(n model.Node) bool {
+		return n.ViaTwin && n.RelayID != nil && relays[*n.RelayID]
+	})
+}
+
+// twinRefs lists refs to the generated nodes of server that pick picks
+// (directTwinRefs).
+func twinRefs(in snapshotLike, profiles []model.RuleProfile, server int64, pick func(model.Node) bool) []string {
 	var refs []string
 	for _, n := range in.nodes {
-		if !n.DirectTwin || n.ServerID == nil || *n.ServerID != server {
+		if n.ServerID == nil || *n.ServerID != server || !pick(n) {
 			continue
 		}
 		var parts []string
@@ -389,16 +496,35 @@ func nodeRenames(prev, next model.Relay) map[string]store.NodeRename {
 	return out
 }
 
-// viaRelayUsers names the servers whose generated nodes go through id.
-func viaRelayUsers(relays []model.Relay, id int64) []string {
-	var out []string
+// viaRelayUsers names the servers whose generated nodes go through id: as
+// their relay (primary) or one of their extra relays (extra).
+func viaRelayUsers(relays []model.Relay, id int64) (primary, extra []string) {
 	for _, r := range relays {
-		if r.ID != id && r.ViaRelayID != nil && *r.ViaRelayID == id {
-			out = append(out, r.Name)
+		if r.ID == id {
+			continue
+		}
+		if r.ViaRelayID != nil && *r.ViaRelayID == id {
+			primary = append(primary, r.Name)
+		} else if slices.Contains(r.ViaExtraIDs, id) {
+			extra = append(extra, r.Name)
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(primary)
+	sort.Strings(extra)
+	return primary, extra
+}
+
+// viaRelayUsersText is 「服务器 A 经过它中转；服务器 B 把它当作额外中转」
+// ("" = none).
+func viaRelayUsersText(primary, extra []string) string {
+	var parts []string
+	if len(primary) > 0 {
+		parts = append(parts, "服务器 "+strings.Join(primary, ", ")+" 经过它中转")
+	}
+	if len(extra) > 0 {
+		parts = append(parts, "服务器 "+strings.Join(extra, ", ")+" 把它当作额外中转")
+	}
+	return strings.Join(parts, "；")
 }
 
 // serverUpdateConflict writes the 409 of a PUT that would remove a used
@@ -436,6 +562,40 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 			return true
 		}
 	}
+	// 额外中转 taken off (an extra made the primary is not taken off): their
+	// relay variants go
+	removed := map[int64]bool{}
+	var removedNames []string
+	for _, x := range prev.ViaExtraIDs {
+		if slices.Contains(next.ViaExtraIDs, x) || (next.ViaRelayID != nil && *next.ViaRelayID == x) {
+			continue
+		}
+		removed[x] = true
+		name := "#" + strconv.FormatInt(x, 10)
+		for _, r := range snap.relays {
+			if r.ID == x {
+				name = r.Name
+			}
+		}
+		removedNames = append(removedNames, name)
+	}
+	if len(removed) > 0 {
+		profiles, err := s.st.ListRuleProfiles(ctx)
+		if err != nil {
+			s.writeStoreErr(w, err)
+			return true
+		}
+		if refs := viaTwinRefs(snap, profiles, prev.ID, removed); len(refs) > 0 {
+			suffix := strings.TrimPrefix(model.ViaTwinInfix, " ") + removedNames[0]
+			if len(removedNames) > 1 {
+				suffix = strings.TrimPrefix(model.ViaTwinInfix, " ") + "…"
+			}
+			msg := "经「" + strings.Join(removedNames, "」「") + "」的节点还在被使用：" + strings.Join(refs, "；") +
+				"。请先把这些出口改成对应的原节点（名字去掉「" + suffix + "」的那个），再去掉这条中转"
+			writeCode(w, http.StatusConflict, "via_twin_in_use", msg, map[string]any{"refs": refs})
+			return true
+		}
+	}
 	if prev.HasRelayRole() && !next.HasRelayRole() {
 		var parts []string
 		if msg := relayRefMessage(prev.ID, snap.devices, snap.nodes, snap.global, snap.settings); msg != "" {
@@ -448,8 +608,8 @@ func (s *Server) serverUpdateConflict(w http.ResponseWriter, ctx context.Context
 			}
 			parts = append(parts, fmt.Sprintf("仍有 %d 个节点经由此中转机：%s", len(via), strings.Join(names, ", ")))
 		}
-		if names := viaRelayUsers(snap.relays, prev.ID); len(names) > 0 {
-			parts = append(parts, "服务器 "+strings.Join(names, ", ")+" 经过它中转")
+		if txt := viaRelayUsersText(viaRelayUsers(snap.relays, prev.ID)); txt != "" {
+			parts = append(parts, txt)
 		}
 		if ext := extSubsUsing(snap.extSubs, prev.ID, false, true); len(ext) > 0 {
 			parts = append(parts, strings.Join(ext, "、")+"选了它")
@@ -474,6 +634,13 @@ func (s *Server) saveServerFields(ctx context.Context, prev, next model.Relay) (
 	if next.KeepDirect != prev.KeepDirect {
 		kd := next.KeepDirect
 		cfg.KeepDirect = &kd
+	}
+	if !slices.Equal(next.ViaExtraIDs, prev.ViaExtraIDs) {
+		ve := slices.Clone(next.ViaExtraIDs)
+		if ve == nil {
+			ve = []int64{}
+		}
+		cfg.ViaExtraIDs = &ve
 	}
 	if next.RoleRelay && next.ListenPort != prev.ListenPort {
 		lp := next.ListenPort
@@ -701,6 +868,7 @@ func (s *Server) serverHooks(run *relay.Run, rl model.Relay) relay.ServerHooks {
 					cur.Inbounds[i].Port, cur.Inbounds[i].InnerPort = d.Port, d.InnerPort
 				}
 			}
+			// (ViaExtraIDs, PortRange, KeepDirect nil: kept as they are)
 			cfg := store.ServerConfig{RoleRelay: cur.RoleRelay, Inbounds: cur.Inbounds, ViaRelayID: cur.ViaRelayID,
 				FirewallAuto: cur.FirewallAuto, ExitAllowPrivate: cur.ExitAllowPrivate, ExitDNS: cur.ExitDNS, NATPorts: cur.NATPorts}
 			if cur.RoleRelay {
@@ -747,12 +915,7 @@ func (s *Server) serverHooks(run *relay.Run, rl model.Relay) relay.ServerHooks {
 			if err != nil {
 				return nil, "", err
 			}
-			ids := map[string]int64{}
-			for _, n := range nodes {
-				if n.ServerID != nil && *n.ServerID == id && !n.DirectTwin {
-					ids[n.ServerInbound] = n.ID
-				}
-			}
+			ids := sourceNodeIDs(nodes, id, false, 0)
 			msg := fmt.Sprintf("新增 %d 个、更新 %d 个节点", len(created), len(updated))
 			if len(removed) > 0 {
 				msg += fmt.Sprintf("，删除 %d 个", len(removed))
@@ -767,7 +930,21 @@ func (s *Server) serverHooks(run *relay.Run, rl model.Relay) relay.ServerHooks {
 			if err != nil {
 				return nil, nil, -1, true
 			}
-			ms, errs := s.delayNodes(ctx, nodes, st.LatencyTestURL)
+			// the 「· 经 X」 variants too (额外中转): a security group that lets
+			// only the main relay in shows on them right away. They are not
+			// part of the result.
+			all := map[string]int64{}
+			maps.Copy(all, nodes)
+			if ns, err := s.st.ListNodes(ctx); err == nil {
+				maps.Copy(all, variantNodeIDs(ns, id))
+			}
+			ms, errs := s.delayNodes(ctx, all, st.LatencyTestURL)
+			for k := range all {
+				if _, ok := nodes[k]; !ok {
+					delete(ms, k)
+					delete(errs, k)
+				}
+			}
 			relayMs := -1
 			if res.Spec.RoleRelay {
 				if d, err := s.rt.Delay(ctx, compiler.OutboundTag(model.RelayRef(id)), st.LatencyTestURL, relayDelayTimeout); err == nil {
@@ -819,6 +996,34 @@ func (s *Server) delayNodes(ctx context.Context, nodes map[string]int64, testURL
 	return ms, errs
 }
 
+// sourceNodeIDs maps each inbound key of server id to the node it generated
+// (never a 「· 直连」 twin or a 「· 经 X」 variant, whose ids are higher):
+// enabled ones only with enabledOnly, at most max (0 = all).
+func sourceNodeIDs(nodes []model.Node, id int64, enabledOnly bool, max int) map[string]int64 {
+	ids := map[string]int64{}
+	for _, n := range nodes {
+		if n.ServerID != nil && *n.ServerID == id && !n.IsTwin() && (n.Enabled || !enabledOnly) && (max == 0 || len(ids) < max) {
+			ids[n.ServerInbound] = n.ID
+		}
+	}
+	return ids
+}
+
+// variantNodeIDs are the enabled 「· 经 X」 variants (额外中转) of server id,
+// keyed apart from any inbound key (delayNodes).
+func variantNodeIDs(nodes []model.Node, id int64) map[string]int64 {
+	ids := map[string]int64{}
+	for _, n := range nodes {
+		if n.ServerID != nil && *n.ServerID == id && n.ViaTwin && n.Enabled {
+			ids[variantDelayKey(n.ID)] = n.ID
+		}
+	}
+	return ids
+}
+
+// variantDelayKey: no inbound key starts with "~" (relay.SubHopKey).
+func variantDelayKey(id int64) string { return "~via:" + strconv.FormatInt(id, 10) }
+
 // checkServer is the health check of a server with exit inbounds: the
 // relay port (RoleRelay) plus the delay of ≤8 generated nodes.
 func (s *Server) checkServer(ctx context.Context, rl model.Relay) (tcp checkOutcome, delay checkOutcome, items []map[string]any) {
@@ -826,12 +1031,7 @@ func (s *Server) checkServer(ctx context.Context, rl model.Relay) (tcp checkOutc
 		tcp, delay = s.checkRelayOnly(ctx, rl)
 	}
 	nodes, _ := s.st.ListNodes(ctx)
-	ids := map[string]int64{}
-	for _, n := range nodes {
-		if n.ServerID != nil && *n.ServerID == rl.ID && n.Enabled && !n.DirectTwin && len(ids) < maxHealthNodes {
-			ids[n.ServerInbound] = n.ID
-		}
-	}
+	ids := sourceNodeIDs(nodes, rl.ID, true, maxHealthNodes)
 	items = []map[string]any{}
 	if len(ids) == 0 || !s.rt.Status().Running {
 		return tcp, delay, items

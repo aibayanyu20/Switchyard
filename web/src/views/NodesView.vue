@@ -290,17 +290,23 @@ function openEdit(n: Node) {
   editOpen.value = true
 }
 
-const addMenu = {
+const addMenu = computed(() => ({
   items: [
+    // v0.31: with 我的服务器, the two ways of the 添加节点 dialog right away
+    ...(relaysStore.relays.length ? [{ key: 'server', label: '在我的服务器上加一个协议' }, { key: 'route', label: '给服务器多加一条中转线路' }] : []),
     { key: 'manual', label: '手动填写' },
     { key: 'relay', label: '从中转机部署' },
   ],
   onClick: ({ key }: { key: string | number }) => {
     if (key === 'manual')
       ui.openAddNode('manual')
+    else if (key === 'server')
+      ui.openAddNode('server')
+    else if (key === 'route')
+      ui.openAddNode('relay')
     else void router.push({ name: 'relays' })
   },
-}
+}))
 
 function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null }): string {
   return `${g.label} · ${g.nodes.length} 个${g.fastestMs !== null ? ` · 最快 ${g.fastestMs} ms` : ''}`
@@ -319,7 +325,7 @@ function groupTitle(g: { label: string, nodes: Node[], fastestMs: number | null 
     </template>
     <template v-if="!empty" #primary>
       <a-space-compact>
-        <a-button type="primary" @click="ui.openAddNode('paste')">
+        <a-button type="primary" @click="ui.openAddNode('choose')">
           <template #icon>
             <PlusOutlined />
           </template>

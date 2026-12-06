@@ -1,24 +1,31 @@
 <script setup lang="ts">
-import type { Relay, RelayCredentials, ServerLiveStatus, UsageServerRow } from '@/api/types'
+import type { JobKind, Relay, RelayCredentials, ServerLiveStatus, ServerPing, UsageServerRow } from '@/api/types'
 import type { Ref } from 'vue'
 import type { ListView } from '@/components/common/ListToolbar.vue'
+import type { ChipKey } from '@/utils/probeDashboard'
 import { CloudServerOutlined, PlusOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { serversApi, usageApi } from '@/api'
 import ListToolbar from '@/components/common/ListToolbar.vue'
+import ProbeSummary from '@/components/servers/ProbeSummary.vue'
 import ServerCard from '@/components/servers/ServerCard.vue'
+import ServerFilterChips from '@/components/servers/ServerFilterChips.vue'
+import ServerTable from '@/components/servers/ServerTable.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import ListSkeleton from '@/components/ui/ListSkeleton.vue'
 import LoadError from '@/components/ui/LoadError.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
+import { useFavorites } from '@/composables/useFavorites'
+import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useNow } from '@/composables/useNow'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
+import { buildRow, chipCounts, chipMatch, favFirst, roleMatch, searchMatch } from '@/utils/probeDashboard'
 import { serverDetailLocation, serverTestMessage, serverTestOk } from '@/utils/serverDetail'
 import { LIVE_STALE_MS, markReconnecting } from '@/utils/serverStatus'
 import { isExitServer } from '@/utils/servers'
@@ -28,7 +35,6 @@ const AddRelayWizard = defineAsyncComponent(() => import('@/components/relays/Ad
 const RelayBinariesCard = defineAsyncComponent(() => import('@/components/relays/RelayBinariesCard.vue'))
 const RelayDeleteModal = defineAsyncComponent(() => import('@/components/relays/RelayDeleteModal.vue'))
 const RelayEditModal = defineAsyncComponent(() => import('@/components/relays/RelayEditModal.vue'))
-const RelayJobModal = defineAsyncComponent(() => import('@/components/relays/RelayJobModal.vue'))
 const AddServerWizard = defineAsyncComponent(() => import('@/components/servers/AddServerWizard.vue'))
 const AdoptLegacyModal = defineAsyncComponent(() => import('@/components/servers/AdoptLegacyModal.vue'))
 const ServerDeleteModal = defineAsyncComponent(() => import('@/components/servers/ServerDeleteModal.vue'))
@@ -44,23 +50,29 @@ const { relays: servers, loading } = storeToRefs(relaysStore)
 const now = useNow()
 
 const view = ref<ListView>('card')
+// v0.31 卡片 / 表格 (remembered by ListToolbar under sy-view:servers); phones always get cards
+const mobile = useMediaQuery('(max-width: 767px)')
+const shownView = computed<ListView>(() => (mobile.value ? 'card' : view.value))
+/** v0.31 role filter (the old 有问题 / 未部署 are chips now) */
 const filter = ref('all')
+const query = ref('')
+const chip = ref<ChipKey | null>(null)
 const selected = ref<number[]>([])
 const testing = ref(new Set<number>())
+const favorites = useFavorites('servers')
 
 const filterOptions = [
   { label: '全部', value: 'all' },
   { label: '出口', value: 'exit' },
   { label: '中转', value: 'relay' },
-  { label: '有问题', value: 'problem' },
-  { label: '未部署', value: 'new' },
 ]
 
-// v0.10: this period's traffic + statistics switch per server (card line)
+// v0.10: this period's traffic + statistics switch per server (card meter, 本期流量 tile);
+// v0.31 range=24h: the rows are the same for every range, the traffic series is smaller
 const usage = ref(new Map<number, UsageServerRow>())
 async function loadUsage() {
   try {
-    const r = await usageApi.servers('30d')
+    const r = await usageApi.servers('24h')
     usage.value = new Map((r.rows ?? []).map(x => [x.id, x]))
   }
   catch {}
@@ -70,6 +82,8 @@ async function loadUsage() {
 // the SSH sessions running on the panel); the last answer stays when a poll fails, and the
 // cards stop trusting it after LIVE_STALE_MS (离线, 「无法获取实时状态」)
 const liveStatus = shallowRef(new Map<number, ServerLiveStatus>())
+/** v0.31 家到服务器的延迟 (same answer; absent on older backends) */
+const pings = shallowRef(new Map<number, ServerPing>())
 const liveAt = ref(0)
 let statusBusy = false
 let statusTimer: ReturnType<typeof setInterval> | undefined
@@ -80,6 +94,7 @@ async function loadStatus() {
   try {
     const r = await serversApi.status(true)
     liveStatus.value = new Map(Object.entries(r.servers ?? {}).map(([id, v]) => [Number(id), v]))
+    pings.value = new Map(Object.entries(r.ping ?? {}).map(([id, v]) => [Number(id), v]))
     liveAt.value = Date.now()
   }
   catch {}
@@ -139,21 +154,40 @@ onBeforeUnmount(() => {
 
 const empty = computed(() => relaysStore.loaded && !servers.value.length)
 const loadFailed = computed(() => !!loadError.value && !relaysStore.loaded)
-const filtered = computed(() => servers.value.filter((r) => {
-  switch (filter.value) {
-    case 'exit':
-      return isExitServer(r)
-    case 'relay':
-      return !isExitServer(r) || r.roleRelay !== false
-    case 'problem':
-      return r.status === 'failed' || r.status === 'unreachable'
-    case 'new':
-      return r.status === 'new' || !!r.pendingDeploy
-    default:
-      return true
-  }
-}))
-const visibleIds = computed(() => filtered.value.map(r => r.id))
+
+// v0.31 one row model per server for the tiles, chips, cards and table
+// (the live answer's age decides whether it is still trusted, like on the cards)
+const clock = useNow(2000)
+const rows = computed(() => {
+  const age = liveAt.value ? Math.max(0, clock.value - liveAt.value) : 0
+  const favs = favorites.ids.value
+  return servers.value.map(s => buildRow(s, {
+    live: liveStatus.value.get(s.id),
+    age,
+    usage: usage.value.get(s.id),
+    ping: pings.value.get(s.id),
+    fav: favs.has(s.id),
+  }))
+})
+/** role + search; the chip counts are taken here, so a count is what clicking the chip shows */
+const searched = computed(() => rows.value.filter(r => roleMatch(r.server, filter.value) && searchMatch(r.server, query.value)))
+const counts = computed(() => chipCounts(searched.value, favorites.ids.value))
+const filtered = computed(() => {
+  const c = chip.value
+  return favFirst(c ? searched.value.filter(r => chipMatch(c, r, favorites.ids.value)) : searched.value)
+})
+const narrowed = computed(() => filter.value !== 'all' || !!query.value.trim() || !!chip.value)
+function clearFilters() {
+  filter.value = 'all'
+  query.value = ''
+  chip.value = null
+}
+// ids of deleted servers leave the favourites once the list is in
+watch(() => relaysStore.loaded && servers.value.map(r => r.id), (ids) => {
+  if (ids)
+    favorites.prune(ids)
+}, { immediate: true })
+const visibleIds = computed(() => filtered.value.map(r => r.server.id))
 watch(visibleIds, (ids) => {
   const vis = new Set(ids)
   if (selected.value.some(id => !vis.has(id)))
@@ -166,14 +200,18 @@ const relayWizardOpen = ref(false)
 const current = ref<Relay | null>(null)
 const live = computed(() => (current.value ? relaysStore.byId(current.value.id) ?? current.value : null))
 const editOpen = ref(false)
+/** v0.31 the one progress dialog (ServerJobModal) for exits and relay-only records */
 const jobOpen = ref(false)
-const relayJobOpen = ref(false)
-const jobKind = ref<'deploy' | 'uninstall'>('deploy')
+const jobKind = ref<JobKind>('deploy')
+/** 「查看进度」 on a card: the dialog opens on this job instead of starting one */
+const jobId = ref<string | null>(null)
 const deleteOpen = ref(false)
 const relayDeleteOpen = ref(false)
 const adoptOpen = ref(false)
 /** the next ServerJobModal deploy takes over an old install */
 const adoptDeploy = ref(false)
+/** the server the last 接管 ran on: 「查看进度」 there keeps adoptLegacy for 重试 */
+const adoptFor = ref<number | null>(null)
 /** unsaved SSH login typed in 添加服务器 / 接管旧安装, for that takeover only */
 const adoptCreds = shallowRef<RelayCredentials | null>(null)
 
@@ -191,7 +229,6 @@ const seen = {
   relayWizard: opened(relayWizardOpen),
   edit: opened(editOpen),
   job: opened(jobOpen),
-  relayJob: opened(relayJobOpen),
   adopt: opened(adoptOpen),
   delete: opened(deleteOpen),
   relayDelete: opened(relayDeleteOpen),
@@ -220,10 +257,11 @@ function act(r: Relay, which: Action) {
     case 'deploy':
     case 'uninstall':
       adoptDeploy.value = false
+      if (adoptFor.value === r.id)
+        adoptFor.value = null
       jobKind.value = which
-      if (exit)
-        jobOpen.value = true
-      else relayJobOpen.value = true
+      jobId.value = null
+      jobOpen.value = true
       break
     case 'remove':
       if (exit)
@@ -238,20 +276,31 @@ function adoptNew(s: Relay, c: RelayCredentials) {
   adoptCreds.value = c
 }
 
-/** 接管旧安装 prepared: run the deploy with adoptLegacy (always the exit-server job modal) */
+/** 接管旧安装 prepared: run the deploy with adoptLegacy */
 function deployAdopt(s: Relay, c: RelayCredentials | null) {
   adoptCreds.value = c
   current.value = relaysStore.byId(s.id) ?? s
   jobKind.value = 'deploy'
+  jobId.value = null
   adoptDeploy.value = true
+  adoptFor.value = s.id
+  jobOpen.value = true
+}
+/** v0.31 「查看进度」 / 「查看详情」 on a card */
+function showJob(r: Relay, id: string, kind: JobKind) {
+  current.value = r
+  jobKind.value = kind
+  jobId.value = id
+  adoptDeploy.value = adoptFor.value === r.id
   jobOpen.value = true
 }
 watch(jobOpen, (v) => {
-  if (!v && adoptDeploy.value) {
-    adoptDeploy.value = false
-    adoptCreds.value = null
+  if (v)
+    return
+  // unsaved SSH login: dropped with the dialog (a 重试 asks again)
+  adoptCreds.value = null
+  if (adoptDeploy.value)
     void loadUsage()
-  }
 })
 
 async function test(ids: number[]) {
@@ -310,48 +359,83 @@ async function test(ids: number[]) {
       </template>
     </EmptyState>
     <template v-else-if="relaysStore.loaded">
-      <ListToolbar
-        v-model:view="view"
-        v-model:filter="filter"
+      <ProbeSummary :rows="rows" />
+      <div class="sy-sv-listhead">
+        <ListToolbar
+          v-model:view="view"
+          v-model:filter="filter"
+          v-model:selected="selected"
+          v-model:query="query"
+          title="服务器"
+          :count="narrowed ? filtered.length : servers.length"
+          :total="narrowed ? servers.length : undefined"
+          :filter-options="filterOptions"
+          :visible-ids="visibleIds"
+          search-placeholder="搜索名称、地址、服务商"
+          storage-key="servers"
+        >
+          <template #batch>
+            <a-button size="small" :loading="[...testing].some(id => selected.includes(id))" @click="test([...selected])">
+              检测
+            </a-button>
+          </template>
+        </ListToolbar>
+        <ServerFilterChips v-model="chip" :counts="counts" />
+      </div>
+      <a-empty v-if="!filtered.length" description="没有符合条件的服务器" class="py-10">
+        <a-button v-if="narrowed" type="link" @click="clearFilters">
+          清除筛选
+        </a-button>
+      </a-empty>
+      <ServerTable
+        v-else-if="shownView === 'table'"
         v-model:selected="selected"
-        title="服务器"
-        :count="servers.length"
-        :filter-options="filterOptions"
-        :visible-ids="visibleIds"
-        hide-view-toggle
-        storage-key="servers"
-      >
-        <template #batch>
-          <a-button size="small" :loading="[...testing].some(id => selected.includes(id))" @click="test([...selected])">
-            检测
-          </a-button>
-        </template>
-      </ListToolbar>
-      <a-empty v-if="!filtered.length" description="没有符合条件的服务器" class="py-10" />
-      <div v-else class="sy-card-grid">
-        <ServerCard
-          v-for="r in filtered"
-          :key="r.id"
-          :server="r"
-          :selected="selected.includes(r.id)"
-          :testing="testing.has(r.id)"
-          :now="now"
-          :usage="usage.get(r.id)"
-          :live="liveStatus.get(r.id)"
-          :live-at="liveAt"
-          @update:selected="v => (selected = v ? [...selected.filter(x => x !== r.id), r.id] : selected.filter(x => x !== r.id))"
-          @test="test([r.id])"
-          @deploy="act(r, 'deploy')"
-          @protocols="act(r, 'protocols')"
-          @detail="act(r, 'detail')"
-          @info="act(r, 'info')"
-          @share="act(r, 'share')"
-          @nodes="act(r, 'nodes')"
-          @edit="act(r, 'edit')"
-          @uninstall="act(r, 'uninstall')"
-          @remove="act(r, 'remove')"
-          @adopt="act(r, 'adopt')"
-        />
+        :rows="filtered"
+        :testing="testing"
+        @test="(r: Relay) => test([r.id])"
+        @deploy="(r: Relay) => act(r, 'deploy')"
+        @protocols="(r: Relay) => act(r, 'protocols')"
+        @detail="(r: Relay) => act(r, 'detail')"
+        @info="(r: Relay) => act(r, 'info')"
+        @share="(r: Relay) => act(r, 'share')"
+        @nodes="(r: Relay) => act(r, 'nodes')"
+        @edit="(r: Relay) => act(r, 'edit')"
+        @uninstall="(r: Relay) => act(r, 'uninstall')"
+        @remove="(r: Relay) => act(r, 'remove')"
+        @adopt="(r: Relay) => act(r, 'adopt')"
+        @job="(r: Relay, id: string, kind: JobKind) => showJob(r, id, kind)"
+        @favorite="(r: Relay) => favorites.toggle(r.id)"
+      />
+      <div v-else class="sy-probe-wrap">
+        <div class="sy-probe-grid">
+          <ServerCard
+            v-for="{ server: r, ping: pg, fav } in filtered"
+            :key="r.id"
+            :server="r"
+            :selected="selected.includes(r.id)"
+            :testing="testing.has(r.id)"
+            :now="now"
+            :usage="usage.get(r.id)"
+            :live="liveStatus.get(r.id)"
+            :live-at="liveAt"
+            :ping="pg"
+            :favorite="fav"
+            @update:selected="v => (selected = v ? [...selected.filter(x => x !== r.id), r.id] : selected.filter(x => x !== r.id))"
+            @test="test([r.id])"
+            @deploy="act(r, 'deploy')"
+            @protocols="act(r, 'protocols')"
+            @detail="act(r, 'detail')"
+            @info="act(r, 'info')"
+            @share="act(r, 'share')"
+            @nodes="act(r, 'nodes')"
+            @edit="act(r, 'edit')"
+            @uninstall="act(r, 'uninstall')"
+            @remove="act(r, 'remove')"
+            @adopt="act(r, 'adopt')"
+            @job="(id: string, kind: JobKind) => showJob(r, id, kind)"
+            @favorite="favorites.toggle(r.id)"
+          />
+        </div>
       </div>
     </template>
     <SectionCard
@@ -366,9 +450,42 @@ async function test(ids: number[]) {
   <AddServerWizard v-if="seen.wizard.value" v-model:open="wizardOpen" @relay-only="relayWizardOpen = true" @manage="(r: Relay) => act(r, isExitServer(r) ? 'protocols' : 'edit')" @adopt="adoptNew" />
   <AddRelayWizard v-if="seen.relayWizard.value" v-model:open="relayWizardOpen" />
   <RelayEditModal v-if="seen.edit.value" v-model:open="editOpen" :relay="live" />
-  <ServerJobModal v-if="seen.job.value" v-model:open="jobOpen" :server="live" :kind="jobKind" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" :credentials="adoptCreds" />
+  <ServerJobModal v-if="seen.job.value" v-model:open="jobOpen" :server="live" :kind="jobKind" :job-id="jobId" :adopt-legacy="adoptDeploy" :confirmed="adoptDeploy" :credentials="adoptCreds" />
   <AdoptLegacyModal v-if="seen.adopt.value" v-model:open="adoptOpen" :server="live" :credentials="adoptCreds" @deploy="deployAdopt" />
-  <RelayJobModal v-if="seen.relayJob.value" v-model:open="relayJobOpen" :relay="live" :kind="jobKind" />
   <ServerDeleteModal v-if="seen.delete.value" v-model:open="deleteOpen" :server="live" />
   <RelayDeleteModal v-if="seen.relayDelete.value" v-model:open="relayDeleteOpen" :relay="live" />
 </template>
+
+<style scoped>
+/* toolbar → filter chips: 8 (one group); the page groups around it are 16 apart (sy-stack) */
+.sy-sv-listhead {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.sy-sv-listhead > .sy-lt { margin-bottom: 0; }
+/* v0.31 probe grid: columns follow the content width (container query), not the viewport.
+   Each card spans six auto rows (subgrid, see ServerCard) and brings its own 12px bottom margin,
+   so the rows have no gap of their own. */
+.sy-probe-wrap {
+  container-type: inline-size;
+}
+.sy-probe-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: auto;
+  column-gap: 12px;
+  row-gap: 0;
+  margin-bottom: -12px;
+}
+@container (min-width: 620px) {
+  .sy-probe-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 960px) {
+  .sy-probe-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (min-width: 1360px) {
+  .sy-probe-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+</style>

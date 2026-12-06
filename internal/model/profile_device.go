@@ -72,13 +72,17 @@ func newTargetResolver(d Device, nodes []Node) *targetResolver {
 		return 2
 	}
 	twin := func(n Node) int {
-		if n.DirectTwin {
+		switch {
+		case n.DirectTwin:
+			return 2
+		case n.ViaTwin:
 			return 1
 		}
 		return 0
 	}
 	// v0.30: the direct twins after the nodes of the servers (a select
-	// group by name takes a node behind the relay first)
+	// group by name takes a node behind the relay first); v0.31 the relay
+	// variants (额外中转) between them
 	slices.SortStableFunc(r.nodes, func(a, b Node) int {
 		return cmp.Or(cmp.Compare(rank(a), rank(b)), cmp.Compare(twin(a), twin(b)), cmp.Compare(a.ID, b.ID))
 	})
@@ -165,10 +169,10 @@ func (r *targetResolver) expand(t string, visiting map[int64]bool) exitSet {
 	}
 	if id, ok := refID(t, "server"); ok {
 		// v0.30: a whole server is its nodes behind the relay; a direct
-		// twin only when it is the device's own default
+		// twin (or relay variant) only when it is the device's own default
 		def := canonExit(r.d.DefaultOutbound)
 		return exitSet{exits: r.defaultFirst(r.pick(func(n Node) bool {
-			return n.ServerID != nil && *n.ServerID == id && (!n.DirectTwin || NodeRef(n.ID) == def)
+			return n.ServerID != nil && *n.ServerID == id && (!n.IsTwin() || NodeRef(n.ID) == def)
 		}))}
 	}
 	if id, ok := refID(t, "ext"); ok {
@@ -187,15 +191,16 @@ func (r *targetResolver) expand(t string, visiting map[int64]bool) exitSet {
 	ordered := g.Kind == GroupKindFallback
 	automatic := g.Kind == GroupKindURLTest || g.Kind == GroupKindLoadBalance || ordered
 	named := func() []OutboundRef {
-		// v0.30: the direct twins join a group by name only when it is
-		// chosen by hand (select), and on a device only when the keywords
-		// match no other node at all, enabled or not (include 「直连」): a
-		// twin never stands in for a node behind the relay that is
-		// disabled, which would silently skip the relay.
+		// v0.30: the direct twins (v0.31 and relay variants) join a group
+		// by name only when it is chosen by hand (select), and on a device
+		// only when the keywords match no other node at all, enabled or
+		// not (include 「直连」 or the relay's name): a twin never stands in
+		// for a node behind the relay that is disabled, which would
+		// silently skip the relay.
 		twins := !automatic && !slices.ContainsFunc(r.nodes, func(n Node) bool {
-			return !n.DirectTwin && NameMatches(n.Name, g.Include, g.Exclude)
+			return !n.IsTwin() && NameMatches(n.Name, g.Include, g.Exclude)
 		})
-		return r.pick(func(n Node) bool { return (twins || !n.DirectTwin) && NameMatches(n.Name, g.Include, g.Exclude) })
+		return r.pick(func(n Node) bool { return (twins || !n.IsTwin()) && NameMatches(n.Name, g.Include, g.Exclude) })
 	}
 	if !ordered && g.Kind != GroupKindURLTest && g.Kind != GroupKindLoadBalance { // select
 		for _, m := range g.Members {

@@ -18,7 +18,7 @@ const view = computed(() => {
 </script>
 
 <template>
-  <span class="sy-lat mono" :class="`sy-tone-${view.tone}`">
+  <span class="sy-lat sy-num" :class="`sy-tone-${view.tone}`">
     <LoadingOutlined v-if="testing" aria-hidden="true" />
     <span v-else class="sy-lat-dot" aria-hidden="true" />
     {{ view.text }}

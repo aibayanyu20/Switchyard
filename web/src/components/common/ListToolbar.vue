@@ -15,6 +15,8 @@ export type ListView = 'card' | 'table'
 const props = withDefaults(defineProps<{
   title: string
   count: number
+  /** all items: given (a filter or search narrows the list), the count reads 「1 / 5」 */
+  total?: number
   filterOptions: Array<{ label: string, value: string }>
   /** ids currently visible (select-all acts on these) */
   visibleIds: number[]
@@ -64,7 +66,7 @@ function toggleAll(checked: boolean) {
 <template>
   <div class="sy-lt">
     <div class="sy-lt-row">
-      <span class="sy-lt-title">{{ title }}<span class="sy-lt-count">{{ count }}</span></span>
+      <span class="sy-lt-title">{{ title }}<span class="sy-lt-count" :title="total !== undefined ? `显示 ${count} 个，共 ${total} 个` : undefined">{{ total !== undefined ? `${count} / ${total}` : count }}</span></span>
       <a-segmented v-if="!hideViewToggle && !mobile" v-model:value="view" :options="viewOptions" size="small" />
       <a-segmented v-if="!mobile" v-model:value="filter" :options="filterOptions" size="small" />
       <a-input
@@ -96,8 +98,11 @@ function toggleAll(checked: boolean) {
       >
         全选
       </a-checkbox>
-      <span class="flex-1" />
-      <slot name="extra" />
+      <!-- only with an extra slot: an empty spacer wraps onto a second, empty row on a phone -->
+      <template v-if="$slots.extra">
+        <span class="flex-1" />
+        <slot name="extra" />
+      </template>
     </div>
     <a-drawer v-if="mobile" v-model:open="drawerOpen" title="筛选" placement="bottom" size="auto" root-class="sy-sheet">
       <div class="flex flex-col gap-4">
@@ -129,14 +134,14 @@ function toggleAll(checked: boolean) {
 .sy-lt {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 .sy-lt-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px 14px;
+  gap: 8px 12px;
   min-width: 0;
 }
 .sy-lt-title {
@@ -148,13 +153,16 @@ function toggleAll(checked: boolean) {
   color: var(--sy-fg);
 }
 .sy-lt-count {
-  font-family: var(--sy-font-mono);
   font-size: 14px;
+  font-variant-numeric: tabular-nums;
   color: var(--sy-muted);
 }
 .sy-lt-search {
-  width: 200px;
-  max-width: 100%;
+  /* 240px fits 「搜索名称、地址、服务商」 without 「…」; it gives way (down to 120px on a phone)
+     before anything after it (筛选, 全选) wraps to a second row */
+  flex: 1 1 120px;
+  min-width: 0;
+  max-width: 240px;
 }
 .sy-lt-active {
   margin-inline-start: 4px;

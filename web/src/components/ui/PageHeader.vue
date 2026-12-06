@@ -98,6 +98,10 @@ onBeforeUnmount(() => {
   flex: 1 1 240px;
   min-width: 0;
 }
+/* phones: the sub line wraps beside the primary button instead of leaving it alone on a row */
+@media (max-width: 767px) {
+  .sy-ph-text { flex-basis: 160px; }
+}
 .sy-ph-title-row {
   display: flex;
   align-items: center;

@@ -158,10 +158,12 @@ function goCheck() {
         </a-button>
       </div>
       <div class="sy-gs-hostrow">
-        <a-input v-model:value="hostInput" class="mono" placeholder="或手动填写 IP / 域名" allow-clear :status="hostProblem ? 'error' : undefined" @press-enter="!hostProblem && saveHost(hostInput)" />
-        <a-button type="primary" :disabled="!hostInput.trim() || !!hostProblem" :loading="savingHost" @click="saveHost(hostInput)">
-          保存
-        </a-button>
+        <a-space-compact>
+          <a-input v-model:value="hostInput" class="mono flex-1 min-w-0" placeholder="或手动填写 IP / 域名" allow-clear :status="hostProblem ? 'error' : undefined" @press-enter="!hostProblem && saveHost(hostInput)" />
+          <a-button type="primary" :disabled="!hostInput.trim() || !!hostProblem" :loading="savingHost" @click="saveHost(hostInput)">
+            保存
+          </a-button>
+        </a-space-compact>
         <a-button @click="editingHost = false">
           取消
         </a-button>
@@ -201,10 +203,12 @@ function goCheck() {
                 </a-button>
               </div>
               <div class="sy-gs-hostrow">
-                <a-input v-model:value="hostInput" class="mono" :placeholder="choices.length ? '或手动填写 IP / 域名' : '填写服务器的 IP 或域名，比如 192.168.1.10'" allow-clear :status="hostProblem ? 'error' : undefined" @press-enter="!hostProblem && saveHost(hostInput)" />
-                <a-button type="primary" :disabled="!hostInput.trim() || !!hostProblem" :loading="savingHost" @click="saveHost(hostInput)">
-                  保存
-                </a-button>
+                <a-space-compact>
+                  <a-input v-model:value="hostInput" class="mono flex-1 min-w-0" :placeholder="choices.length ? '或手动填写 IP / 域名' : '填写服务器的 IP 或域名，比如 192.168.1.10'" allow-clear :status="hostProblem ? 'error' : undefined" @press-enter="!hostProblem && saveHost(hostInput)" />
+                  <a-button type="primary" :disabled="!hostInput.trim() || !!hostProblem" :loading="savingHost" @click="saveHost(hostInput)">
+                    保存
+                  </a-button>
+                </a-space-compact>
               </div>
               <div v-if="hostProblem" class="text-caption sy-gs-err">
                 {{ hostProblem }}

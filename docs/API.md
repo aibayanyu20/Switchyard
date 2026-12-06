@@ -1869,6 +1869,8 @@ record may have both roles (`ss-in` stays the first inbound, byte-identical).
 | `inbounds` | InboundView[] | exit protocols (below) |
 | `viaRelayId` | int\|null | generated nodes dial through this relay record |
 | `viaRelayName` | string | its name |
+| `viaExtraIds` | int[] | v0.31 额外中转: more relays, in order, the generated nodes can also go through (always an array, `[]` = none). Requires `viaRelayId`; never the server itself, `viaRelayId` or twice; each must have the relay role; at most 8. Each gives every generated node a relay variant `"<node> · 经 <relay>"`, chosen by hand only; see "Relay variants (v0.31, 额外中转)" |
+| `viaExtras` | `[{id, name}]` | v0.31 read-only: `viaExtraIds` with their names (`#<id>` for one that is gone; always an array) |
 | `sshViaId` | int\|null | v0.27 连接方式: the SSH login (probe, deploy, uninstall, usage export, 下载订阅经由) goes through this server; see "Login through another server (v0.27)" |
 | `sshViaName` | string | its name |
 | `firewallAuto` | bool | open the ports in ufw/firewalld on deploy (default true) |
@@ -1922,7 +1924,7 @@ socks mixed → TCP+UDP (listen TCP); hysteria2 hysteria tuic → UDP;
 shadowsocks naive → TCP+UDP.
 
 Nodes gain `serverId`, `serverInbound`, `serverName` (generated nodes;
-v0.30 also `directTwin`, see below).
+v0.30 also `directTwin`, v0.31 `viaTwin`, see below).
 Generated nodes are upserted in place on every deploy (id, name, enabled and
 rules are kept; outbound, summary, source and `relayId = viaRelayId` are
 overwritten). PUT `/api/nodes/{id}` on one may change only `name`/`enabled`
@@ -1988,6 +1990,81 @@ subscription twin. The server view (`inbounds[].nodeId`), deploy delays and
 the health check use the node behind the relay; `generatedNodeCount`
 counts twins too.
 
+**Relay variants (v0.31, 额外中转).** One exit can be reached through
+more than one relay: `viaRelayId` is the primary relay (主中转) and
+`viaExtraIds` the extra ones. For each extra relay R every generated node
+of the exit has a relay variant: another generated node (`viaTwin: true`,
+same `serverId` / `serverInbound`, `relayId: R`, `directTwin: false`) with
+the same outbound, compiled with `"detour":"relay-<R>"` (relay-R is emitted
+even while R is 停用: never silently direct), named
+`"<node> · 经 <R's name>"` (the node's name cut first to fit 128
+characters, never ` · 经 `). Like a direct twin it keeps its id across
+deploys and edits; outbound, wrapper, summary, `source` and name follow its
+node (a hand rename of the node, a server rename, and a rename of R all
+rename it); `enabled` (copied when it is created) and rules are its own; a
+changed outbound resets its delay. PUT `/api/nodes/{id}` may change
+`enabled` only (another `name` → 400 「这个节点的名字跟着「…」走」); DELETE →
+409 `server_managed` 「这是服务器「X」经「R」的节点，请到服务器详情的「经过哪台中转」里去掉「R」」.
+Variants are never chosen automatically, exactly like direct twins: a
+`server:<id>` target, url-test / fallback / load-balance groups and keyword
+auto-members leave them out; a `select` group adds them by name only when
+its keywords match no other node (e.g. `include: ["丽萨"]`). Order
+everywhere (节点 page, 节点选择, server groups, select groups, Clash
+`GLOBAL`): the node, its variants in `viaExtraIds` order, then its 直连
+twin. The direct twin stays one per protocol and depends on the primary
+relay only. The server view (`inbounds[].nodeId`), deploy delays and the
+health check use the node through the primary relay (a deploy also tests
+the enabled variants and saves their latency, outside its result).
+
+Variants are created by a PUT that adds an extra relay (applied to the
+gateway at once, no deploy of the exit) or, before the first deploy, by
+that deploy; removed when the relay leaves `viaExtraIds`, `viaRelayId` is
+cleared, the protocol or the server goes. A variant still used (device,
+node or global rules, settings, 规则方案 rule target / final target /
+group member `node:<id>`) blocks taking its relay off: PUT → 409
+`via_twin_in_use` `{refs}` 「经「R」的节点还在被使用：…。请先把这些出口改成对应的原节点…」
+(nothing is saved). A relay that is any server's extra relay cannot lose
+its relay role (409 `relay_in_use` 「服务器 B 把它当作额外中转」) or be
+deleted (409 `relay_referenced`); `?detach=1` never makes generated nodes
+direct (it detaches only nodes of the user's own: `detached` lists only
+those). Setting `viaRelayId` to one of the current extras swaps the two:
+every node id keeps its route (and delay, and whatever picked it), the
+node through the new primary gets the primary name, the old primary takes
+the extra's place in `viaExtraIds`. The deploy and the Trojan takeover never
+change `viaExtraIds`.
+
+Subscriptions: an extra relay R carries the exit for subscribers like the
+primary does: R's 订阅中转 `sub-in` gets the exit's destinations and R gets
+the 转发端口 `fwd-<exit>-<key>` (ports from its NAT ports or 放行的端口区间),
+and R is redeployed by itself (saved credentials) after the PUT, exactly
+like a relay that became primary; a relay that is nobody's extra keeps its
+config and hashes (no redeploy on upgrade). Each node then also comes as
+`"<node> · 经 <R>"` (made unique with ` 2`… like twins), right after the
+node and before its 直连 twin, in the groups chosen by hand only (节点选择,
+the server group, custom `select` groups by member or keyword, Clash
+`GLOBAL`), never in 自动选择 / url-test groups; a custom group member
+`node:<variant id>` stands for it. In a custom `select` group a variant
+follows its node when the node is in it (unless an `exclude` keyword
+matches the variant's name), and joins by an `include` keyword of its own
+only when the keywords match no node at all, as on the gateway: `include:
+["丽萨"]` is a group of the nodes by way of 丽萨美国, while a region keyword
+like `美国` that matches nodes never pulls in another country's
+`"… · 经 丽萨美国"`. Clash and sing-box dial it through R's
+`sub-in` (`dialer-proxy` / `detour` `中转 · <R>`), or by way of R's
+转发端口 where the client cannot chain it; Quantumult X, Shadowrocket and
+links only by way of R's 转发端口. A variant that cannot really go through
+R (not deployed yet, no forward port) is left out with a warning, never
+rendered as a direct node. While R waits for its deploy, Clash and sing-box
+chain a variant through R's `sub-in` only if R's last deploy already let
+subscribers through to this exit (R planned 转发端口 for it); right after R
+was added it is left out (or dialled at a 转发端口) until R is deployed.
+After a deploy of the exit the variants are delay-tested too (their
+latency is saved; the deploy result and the health check stay with the
+nodes through the primary relay). Sharing a variant
+(`GET /api/nodes/{id}/share`) gives the link of its node, direct to the
+exit; its warning says so (「…不经过「R」…」). The exit's security group must let R's IP in
+too (the `chain_unreachable` hint lists the extra relays' addresses).
+
 The ShadowTLS node is an ss2022
 outbound (`udp_over_tcp`) plus a wrapper compiled as `node-<id>-stls`
 (`detour` chain node → wrapper → relay); activity attributes `-stls` to the
@@ -2040,7 +2117,10 @@ Poll every 3 s while the page is visible.
   "memUsed": 7945000000, "memTotal": 33101234176, "diskUsed": 7944916992,
   "diskTotal": 105088483328, "rxTotal": 123456789, "txTotal": 98765432,
   "rxRate": 48701, "txRate": 1200, "uptime": 527571, "load1": 0.08,
-  "os": "ubuntu", "arch": "amd64"}}}
+  "load5": 0.04, "load15": 0.01, "os": "ubuntu", "arch": "amd64"}},
+ "ping": {"3": {"kind": "relay", "port": 32001, "every": 30, "ms": 58, "loss": 0,
+  "rounds": [{"at": "2026-12-04T09:59:30Z", "ms": 61, "sent": 3, "lost": 0},
+             {"at": "2026-12-04T10:00:00Z", "ms": 58, "sent": 3, "lost": 0}]}}}
 ```
 
 - Keys are server ids. A server is **absent** when no live data can exist
@@ -2060,8 +2140,72 @@ Poll every 3 s while the page is visible.
 - `os` (os_id of /etc/os-release) and `arch` (amd64 / arm64, else
   `uname -m`) as seen live, omitted when unknown; a server that was never
   deployed has no saved `os` / `arch`.
+- `load1`, `load5`, `load15` (v0.31: `load5` / `load15` added): the load
+  averages of `/proc/loadavg`; 0 when unknown.
 - The login runs no privilege check (no `id -u` / `sudo`): any account
   works, root or sudo are not needed.
+
+#### `ping`: 从家里到这台服务器 (v0.31)
+
+Home → server latency and packet loss, measured by the panel itself (it
+runs at home, on the gateway) as the **TCP connect time** (SYN → SYN/ACK).
+The panel's own traffic never enters the gateway TUN, so these connects go
+direct from home, never through a proxy. Nothing runs on the servers.
+
+`ping` is always present (`{}` when empty), keyed by server id, for every
+**enabled** server with an address (`serverAddress`, else `host`),
+whether or not SSH credentials are saved. Disabled and address-less
+servers are absent. What is dialled, first match wins:
+
+1. `kind: "relay"`: a deployed relay (relay role, `listenPort` > 0,
+   `deployedAt` set) → the address above : the public relay port (NAT
+   mapping honoured). This is the port home devices dial via this relay.
+2. `kind: "inbound"`: a deployed server with a TCP exit protocol → the
+   first TCP inbound in `inbounds` order (UDP-only protocols such as
+   hysteria2 / tuic are skipped), public port.
+3. `kind: "ssh"`: otherwise, when SSH does not go through another server
+   (`sshViaId` null) → `host : sshPort`. Only **one** attempt per round,
+   and the probe sends the identification line `SSH-2.0-SwitchyardPing\r\n`
+   and reads the server's before closing, so sshd logs a plain preauth close
+   rather than 「Did not receive identification string」 (fail2ban's ddos /
+   aggressive mode still counts preauth closes, hence one try). SSH is the last
+   choice on purpose: thousands of bare connects a day look like scanning to
+   fail2ban (ddos / aggressive mode), sshguard and CrowdSec, which could ban
+   the gateway and break deploys and 实时状态.
+4. `kind: "none"`: nothing can be dialled from home; `error` says why:
+   UDP-only and SSH goes through another server; not deployed yet and SSH
+   goes through another server; or SSH goes through another server and the
+   address (`serverAddress`, else `host`) is a private, CGNAT
+   (100.64.0.0/10), link-local or loopback IP literal. Such an address is
+   only reachable through that server; from home it would be some other
+   machine (a refusal there would look healthy) or nothing (100% loss), so
+   it is never dialled, whatever the kind would have been.
+
+Schedule: one round every 30 s, 3 attempts per round (ssh: 1), 300 ms apart,
+2 s timeout per attempt, at most 8 servers at once; a host name is resolved
+once per round (first IPv4, else IPv6; not part of the time). Rounds run
+only while the 实时状态 lease is live (the same `?live=1` lease above:
+45 s plus 60 s grace); the first one ≤ 2 s after the page opens. A plain
+GET without `live=1` still returns the stored rounds. The last 30 rounds (15 min) are
+kept in memory only; a new target (kind, address or port changed) starts
+over.
+
+- `kind`, `port` (the dialled public port; omitted for `none`), `every`
+  (seconds between rounds, 30).
+- `ms`: the **last** round's median of the answered attempts, integer ≥ 1;
+  `null` when the last round got no answer or there is no round yet.
+- `loss`: percent with one decimal, Σ`lost` / Σ`sent` × 100 over the
+  returned `rounds`; `null` when `rounds` is empty.
+- `rounds`: oldest first, at most 30, only those of the last 30 × `every`
+  (data from an earlier visit does not show as recent); always an array.
+  Each `{at, ms, sent, lost, error?}`: `at` RFC 3339 UTC (round start),
+  `ms` integer or `null` (none answered), `sent` 3 (ssh 1), `lost` 0…`sent`.
+- `error` (round and entry; omitted when empty): 「连接超时」, 「连接被重置」,
+  「网络不可达」, 「域名解析失败」, 「连接失败」 (anything else), or
+  「端口没有程序在监听（网络是通的）」: a refused connection counts as
+  **answered** (the path works, its time is used). On the entry: the last
+  round's `error`, or the reason of `kind: "none"`.
+- Colour thresholds are the UI's (Go returns raw numbers).
 
 ### Endpoints (canonical prefix; `/api/relays/*` are aliases)
 
@@ -2069,7 +2213,7 @@ Poll every 3 s while the page is visible.
 |---|---|---|
 | GET | `/api/servers` | `{servers: View[], relays: View[]}` |
 | GET | `/api/servers/catalog` | above |
-| GET | `/api/servers/status` | 实时状态, above (`?live=1` keeps the SSH sessions open) |
+| GET | `/api/servers/status` | 实时状态 + `ping` (v0.31), above (`?live=1` keeps the SSH sessions open and the latency rounds running) |
 | POST | `/api/servers/probe` | relay probe body + `roleRelay` (false = no relay port), `ports:[{port,tcp,udp}]` (≤64), `realityTargets:[host]` (≤8); response adds `ports:[{port,tcp,udp,busyTcp,busyUdp,ours}]` and `reality:[{host,ok,ms,detail}]` |
 | POST | `/api/servers` | 201 `{server, relay, apply}` (`/api/relays` keeps 200) |
 | GET | `/api/servers/binaries` | as relays |
@@ -2086,12 +2230,13 @@ inbound may carry `catalogId` (the preset is applied, the given fields win).
 The server fills keys, auto ports and secrets.
 
 **PUT** = relay fields plus optional `roleRelay`, `viaRelayId` (presence
-aware: `null` clears), `firewallAuto`, `exitAllowPrivate`, `keepDirect`, `exitDns` (`""` = system resolver), `natPorts` (`[]` = normal), `portRange` (`""` = none) and `inbounds`
+aware: `null` clears), `firewallAuto`, `exitAllowPrivate`, `keepDirect`, `viaExtraIds` (v0.31: absent = keep, `[]` = none; a body with only `viaRelayId` never touches them; `viaRelayId` set to one of them swaps the two, and may not come with `viaExtraIds` → 400 「更换主中转和修改额外中转请分两次保存」; clearing `viaRelayId` needs `viaExtraIds: []` in the same body → otherwise 400 「还有额外中转…」), `exitDns` (`""` = system resolver), `natPorts` (`[]` = normal), `portRange` (`""` = none) and `inbounds`
 (the FULL desired list matched by `key`; new entries have no key; `port`
 0/absent keeps the stored port). Removing an inbound whose node is used →
 409 `inbound_in_use` `{refs}`; switching the relay role off while used →
 409 `relay_in_use`. Changing `viaRelayId` re-points the generated nodes and
-applies immediately (no redeploy); protocol changes set `pendingDeploy`.
+applies immediately (no redeploy); so do `viaExtraIds` (the relay variants);
+protocol changes set `pendingDeploy`.
 
 **Deploy** body = relay deploy body + `regenerate` (new keys for every
 inbound after `secrets_lost`). Steps: `connect, system, binary, upload,
@@ -2193,10 +2338,11 @@ equivalent outbound (test).
 | `relay_in_use` | 409 | relay role off / delete while nodes or servers go through it |
 | `server_managed` | 409 | edit / delete / setRelay of a generated node |
 | `direct_twin_in_use` | 409 | v0.30: clearing `viaRelayId` / turning `keepDirect` off would remove a direct twin that is still referenced, 规则方案 included (`refs`) |
+| `via_twin_in_use` | 409 | v0.31: taking a relay off `viaExtraIds` (or clearing `viaRelayId` with them) would remove a relay variant that is still referenced, 规则方案 included (`refs`) |
 | `not_relay` | 409 | batch setRelay to a record without the relay role |
 | `secrets_lost` | 409 (deploy) / job | stored keys cannot be opened; deploy with `regenerate:true` |
 | `unreachable_port` | job | service runs, nothing reachable; hint lists the security-group ports |
-| `chain_unreachable` | job | direct TCP works but every node fails through `viaRelayId` (relay cannot reach the exit) |
+| `chain_unreachable` | job | direct TCP works but every node fails through `viaRelayId` (relay cannot reach the exit; the hint also names the addresses of the `viaExtraIds` relays, which need to be let in too) |
 | `reality_target_unreachable` | warn (system step) | the server cannot reach the camouflage site over TLS 1.3 |
 
 ### Migration (user_version 6)
@@ -2391,10 +2537,13 @@ subscription port.
 | `pausedReason` | `""`\|`quota`\|`expired` | set automatically; servers drop the user |
 | `active` | bool | enabled, not paused, not expired |
 | `includeExternal` | bool | default false: external nodes/rules are added to this user's subscription |
-| `allServers`, `serverIds` | | which servers the user may use |
+| `allServers` | bool | 全部服务器 (later ones too); wins over `pickNodes` |
+| `pickNodes` | bool | v0.31 选择节点 (only when `allServers` is false; always false otherwise): the user gets exactly `nodeIds` |
+| `serverIds` | int[] | 选择服务器: the chosen servers. With `pickNodes`: read-only, the servers of the chosen nodes (ascending); input ignored. `[]` with `allServers` |
+| `nodeIds` | int[] | v0.31: with `pickNodes`, the chosen generated nodes of 我的服务器 (ascending, unique; a node, its `· 经 X` and `· 直连` nodes are separate choices; a deleted node leaves the list by itself, with no error or event); `[]` otherwise. A chosen `· 经 X` / `· 直连` node whose node is not chosen comes on its own (also in 自动选择 and its server group); a lone `· 经 X` node is left out until its relay can carry it (or has its 转发端口), never direct. The user has an account on the servers of these nodes and a 订阅中转 key only on the relays they go through. New protocols and extra relays added later are not added to the list |
 | `ipv6Proxy` | bool | v0.29 「我的网络有 IPv6（IPv6 也走代理）」, default false. On: the Clash subscription has no `tun.route-address` (all of IPv6 goes into the TUN and through the rules; `dns.ipv6` stays false) and Shadowrocket gets `ipv6 = true`. Off: IPv6 stays outside the TUN (only the fake-ip range `fdfe:dcba:9877::/64`), so on a network with real IPv6 an app that gets an IPv6 address without our DNS goes out directly. sing-box, Quantumult X and links are the same either way (the sing-box subscription always has the TUN address `fdfe:dcba:9876::1/126` and, as `route.rules[0]` before `sniff`, `{"type":"logical","mode":"and","rules":[{"inbound":["tun-in"]},{"ip_version":6},{"port":53,"invert":true},{"ip_is_private":true,"invert":true}],"action":"reject","no_drop":true}`: public IPv6 is refused at connect time, apps fall back to IPv4 through the proxy, nothing goes around it). Turn it on only where the network has IPv6 and the nodes can reach IPv6: otherwise IPv6 connections are accepted by the TUN and then closed (mihomo completes the handshake before it dials) |
 | `periodUp`, `periodDown` | int | bytes in the current period, however long it is (counted from the hour of `periodStart`) |
-| `serverCount` | int | |
+| `serverCount` | int | exit servers the user may use (`pickNodes`: those with at least one chosen node) |
 | `externalNodeCount` | int | read-only: external-subscription nodes this user actually receives (enabled subscription, enabled node, not removed upstream); 0 when `includeExternal` is false or there are none |
 | `viaNodeCount` | int | v0.28, read-only: own nodes of this subscription that go through a relay |
 | `viaPending` | string[] | v0.28, read-only: names of their relays whose 订阅中转 is missing or waits for a deploy |
@@ -2405,12 +2554,24 @@ subscription port.
 | `viaFwdNoPort` | string[] | v0.29, read-only: NAT relays without a free port for some of them (add ports in `natPorts`, then deploy) |
 | `viaKeepDirect` | number | v0.29, read-only: how many of `viaNodeCount` also come as a direct twin `"<node> · 直连"` (the exit's `keepDirect`); not a fallback, no warning |
 | `viaKeepDirectFwd` | number | v0.29, read-only: those of `viaKeepDirect` that clients without chains (Quantumult X, Shadowrocket, links) get too: they list a twin only next to a node at a 转发端口 (never for ShadowTLS) |
+| `viaAltNodes` | number | v0.31, read-only: how many more nodes this subscriber gets by way of the exits' extra relays (`"<node> · 经 <relay>"`, one per extra relay and multi-user protocol; chosen by hand only; not counted in `viaNodeCount`) |
+| `viaAltPending` | string[] | v0.31, read-only: extra relays whose 订阅中转 is missing or waits for a deploy. Clash and sing-box leave their nodes out until it (never direct); an extra relay whose last deploy did not let anybody through to that exit yet is not chained through even while it is pending. Kept apart from `viaPending` / `viaNoPort` (main relays, whose nodes go direct meanwhile); a relay that is also the main relay of one of these exits is listed there only |
+| `viaAltNoPort` | string[] | v0.31, read-only: extra relays that are NAT machines (or have a full 放行的端口区间) without a free port for the 订阅中转 |
+| `viaAltFwdMissing` | string[] | v0.31, read-only: extra relays that have not got the 转发端口 of some of those yet: Quantumult X, Shadowrocket and links leave those nodes out until the relay is deployed (never for a subscriber who is not active, nor for ShadowTLS) |
+| `viaAltFwdNoPort` | string[] | v0.31, read-only: extra relays without a free port for some of those 转发端口 (a deploy alone does not help: add NAT ports or widen the range). Relays in `viaFwdPending` / `viaFwdNoPort` are not repeated in the two `viaAltFwd*` lists |
+
+With `pickNodes` (v0.31) the counters above count chosen nodes only:
+`viaNodeCount` / `viaFwd*` / `viaDirect` the chosen nodes, `viaKeepDirect*`
+those whose `· 直连` node is chosen too, `viaAlt*` the chosen `· 经 X` nodes
+(and only the extra relays that have one). For other subscribers they are
+unchanged.
 | `token` | string | |
 | `urls` | object | `auto` (by User-Agent), `clash`, `shadowrocket`, `quanx`, `singbox`, `links` |
 | `lastFetchAt`, `lastFetchUa`, `lastFetchIp` | | |
 
 - `GET /api/subscribers` → `Subscriber[]`; `GET /api/subscribers/{id}` → `Subscriber`.
-- `POST /api/subscribers` body: any of `{name, note, ruleProfileId (0 = none), enabled, expiresAt ("" = never), quotaBytes, quotaResetDay, includeExternal, allServers, serverIds, ipv6Proxy}` → 201 `Subscriber`. Without `ruleProfileId` the first profile is used (「默认（国内直连）」 is created when there is none).
+- `POST /api/subscribers` body: any of `{name, note, ruleProfileId (0 = none), enabled, expiresAt ("" = never), quotaBytes, quotaResetDay, includeExternal, allServers, serverIds, pickNodes, nodeIds, ipv6Proxy}` → 201 `Subscriber`. Without `ruleProfileId` the first profile is used (「默认（国内直连）」 is created when there is none). New subscribers default to `allServers: true, pickNodes: false`.
+  Precedence (v0.31): `allServers: true` wins (`pickNodes` false, both lists cleared); otherwise `pickNodes` picks nodes (`nodeIds`, required) or servers (`serverIds`; `nodeIds` cleared); absent fields keep their stored values (so a client that only sends `allServers` / `serverIds` never moves a 选择节点 user to 选择服务器). `nodeIds` are sorted and deduplicated. Problems (400 `订阅用户无效`): `请至少选一个节点，或者改选「全部服务器」`, `最多选 1000 个节点`, `节点编号无效` (an id ≤ 0), `选中的节点有 N 个已经不在了，或者不是「我的服务器」的节点，请刷新页面后重新选择` (unknown ids, imported / manual / external nodes). The empty-list problem is only raised when the request sets `pickNodes` or `nodeIds` (or creates the user): a 选择节点 user whose chosen nodes have all been removed since (server deleted, 保留直连 off, extra relay removed) can still be updated with other fields, e.g. `{"enabled": false}`. Any generated node id is accepted, direct twins and relay variants included (a Shadowsocks / Snell one simply gives nothing).
 - `PUT /api/subscribers/{id}` same body (partial) → `Subscriber`. Raising the
   quota / moving the expiry resumes a paused user.
 - `DELETE /api/subscribers/{id}` → 204.
@@ -2566,8 +2727,8 @@ Per client:
 |---|---|---|---|---|
 | `select` | `select` | `selector` | `select` | `static` |
 | `url-test` | `url-test` (`url`, `interval: 600`, `tolerance: 50`) | `urltest` | `url-test,…,url=…,interval=600,tolerance=50,timeout=5` | `url-latency-benchmark` (`check-interval=600, tolerance=50`) |
-| `fallback` | `fallback` (`url`, `interval: 600`) | `urltest` + warning | `fallback,…,url=…,interval=600,timeout=5` | `available` (`check-interval=600`) |
-| `load-balance` | `load-balance` (`url`, `interval: 600`, `strategy: consistent-hashing`) | `urltest` + warning | `load-balance,…,url=…,interval=600` | `round-robin` (`check-interval=600`) |
+| `fallback` | `fallback` (`url`, `interval: 600`) | `urltest` + warning | `fallback,…,url=…,interval=600,timeout=5` | `available` (v0.31: no parameters; `check-interval` is a parameter of `url-latency-benchmark` only) |
+| `load-balance` | `load-balance` (`url`, `interval: 600`, `strategy: consistent-hashing`) | `urltest` + warning | `load-balance,…,url=…,interval=600` | `round-robin` (v0.31: no parameters) |
 
 DIRECT / REJECT members: `DIRECT` / `REJECT` (Clash, Shadowrocket),
 `direct` / `reject` (Quantumult X), a `block` outbound (sing-box). In the
@@ -2599,7 +2760,11 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   unknown → links).
 - `GET /sub/{token}/{target}`: explicit format. Shadowrocket: add
   `/sub/{token}` as the node subscription and `/sub/{token}/shadowrocket` as
-  the config (rules + groups).
+  the config (rules + groups). Quantumult X (v0.31): `[general]` is only
+  `server_check_url=<test URL>`, written right after `=` and over plain
+  `http://` (the app's sample style; `server_check_url = https://…` made
+  it refuse the whole config as 关联配置 with "malformed server check
+  URL"); an empty `resource_parser_url` is no longer written.
 - `GET /sub/{token}/rules/{geosite-<n>|user-<n>}.{clash|shadowrocket|quanx}`:
   converted rule sets (cached 24 h under `<data>/subscribe/rulesets`).
   Clash lists also carry ports, networks, sources, regexes and AND / OR / NOT;
@@ -3105,6 +3270,30 @@ twins of every exit that has `viaRelayId` and `keepDirect` (so after the
 upgrade the 节点 page shows a 「· 直连」 node next to each node behind a
 relay; the gateway config changes once). Backups carry the column; older
 backups migrate the same way.
+
+### Migration (user_version 27)
+
+v0.31: `relays` gains `via_extra TEXT NOT NULL DEFAULT '[]'`
+(`Relay.viaExtraIds`, a JSON array of relay ids, 额外中转) and `nodes` gains
+`via_twin INTEGER NOT NULL DEFAULT 0` (`Node.viaTwin`: the id of the extra
+relay of a relay variant, 0 = not one); the unique index
+`nodes_server_inbound` becomes `(server_id, server_inbound, direct_twin,
+via_twin)`. No data changes: every exit starts without extra relays, so
+node ids, names, configs, subscriptions and relay hashes stay as they were
+(nothing is redeployed). Backups carry both columns; older backups migrate
+with no extra relays.
+
+### Migration (user_version 28)
+
+v0.31: `subscribers` gains `pick_nodes INTEGER NOT NULL DEFAULT 0`
+(`Subscriber.pickNodes`) and there is a new table `subscriber_nodes
+(subscriber_id → subscribers ON DELETE CASCADE, node_id → nodes ON DELETE
+CASCADE, PRIMARY KEY (subscriber_id, node_id))` with an index on `node_id`
+(`Subscriber.nodeIds`; a deleted node leaves the list by itself). No data
+changes: every subscriber keeps `all_servers` / `subscriber_servers`, so hop
+users, forwards, exit users, hashes and subscription bytes stay as they were
+(nothing is redeployed). Backups carry the table; older backups migrate with
+no subscriber in 选择节点.
 
 ## 待处理请求 (v0.25)
 

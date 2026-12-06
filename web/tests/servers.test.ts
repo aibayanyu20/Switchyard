@@ -2,6 +2,16 @@ import type { CatalogEntry, ServerPortState } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  addExtraBody,
+  extraRelayChoices,
+  MAX_VIA_EXTRAS,
+  primaryViaOptions,
+  relayRouteBody,
+  removeExtraBody,
+  viaExtraHint,
+  viaRelaysLabel,
+  viaUsersOf,
+  viaUsersText,
   keepDirectHint,
   subPortsRecheckNote,
   subForwardRows,
@@ -27,6 +37,7 @@ import {
   serverDisplayAddress,
   serverErrorHelp,
   serverPortSet,
+  serverRoleChip,
   serverRoleChips,
   SHARE_NO_LINK,
   shareWarnings,
@@ -218,6 +229,11 @@ test('roles, chips and address', () => {
   assert.equal(isExitServer(exit), true)
   assert.deepEqual(serverRoleChips(exit), ['出口 · 1 个协议'])
   assert.deepEqual(serverRoleChips({ ...exit, roleRelay: true }), ['出口 · 1 个协议', '中转'])
+  // v0.31 the card / table merge them into one chip (one line, no uneven wrapping)
+  assert.equal(serverRoleChip(exit), '出口 · 1 个协议')
+  assert.equal(serverRoleChip({ ...exit, roleRelay: true }), '出口+中转 · 1 个协议')
+  assert.equal(serverRoleChip({ ...exit, roleRelay: undefined }), '出口+中转 · 1 个协议')
+  assert.equal(serverRoleChip({ roleRelay: true, inbounds: [] }), '中转')
   assert.equal(serverDisplayAddress({ host: '203.0.113.7', serverAddress: '', listenPort: 0, ...exit }), '203.0.113.7')
   assert.equal(serverDisplayAddress({ host: '203.0.113.7', serverAddress: '', listenPort: 31000, roleRelay: true, inbounds: [] }), '203.0.113.7:31000')
 })
@@ -287,4 +303,49 @@ test('订阅中转 / 转发端口: opened ports are confirmed without a redeploy
   assert.equal(subPortsRecheckNote({}, [{ port: 30001 }, { port: 0 }]), '')
   assert.equal(subPortsRecheckNote({}, [{ port: 0 }]), '')
   assert.equal(subPortsRecheckNote({}, []), '')
+})
+
+test('v0.31 额外中转: chip, hint and the 409 help', () => {
+  assert.equal(viaRelaysLabel({ viaRelayName: '' }), '')
+  assert.equal(viaRelaysLabel({ viaRelayName: '台湾节点', viaExtras: [] }), '经由 台湾节点')
+  assert.equal(viaRelaysLabel({ viaRelayName: '台湾节点', viaExtras: [{ id: 3, name: '丽萨美国' }, { id: 4, name: '' }] }), '经由 台湾节点，另有 丽萨美国、#4')
+  assert.equal(viaRelaysLabel({ viaRelayName: '', viaRelayId: 2 }), '经由 #2')
+  assert.match(viaExtraHint(), /「· 经 它的名字」.*手动选.*自动选择、整台服务器仍然只用主中转/)
+  assert.match(viaExtraHint(), /自动重新部署一次.*更新订阅/)
+  assert.match(viaExtraHint(), /安全组.*新中转的 IP/)
+  assert.match(serverErrorHelp('via_twin_in_use'), /设备、规则或规则方案使用.*对应的原节点.*再去掉这条中转/)
+  assert.match(serverErrorHelp('direct_twin_in_use'), /直连节点还在被使用.*原节点/)
+})
+
+test('v0.31 额外中转: choices and PUT bodies', () => {
+  const r = (id: number, name: string, roleRelay = true) => ({ id, name, roleRelay, inbounds: [] as any[] })
+  const relays = [r(1, '美国动态家宽', false), r(2, '台湾节点'), r(3, '丽萨美国'), r(4, '日本')]
+  relays[0]!.inbounds = [{ key: 'a' }]
+  const exit = { id: 1, viaRelayId: 2, viaExtraIds: [3] }
+  assert.deepEqual(extraRelayChoices(exit, relays).map(x => x.id), [4])
+  assert.deepEqual(extraRelayChoices({ id: 1, viaRelayId: null, viaExtraIds: [] }, relays), [])
+  assert.deepEqual(extraRelayChoices({ id: 1, viaRelayId: 2, viaExtraIds: Array.from({ length: MAX_VIA_EXTRAS }, (_, i) => 10 + i) }, relays), [])
+  // the primary select: extras are listed (swap), 直接连接 is disabled while extras exist
+  const opts = primaryViaOptions(exit, relays, () => '运行中')
+  assert.deepEqual(opts[0], { value: 0, label: '不经过中转（直接连接）', disabled: true, title: '先去掉下面的额外中转' })
+  assert.deepEqual(opts.slice(1).map(o => o.label), ['台湾节点（运行中）', '丽萨美国（额外中转，选它会和主中转互换）', '日本（运行中）'])
+  assert.deepEqual(primaryViaOptions({ id: 1, viaRelayId: 2 }, relays, () => 'x')[0], { value: 0, label: '不经过中转（直接连接）' })
+  // add / remove send the whole list; a lone primary never touches the extras
+  assert.deepEqual(addExtraBody(exit, 4), { viaExtraIds: [3, 4] })
+  assert.deepEqual(addExtraBody(exit, 3), { viaExtraIds: [3] })
+  assert.deepEqual(removeExtraBody(exit, 3), { viaExtraIds: [] })
+  assert.deepEqual(removeExtraBody({ id: 1 }, 3), { viaExtraIds: [] })
+  assert.deepEqual(relayRouteBody(exit, 4), { viaExtraIds: [3, 4] })
+  assert.deepEqual(relayRouteBody({ id: 1, viaRelayId: null }, 2), { viaRelayId: 2 })
+})
+
+test('v0.31 额外中转: who goes through a server', () => {
+  const servers = [
+    { id: 1, name: '美国动态家宽', viaRelayId: 2, viaExtraIds: [3] },
+    { id: 5, name: '东京', viaRelayId: 3, viaExtraIds: [] },
+    { id: 3, name: '丽萨美国', viaRelayId: null },
+  ]
+  assert.deepEqual(viaUsersOf(servers, 3), { primary: ['东京'], extra: ['美国动态家宽'] })
+  assert.equal(viaUsersText(viaUsersOf(servers, 3)), '服务器「东京」经过它中转；服务器「美国动态家宽」把它当作额外中转')
+  assert.equal(viaUsersText(viaUsersOf(servers, 9)), '')
 })

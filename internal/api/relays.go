@@ -49,6 +49,7 @@ type relayView struct {
 	Inbounds           []inboundView `json:"inbounds"`
 	PublicListenPort   int           `json:"publicListenPort"` // v0.21: the port clients dial for listenPort
 	ViaRelayName       string        `json:"viaRelayName"`
+	ViaExtras          []viaRef      `json:"viaExtras"`  // 额外中转: viaExtraIds with names (always an array)
 	SSHViaName         string        `json:"sshViaName"` // v0.27: name of sshViaId
 	SecurityGroupPorts string        `json:"securityGroupPorts"`
 	GeneratedNodeCount int           `json:"generatedNodeCount"`
@@ -802,10 +803,12 @@ type nodeRefItem struct {
 	Name string `json:"name"`
 }
 
+// nodesViaRelay lists the user's own nodes (not generated ones: they
+// follow their server's relays, viaRelayUsers) that go through relay id.
 func nodesViaRelay(nodes []model.Node, id int64) []nodeRefItem {
 	out := []nodeRefItem{}
 	for _, n := range nodes {
-		if n.RelayID != nil && *n.RelayID == id {
+		if n.RelayID != nil && *n.RelayID == id && n.ServerID == nil {
 			out = append(out, nodeRefItem{ID: n.ID, Name: n.Name})
 		}
 	}
@@ -829,9 +832,13 @@ func relayDeleteConflict(w http.ResponseWriter, in snapshotLike, id int64, detac
 			"这台服务器生成的节点还在被使用："+strings.Join(refs, "；")+"。请先修改这些出口", map[string]any{"refs": refs})
 		return true
 	}
-	if names := viaRelayUsers(in.relays, id); len(names) > 0 {
+	if primary, extra := viaRelayUsers(in.relays, id); len(primary) > 0 || len(extra) > 0 {
+		hint := "请先修改「经过哪台中转」"
+		if len(extra) > 0 {
+			hint = "请先在这些服务器的「经过哪台中转」里改掉或去掉它"
+		}
 		writeCode(w, http.StatusConflict, "relay_referenced",
-			fmt.Sprintf("中转机 %d 仍被引用：服务器 %s 经过它中转，请先修改「经过哪台中转」", id, strings.Join(names, ", ")), nil)
+			fmt.Sprintf("中转机 %d 仍被引用：%s，%s", id, viaRelayUsersText(primary, extra), hint), nil)
 		return true
 	}
 	if names := sshViaUsers(in.relays, id); len(names) > 0 {

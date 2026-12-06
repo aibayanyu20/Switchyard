@@ -91,3 +91,81 @@ func TestProfileRefersToNode(t *testing.T) {
 		t.Error("final target")
 	}
 }
+
+func TestViaTwinName(t *testing.T) {
+	if got := ViaTwinName("美国动态家宽 · VLESS Reality", "丽萨美国"); got != "美国动态家宽 · VLESS Reality · 经 丽萨美国" {
+		t.Fatal(got)
+	}
+	long := strings.Repeat("长", MaxNodeName)
+	got := ViaTwinName(long, "丽萨美国")
+	if utf8.RuneCountInString(got) != MaxNodeName || !strings.HasSuffix(got, ViaTwinInfix+"丽萨美国") {
+		t.Fatalf("name cut first: %d %q", utf8.RuneCountInString(got), got)
+	}
+	got = ViaTwinName("节点", strings.Repeat("中", MaxNodeName))
+	if utf8.RuneCountInString(got) != MaxNodeName || !strings.HasPrefix(got, ViaTwinInfix) {
+		t.Fatalf("relay cut when the suffix alone is too long: %d %q", utf8.RuneCountInString(got), got)
+	}
+}
+
+func TestRelayUsesRelay(t *testing.T) {
+	r := Relay{ViaRelayID: i64(3), ViaExtraIDs: []int64{5, 6}}
+	for id, want := range map[int64]bool{3: true, 5: true, 6: true, 4: false} {
+		if r.UsesRelay(id) != want {
+			t.Errorf("%d: %v", id, !want)
+		}
+	}
+	if !slices.Equal(r.ViaIDs(), []int64{3, 5, 6}) || len((Relay{}).ViaIDs()) != 0 {
+		t.Fatalf("%v", r.ViaIDs())
+	}
+}
+
+// 额外中转: the relay variants are chosen by hand only, like direct twins:
+// a whole server and the automatic groups leave them out; a select group
+// whose keywords match only them picks one; they sort between the source
+// and its direct twin.
+func TestResolveTargetViaTwins(t *testing.T) {
+	nodes := []Node{
+		{ID: 9, Name: "家宽 · VLESS · 直连", Enabled: true, ServerID: i64(7), ServerInbound: "a", DirectTwin: true},
+		{ID: 6, Name: "家宽 · VLESS · 经 丽萨", Enabled: true, ServerID: i64(7), ServerInbound: "a", ViaTwin: true, RelayID: i64(4)},
+		{ID: 5, Name: "家宽 · VLESS", Enabled: true, ServerID: i64(7), ServerInbound: "a", RelayID: i64(3)},
+	}
+	groups := []ProfileGroup{
+		{ID: 1, Kind: GroupKindURLTest, Include: []string{"家宽"}},
+		{ID: 2, Kind: GroupKindSelect, Include: []string{"丽萨"}},
+		{ID: 3, Kind: GroupKindFallback, Include: []string{"丽萨"}},
+		{ID: 4, Kind: GroupKindSelect, Include: []string{"家宽"}},
+		{ID: 5, Kind: GroupKindFallback, Members: []string{"node:6", "server:7"}},
+	}
+	plain := Device{DefaultOutbound: "direct", Profile: &RuleProfile{Groups: groups}}
+	onVariant := Device{DefaultOutbound: "node:6", Profile: &RuleProfile{Groups: groups}}
+	for _, c := range []struct {
+		d    Device
+		t    string
+		want []OutboundRef
+		dead bool
+	}{
+		{plain, "server:7", []OutboundRef{"node:5"}, false},
+		{onVariant, "server:7", []OutboundRef{"node:6", "node:5"}, false},
+		{plain, "group:1", []OutboundRef{"node:5"}, false},
+		{plain, "group:2", []OutboundRef{"node:6"}, false},
+		{plain, "group:3", []OutboundRef{"block"}, true},
+		{plain, "group:4", []OutboundRef{"node:5"}, false},
+		{plain, "group:5", []OutboundRef{"node:6", "node:5"}, false},
+	} {
+		r := ResolveTarget(c.d, nodes, c.t)
+		got := append([]OutboundRef{r.Outbound}, r.Backups...)
+		if !slices.Equal(got, c.want) || r.Unresolved != c.dead {
+			t.Errorf("%s (default %s): got %v dead=%v want %v", c.t, c.d.DefaultOutbound, got, r.Unresolved, c.want)
+		}
+	}
+	// sort: source, variant, direct twin (a select group matching all three)
+	all := Device{DefaultOutbound: "direct", Profile: &RuleProfile{Groups: []ProfileGroup{{ID: 1, Kind: GroupKindSelect, Members: []string{"node:9", "node:6", "node:5"}}}}}
+	r := newTargetResolver(all, nodes)
+	var order []int64
+	for _, n := range r.nodes {
+		order = append(order, n.ID)
+	}
+	if !slices.Equal(order, []int64{5, 6, 9}) {
+		t.Fatalf("order %v", order)
+	}
+}

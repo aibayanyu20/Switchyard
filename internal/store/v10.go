@@ -462,19 +462,20 @@ func (s *Store) DeleteRuleProfile(ctx context.Context, id int64) error {
 
 const subCols = `id, name, note, token_sealed, token_hash, rule_profile_id, enabled, expires_at, quota_bytes,
 	quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed,
-	last_fetch_at, last_fetch_ua, last_fetch_ip, created_at, updated_at, ipv6_proxy`
+	last_fetch_at, last_fetch_ua, last_fetch_ip, created_at, updated_at, ipv6_proxy, pick_nodes`
 
 func scanSubscriber(sc interface{ Scan(...any) error }) (model.Subscriber, error) {
 	var (
 		x                  model.Subscriber
 		prof               sql.NullInt64
 		en, inc, all, v6   int
+		pick               int
 		exp, lf            sql.NullString
 		ps, c, u           string
 		secrets, tokenBlob []byte
 	)
 	if err := sc.Scan(&x.ID, &x.Name, &x.Note, &tokenBlob, &x.TokenHash, &prof, &en, &exp, &x.QuotaBytes,
-		&x.QuotaResetDay, &ps, &x.PausedReason, &inc, &all, &secrets, &lf, &x.LastFetchUA, &x.LastFetchIP, &c, &u, &v6); err != nil {
+		&x.QuotaResetDay, &ps, &x.PausedReason, &inc, &all, &secrets, &lf, &x.LastFetchUA, &x.LastFetchIP, &c, &u, &v6, &pick); err != nil {
 		return x, err
 	}
 	if prof.Valid {
@@ -485,7 +486,8 @@ func scanSubscriber(sc interface{ Scan(...any) error }) (model.Subscriber, error
 	x.ExpiresAt, x.LastFetchAt = nullTime(exp), nullTime(lf)
 	x.PeriodStart, x.CreatedAt, x.UpdatedAt = parseTime(ps), parseTime(c), parseTime(u)
 	x.TokenSealed, x.SecretsSealed = tokenBlob, secrets
-	x.ServerIDs = []int64{}
+	x.PickNodes = pick != 0
+	x.ServerIDs, x.NodeIDs = []int64{}, []int64{}
 	return x, nil
 }
 
@@ -507,11 +509,57 @@ func (s *Store) loadSubServers(ctx context.Context, subs []model.Subscriber) err
 		if err := rows.Scan(&sid, &rid); err != nil {
 			return err
 		}
-		if i, ok := idx[sid]; ok {
+		if i, ok := idx[sid]; ok && !subs[i].NodeScope() {
 			subs[i].ServerIDs = append(subs[i].ServerIDs, rid)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	return s.loadSubNodes(ctx, subs, idx)
+}
+
+// loadSubNodes fills NodeIDs, Picks and the derived ServerIDs of the
+// subscribers in 选择节点 (v0.31).
+func (s *Store) loadSubNodes(ctx context.Context, subs []model.Subscriber, idx map[int64]int) error {
+	some := false
+	for _, x := range subs {
+		some = some || x.NodeScope()
+	}
+	if !some {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT sn.subscriber_id, n.id, n.server_id, COALESCE(n.relay_id, 0)
+		FROM subscriber_nodes sn JOIN nodes n ON n.id = sn.node_id
+		WHERE n.server_id IS NOT NULL ORDER BY n.id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid int64
+		var p model.NodePick
+		if err := rows.Scan(&sid, &p.NodeID, &p.ServerID, &p.RelayID); err != nil {
+			return err
+		}
+		if i, ok := idx[sid]; ok && subs[i].NodeScope() {
+			subs[i].NodeIDs = append(subs[i].NodeIDs, p.NodeID)
+			subs[i].Picks = append(subs[i].Picks, p)
+			if !slices.Contains(subs[i].ServerIDs, p.ServerID) {
+				subs[i].ServerIDs = append(subs[i].ServerIDs, p.ServerID)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range subs {
+		if subs[i].NodeScope() {
+			slices.Sort(subs[i].ServerIDs)
+		}
+	}
+	return nil
 }
 
 // ListSubscribers returns every subscriber.
@@ -560,7 +608,21 @@ func writeSubServers(ctx context.Context, tx *sql.Tx, x model.Subscriber) error 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM subscriber_servers WHERE subscriber_id=?`, x.ID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM subscriber_nodes WHERE subscriber_id=?`, x.ID); err != nil {
+		return err
+	}
 	if x.AllServers {
+		return nil
+	}
+	if x.PickNodes {
+		for _, id := range x.NodeIDs {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO subscriber_nodes (subscriber_id, node_id) VALUES (?,?)`, x.ID, id); err != nil {
+				if strings.Contains(err.Error(), "FOREIGN KEY") {
+					return fmt.Errorf("%w: node %d", ErrNotFound, id)
+				}
+				return err
+			}
+		}
 		return nil
 	}
 	for _, id := range x.ServerIDs {
@@ -602,11 +664,11 @@ func (s *Store) SaveSubscriber(ctx context.Context, x model.Subscriber) (model.S
 				return err
 			}
 			res, err := tx.ExecContext(ctx, `INSERT INTO subscribers (id, name, note, token_sealed, token_hash, rule_profile_id, enabled, expires_at,
-				quota_bytes, quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed, created_at, updated_at, ipv6_proxy)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				quota_bytes, quota_reset_day, period_start, paused_reason, include_external, all_servers, secrets_sealed, created_at, updated_at, ipv6_proxy, pick_nodes)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				id, x.Name, x.Note, x.TokenSealed, x.TokenHash, profArg(x.RuleProfileID), b2i(x.Enabled), optTimeStr(x.ExpiresAt),
 				x.QuotaBytes, x.QuotaResetDay, fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers),
-				blobArg(x.SecretsSealed), t, t, b2i(x.IPv6Proxy))
+				blobArg(x.SecretsSealed), t, t, b2i(x.IPv6Proxy), b2i(x.NodeScope()))
 			if err != nil {
 				if strings.Contains(err.Error(), "FOREIGN KEY") {
 					return fmt.Errorf("%w: rule profile", ErrNotFound)
@@ -616,9 +678,9 @@ func (s *Store) SaveSubscriber(ctx context.Context, x model.Subscriber) (model.S
 			x.ID, _ = res.LastInsertId()
 		} else {
 			res, err := tx.ExecContext(ctx, `UPDATE subscribers SET name=?, note=?, rule_profile_id=?, enabled=?, expires_at=?, quota_bytes=?,
-				quota_reset_day=?, period_start=?, paused_reason=?, include_external=?, all_servers=?, ipv6_proxy=?, updated_at=? WHERE id=?`,
+				quota_reset_day=?, period_start=?, paused_reason=?, include_external=?, all_servers=?, ipv6_proxy=?, pick_nodes=?, updated_at=? WHERE id=?`,
 				x.Name, x.Note, profArg(x.RuleProfileID), b2i(x.Enabled), optTimeStr(x.ExpiresAt), x.QuotaBytes, x.QuotaResetDay,
-				fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers), b2i(x.IPv6Proxy), t, x.ID)
+				fmtTime(x.PeriodStart), x.PausedReason, b2i(x.IncludeExternal), b2i(x.AllServers), b2i(x.IPv6Proxy), b2i(x.NodeScope()), t, x.ID)
 			if err != nil {
 				if strings.Contains(err.Error(), "FOREIGN KEY") {
 					return fmt.Errorf("%w: rule profile", ErrNotFound)

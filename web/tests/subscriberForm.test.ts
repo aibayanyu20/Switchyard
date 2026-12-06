@@ -48,7 +48,8 @@ test('subscriber form: new user defaults', () => {
   const f = subscriberFormState(null)
   assert.equal(f.ruleProfileId, -1, 'no profile yet: let the server create one')
   assert.equal(subscriberFormState(null, 4).ruleProfileId, 4)
-  assert.equal(f.allServers, true)
+  assert.equal(f.scope, 'all')
+  assert.deepEqual(f.nodeIds, [])
   assert.equal(f.quotaGb, null)
   assert.equal(f.quotaResetDay, 1)
   assert.equal(f.enabled, true)
@@ -59,6 +60,10 @@ test('subscriber form: new user defaults', () => {
   assert.equal(body.quotaBytes, 0)
   assert.equal(body.quotaResetDay, 0, 'no quota → no reset day')
   assert.equal(body.expiresAt, '')
+  assert.equal(body.allServers, true)
+  assert.equal(body.pickNodes, false)
+  assert.deepEqual(body.serverIds, [])
+  assert.deepEqual(body.nodeIds, [])
 })
 
 test('subscriber form: edit round-trips and dirty', () => {
@@ -79,7 +84,7 @@ test('subscriber form: edit round-trips and dirty', () => {
   f.serverIds = []
   assert.equal(subscriberFormDirty(f, s), true)
   assert.deepEqual(subscriberFormProblems(f), ['请至少选一台服务器，或选「全部服务器」'])
-  f.allServers = true
+  f.scope = 'all'
   assert.deepEqual(subscriberFormInput(f).serverIds, [])
   assert.equal(subscriberFormState(sub({ ruleProfileId: null })).ruleProfileId, 0)
   assert.deepEqual(subscriberFormProblems({ ...f, name: 'x'.repeat(65) }), ['名字最多 64 个字'])
@@ -132,4 +137,42 @@ test('subscriber form: 我的网络有 IPv6', () => {
   assert.match(warn.text, /服务器也能上 IPv6/)
   assert.match(warn.text, /微信/)
   assert.match(warn.text, /sing-box/)
+})
+
+test('subscriber form: v0.31 three scopes (全部服务器 / 选择服务器 / 选择节点)', () => {
+  // the body always carries all four fields (an omitted one keeps the stored value)
+  const keys = (b: object) => ['allServers', 'pickNodes', 'serverIds', 'nodeIds'].map(k => k in b)
+  const servers = subscriberFormState(sub())
+  assert.equal(servers.scope, 'servers')
+  const sb = subscriberFormInput(servers)
+  assert.deepEqual(keys(sb), [true, true, true, true])
+  assert.deepEqual([sb.allServers, sb.pickNodes, sb.serverIds, sb.nodeIds], [false, false, [1, 2], []])
+
+  // node mode: serverIds are the derived servers (kept so 选择服务器 preselects them), nodes sent sorted / unique
+  const s = sub({ pickNodes: true, nodeIds: [5, 9], serverIds: [1] })
+  const f = subscriberFormState(s)
+  assert.equal(f.scope, 'nodes')
+  assert.deepEqual(f.nodeIds, [5, 9])
+  assert.deepEqual(f.serverIds, [1])
+  assert.equal(subscriberFormDirty(f, s), false)
+  f.nodeIds = [9, 3, 9]
+  const nb = subscriberFormInput(f)
+  assert.deepEqual([nb.allServers, nb.pickNodes, nb.serverIds, nb.nodeIds], [false, true, [], [3, 9]])
+  assert.equal(subscriberFormDirty(f, s), true)
+  f.nodeIds = []
+  assert.deepEqual(subscriberFormProblems(f), ['请至少选一个节点，或选「全部服务器」'])
+  f.scope = 'servers'
+  assert.deepEqual(subscriberFormProblems(f), [])
+  assert.deepEqual(subscriberFormInput(f).serverIds, [1])
+  assert.equal(subscriberFormDirty(f, s), true, 'nodes → servers is a change')
+
+  // allServers wins over a stray pickNodes
+  assert.equal(subscriberFormState(sub({ allServers: true, pickNodes: true, nodeIds: [5] })).scope, 'all')
+  const ab = subscriberFormInput({ ...f, scope: 'all', nodeIds: [5] })
+  assert.deepEqual([ab.allServers, ab.pickNodes, ab.serverIds, ab.nodeIds], [true, false, [], []])
+
+  // a node-mode user whose nodes are all gone: still node mode, and saving needs a choice
+  const gone = subscriberFormState(sub({ pickNodes: true, nodeIds: [], serverIds: [] }))
+  assert.equal(gone.scope, 'nodes')
+  assert.deepEqual(subscriberFormProblems(gone), ['请至少选一个节点，或选「全部服务器」'])
 })

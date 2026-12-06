@@ -738,7 +738,7 @@ func ValidateServer(r model.Relay, naive bool) []string {
 	if short > 0 {
 		p = append(p, RangeShortMsg(r, "新协议", short, FreeInRange(r)))
 	}
-	if r.ViaRelayID != nil && *r.ViaRelayID == r.ID && r.ID != 0 {
+	if r.ID != 0 && ((r.ViaRelayID != nil && *r.ViaRelayID == r.ID) || slices.Contains(r.ViaExtraIDs, r.ID)) {
 		p = append(p, "不能经过自己中转")
 	}
 	return p

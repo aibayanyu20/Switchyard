@@ -23,7 +23,7 @@ func (e *pushEnv) serverNodes(id int64) (nodes, twins []model.Node) {
 		e.t.Fatal(err)
 	}
 	for _, n := range all {
-		if n.ServerID == nil || *n.ServerID != id {
+		if n.ServerID == nil || *n.ServerID != id || n.ViaTwin { // relay variants: (*pushEnv).variants
 			continue
 		}
 		if n.DirectTwin {
