@@ -505,9 +505,10 @@ func hasSetAtom(e expr) bool {
 // Quantumult X
 // ---------------------------------------------------------------------------
 
-func renderQuanX(r *resolved, w *warner) []byte {
-	var srv []string
-	kept := map[string]bool{}
+// quanxServers are the [server_local] lines of a Quantumult X config and the
+// names of the proxies they carry.
+func quanxServers(r *resolved, w *warner) (srv []string, kept map[string]bool) {
+	kept = map[string]bool{}
 	for _, p := range r.allProxies() {
 		if p.NoDirect {
 			if q, ok := altFwd(p, w); ok {
@@ -543,6 +544,11 @@ func renderQuanX(r *resolved, w *warner) []byte {
 			}
 		}
 	}
+	return srv, kept
+}
+
+func renderQuanX(r *resolved, w *warner) []byte {
+	srv, kept := quanxServers(r, w)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s — 由 Switchyard 生成\n", r.p.Name)
 	fmt.Fprintf(&b, "[general]\nserver_check_url=%s\n\n%s\n", quanxCheckURL(r.testURL()), quanxDNS)
@@ -580,6 +586,22 @@ func renderQuanX(r *resolved, w *warner) []byte {
 	}
 	b.WriteString("\n[rewrite_remote]\n\n[rewrite_local]\n\n[mitm]\n")
 	return []byte(b.String())
+}
+
+// quanxNoNodes is the node list of Quantumult X without a node: a comment,
+// which the app reports as an invalid resource, but says why.
+const quanxNoNodes = "# 这份订阅里没有 Quantumult X 能用的节点\n"
+
+// renderQuanXNodes is TargetQuanXNodes: the [server_local] lines alone, one
+// per line, as the app's server-complete.snippet. No section header, no
+// comment: the app reads every line of a node resource as a node.
+func renderQuanXNodes(r *resolved, w *warner) []byte {
+	srv, _ := quanxServers(r, w)
+	if len(srv) == 0 {
+		w.general("这份订阅里没有 Quantumult X 能用的节点，它会报 response invalid")
+		return []byte(quanxNoNodes)
+	}
+	return []byte(strings.Join(srv, "\n") + "\n")
 }
 
 // quanxCheckDefault is the server check of a Quantumult X config whose test

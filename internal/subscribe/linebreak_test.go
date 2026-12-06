@@ -40,8 +40,11 @@ func TestRuleSetListSkipsLineBreaks(t *testing.T) {
 	src := RuleSetSource{Rules: []HeadlessRule{{Domain: []string{"ok.example", "x.com\n[General]\ndns-server = https://evil/dns-query"}, IPCIDR: []string{"192.0.2.0/24"}}}}
 	for _, f := range ListFormats {
 		want := 1
-		if f == "clash-domain" {
+		switch f {
+		case "clash-domain":
 			want = 2 // the IP entry too
+		case quanxIP:
+			want = 0 // the domain half counts the broken name
 		}
 		body, skipped, err := RuleSetList(src, f, false)
 		if err != nil {

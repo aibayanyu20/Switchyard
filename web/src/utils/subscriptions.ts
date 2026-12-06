@@ -335,8 +335,12 @@ export const CLIENT_GUIDES: readonly ClientGuide[] = [
   {
     key: 'quanx',
     name: 'Quantumult X',
-    links: [{ kind: 'quanx', label: '订阅链接' }],
-    steps: ['右下角风车 →「配置文件」→「下载」，粘贴链接', '回到首页打开开关'],
+    links: [{ kind: 'quanx', label: '配置链接' }, { kind: 'quanx-nodes', label: '节点订阅（可选）' }],
+    steps: [
+      '右下角风车 →「配置文件」→「下载」，粘贴「配置链接」。不要加到「节点」→「引用（订阅）」里：那里只收节点，整份配置会报 response invalid',
+      '回到首页打开开关',
+      '只想要节点、分流用自己的配置时：风车 →「节点」→「引用（订阅）」→ 右上角「添加」，粘贴「节点订阅」',
+    ],
     chain: false,
   },
   {

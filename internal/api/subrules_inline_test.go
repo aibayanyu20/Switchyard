@@ -41,7 +41,7 @@ func TestSubRulesInlineConditions(t *testing.T) {
 	defer ts.Close()
 	for format, want := range map[string]string{
 		"clash":      "AND,((DOMAIN-SUFFIX,youtube.com),(NETWORK,UDP))\nDST-PORT,25\nDOMAIN-SUFFIX,ads.example\n",
-		"quanx-host": "# 有 2 条规则无法转换，已跳过\nHOST-SUFFIX,ads.example,proxy\n",
+		"quanx-host": "HOST-SUFFIX,ads.example,proxy\n", // rule lines only (v0.31.1)
 	} {
 		r, err := http.Get(ts.URL + "/sub/" + sub.Token + "/rules/user-old-01." + format)
 		if err != nil {

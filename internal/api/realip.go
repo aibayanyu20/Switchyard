@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -225,6 +226,7 @@ func (s *Server) subClientIP(r *http.Request) string {
 	}
 	trusted := s.trustedProxies(r.Context())
 	if len(trusted) == 0 || !trusted.contains(peer) {
+		s.warnUntrustedForwarder(r, peer)
 		return peer.String()
 	}
 	vals := r.Header.Values("X-Forwarded-For")
@@ -257,4 +259,32 @@ func (s *Server) subClientIP(r *http.Request) string {
 		}
 	}
 	return client.String()
+}
+
+// forwarderWarned: the untrusted forwarders warnUntrustedForwarder has
+// reported (at most forwarderWarnMax, each once per process).
+var (
+	forwarderWarned sync.Map // netip.Addr → struct{}
+	forwarderWarnN  atomic.Int32
+)
+
+const forwarderWarnMax = 16
+
+// warnUntrustedForwarder logs, once per address, a subscription request
+// from a proxy on this network (or this machine) that is not in 可信反向代理
+// but says whom it forwards for: then every client counts as that proxy (one
+// rate-limit bucket for all, its address in 拉取记录).
+func (s *Server) warnUntrustedForwarder(r *http.Request, peer netip.Addr) {
+	if s.log == nil || r.Header.Get("X-Forwarded-For") == "" || !(peer.IsPrivate() || peer.IsLoopback()) {
+		return
+	}
+	if _, seen := forwarderWarned.Load(peer); seen || forwarderWarnN.Load() >= forwarderWarnMax {
+		return
+	}
+	if _, seen := forwarderWarned.LoadOrStore(peer, struct{}{}); seen {
+		return
+	}
+	forwarderWarnN.Add(1)
+	s.log.Warn("subscription: request forwarded by a proxy that is not trusted; every client behind it shares its address and rate limit — add it under 设置 → 高级 → 可信反向代理 if it is yours",
+		"proxy", peer.String())
 }

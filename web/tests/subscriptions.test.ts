@@ -205,3 +205,10 @@ test('subscriberScopeText: 全部服务器 / N 台服务器 / N 个节点 / 没�
   assert.equal(subscriberScopeText({ allServers: false, serverCount: 0, pickNodes: true, nodeIds: [] }), '没有节点')
   assert.equal(subscriberScopeText({ allServers: false, serverCount: 0, pickNodes: true }), '没有节点')
 })
+
+test('Quantumult X: the config goes to 配置文件 → 下载, the node list is a separate link', () => {
+  const qx = CLIENT_GUIDES.find(g => g.key === 'quanx')!
+  assert.deepEqual(qx.links, [{ kind: 'quanx', label: '配置链接' }, { kind: 'quanx-nodes', label: '节点订阅（可选）' }])
+  assert.match(qx.steps[0]!, /配置文件.*下载.*配置链接.*不要加到「节点」→「引用（订阅）」.*response invalid/)
+  assert.match(qx.steps.at(-1)!, /引用（订阅）.*节点订阅/)
+})

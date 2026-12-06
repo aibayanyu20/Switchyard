@@ -2756,8 +2756,8 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
 404; per-IP rate limit → 429.
 
 - `GET /sub/{token}`: format by User-Agent (clash/mihomo/stash → clash,
-  Quantumult → quanx, sing-box/SFI/SFA → singbox, Shadowrocket / v2rayN /
-  unknown → links).
+  Quantumult → quanx-nodes (v0.31.1; quanx before), sing-box/SFI/SFA →
+  singbox, Shadowrocket / v2rayN / unknown → links).
 - `GET /sub/{token}/{target}`: explicit format. Shadowrocket: add
   `/sub/{token}` as the node subscription and `/sub/{token}/shadowrocket` as
   the config (rules + groups). Quantumult X (v0.31): `[general]` is only
@@ -2765,6 +2765,11 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   `http://` (the app's sample style; `server_check_url = https://…` made
   it refuse the whole config as 关联配置 with "malformed server check
   URL"); an empty `resource_parser_url` is no longer written.
+  v0.31.1: `quanx-nodes` is the node list of Quantumult X (节点 → 引用 /
+  `[server_remote]`): the `[server_local]` lines of `quanx` alone, one per
+  line, no section header (a whole config there is reported as "response
+  invalid"); without a usable node it is one comment line and the preview
+  warns.
 - `GET /sub/{token}/rules/{geosite-<n>|user-<n>}.{clash|shadowrocket|quanx}`:
   converted rule sets (cached 24 h under `<data>/subscribe/rulesets`).
   Clash lists also carry ports, networks, sources, regexes and AND / OR / NOT;
@@ -2772,6 +2777,19 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   ranges. A rule a list cannot carry is left out, never widened; for inline
   sets the preview warns once per set with their number. A Clash rule that
   inverts an inline set with something left out is skipped with a warning.
+  Clash and Shadowrocket lists that left something out start with the comment
+  `# 有 N 条规则无法转换，已跳过`; v0.31.1: Quantumult X lists (`quanx`,
+  `quanx-host`, `quanx-ip`, `rule-<hash>.quanx`) are rule lines only, each
+  ending in `\n`, never empty (a list without an entry is
+  `HOST,empty.invalid,proxy`), no comment, BOM or CR.
+  v0.31.1: every rule file served is logged at info
+  (`subscription: rule file subscriber=<id> file=<name> status=200
+  bytes=<n> skipped=<n> dur=<d> ua=<ua>`, `skipped` only for converted
+  lists), every refused one at warn with its status and why (404 unknown
+  name / set not used by the subscriber's rules / `rule-<hash>` of rules
+  changed since, 502 rule-set source or conversion, 503 build / settings);
+  the token is never logged. A config or node list served is logged as
+  `subscription: served subscriber=<id> target=<t> bytes=<n> ua=<ua>`.
   v0.26: `quanx-host` / `quanx-ip` are the domain and the IP entries of
   `quanx`, and `rule-<hash>.quanx` holds lines written in the profile itself
   that have to stand between two lists. Quantumult X configs order them as
@@ -2792,8 +2810,19 @@ Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
   the relay), and every node while the 订阅中转 is not deployed. Direct, with a
   warning: nodes of external subscriptions, and the cases above without a
   转发端口. A relay with changes to deploy is used, with a warning.
-- Headers: `subscription-userinfo` (period usage, quota, expiry),
-  `profile-update-interval: 12`, `content-disposition`.
+- Headers: `Content-Type` and an exact `Content-Length` (never chunked);
+  `subscription-userinfo` (period usage, quota, expiry),
+  `profile-update-interval: 12`, `content-disposition: attachment;
+  filename*=UTF-8''<name>.<ext>`, `profile-title: base64:<name>`. v0.31.1:
+  the Quantumult X config (`quanx`, taken by 配置文件 → 下载) has none of the
+  last four, only `Content-Type: text/plain; charset=utf-8` and
+  `Content-Length`, like a plain file; `quanx-nodes` keeps them.
+- 429 (v0.31.1): logged at warn once a minute per client address
+  (`subscription: too many requests, refusing for up to a minute ip=<ip>
+  path=/sub/…/<rest>`). A request from a private / loopback peer carrying
+  `X-Forwarded-For` that is not in `trustedProxies` is logged once per peer
+  (`subscription: request forwarded by a proxy that is not trusted …
+  proxy=<ip>`): every client behind it shares one rate-limit bucket.
 - `Settings.subscriptionBaseUrl` (new, optional): the address put into the UI
   and into rule-set URLs, e.g. `https://sub.example.com`. Empty = the address
   the client used.

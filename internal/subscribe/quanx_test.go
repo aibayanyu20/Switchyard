@@ -107,8 +107,9 @@ func TestQuanXBlockEverythingElse(t *testing.T) {
 func TestQuanXHalves(t *testing.T) {
 	src := RuleSetSource{Rules: []HeadlessRule{{Domain: []string{"a.example"}, DomainSuffix: []string{"b.example"}, DomainRegex: []string{"^x"}, IPCIDR: []string{"1.2.3.4", "2001:db8::/32"}}}}
 	for format, want := range map[string]string{
-		quanxHost: "# 有 1 条规则无法转换，已跳过\nHOST,a.example,proxy\nHOST-SUFFIX,b.example,proxy\n",
-		quanxIP:   "# 有 1 条规则无法转换，已跳过\nIP-CIDR,1.2.3.4/32,proxy\nIP6-CIDR,2001:db8::/32,proxy\n",
+		quanxHost: "HOST,a.example,proxy\nHOST-SUFFIX,b.example,proxy\n",
+		// the regex is a name: only the domain half says it is left out
+		quanxIP: "IP-CIDR,1.2.3.4/32,proxy\nIP6-CIDR,2001:db8::/32,proxy\n",
 	} {
 		if b, _, err := RuleSetList(src, format, true); err != nil || string(b) != want {
 			t.Errorf("%s: %q %v", format, b, err)
@@ -225,5 +226,59 @@ func TestQuanXShape(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Logf("%s", body)
+	}
+}
+
+// v0.31.1: the node list of Quantumult X (节点 → 引用/订阅) is the
+// [server_local] lines of the config, one per line, without a section, a
+// comment or a blank line: the app reads a node resource line by line and
+// answers a whole config there with "response invalid".
+func TestQuanXNodes(t *testing.T) {
+	p := groupsProfile()
+	conf, _, _, err := Render(p, TargetQuanX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, ct, _, err := Render(p, TargetQuanXNodes)
+	if err != nil || ct != "text/plain; charset=utf-8" {
+		t.Fatal(ct, err)
+	}
+	_, local, _ := strings.Cut(string(conf), "[server_local]\n")
+	local, _, _ = strings.Cut(local, "\n[")
+	if string(body) != local || len(body) == 0 {
+		t.Fatalf("nodes:\n%s\nwant the [server_local] lines:\n%s", body, local)
+	}
+	if !strings.HasSuffix(string(body), "\n") || strings.Contains(string(body), "\n\n") {
+		t.Fatalf("%q", body)
+	}
+	line := regexp.MustCompile(`^(shadowsocks|vmess|vless|trojan|http|socks5)=\S+, .*, tag=\S`)
+	for _, l := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
+		if strings.HasPrefix(l, "[") || strings.HasPrefix(l, "#") || !line.MatchString(l) {
+			t.Errorf("not a node line: %q", l)
+		}
+	}
+	writeGolden(t, "quanx-nodes.txt", body)
+
+	// nothing to give: says so (in the file and the preview) instead of an empty answer
+	p.Proxies, p.External = nil, nil
+	body, _, warns, _ := Render(p, TargetQuanXNodes)
+	if string(body) != quanxNoNodes || !hasWarn(warns, "没有 Quantumult X 能用的节点") {
+		t.Errorf("%q %+v", body, warns)
+	}
+}
+
+// Every list of Quantumult X has a rule, also the plain quanx one: an empty
+// resource is "response invalid" there.
+func TestQuanXListNeverEmpty(t *testing.T) {
+	ports := RuleSetSource{Rules: []HeadlessRule{{Port: []int{25}}}}
+	for _, f := range []string{"quanx", quanxHost, quanxIP} {
+		b, _, err := RuleSetList(ports, f, false)
+		if err != nil || !strings.HasSuffix(string(b), quanxEmpty) {
+			t.Errorf("%s: %q %v", f, b, err)
+		}
+		b, _, _ = RuleSetList(RuleSetSource{}, f, false)
+		if string(b) != quanxEmpty {
+			t.Errorf("%s, no rules: %q", f, b)
+		}
 	}
 }

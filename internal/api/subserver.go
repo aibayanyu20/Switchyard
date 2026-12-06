@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,7 @@ var (
 	reSubToken  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	reRuleFile  = regexp.MustCompile(`^((geosite|geoip|user|rule)-[a-z0-9][a-z0-9!@_.-]{0,63})\.(clash|clash-domain|shadowrocket|quanx|quanx-host|quanx-ip|json|srs)$`)
 	extByTarget = map[string]string{subscribe.TargetClash: "yaml", subscribe.TargetShadowrocket: "conf", subscribe.TargetQuanX: "conf",
-		subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
+		subscribe.TargetQuanXNodes: "txt", subscribe.TargetSingBox: "json", subscribe.TargetLinks: "txt"}
 )
 
 // subLimMaxIPs: above this many tracked IPs the limiter sweeps expired
@@ -62,6 +63,32 @@ type subLimiter struct {
 	hits      map[string][]time.Time
 	fail      map[string][]time.Time
 	lastSweep time.Time
+	logged    map[string]time.Time // throttled IPs, when last logged
+}
+
+// logThrottled reports whether a refusal of ip should be logged: once per
+// window and IP (a throttled client retries a lot).
+func (l *subLimiter) logThrottled(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.logged == nil {
+		l.logged = map[string]time.Time{}
+	}
+	if t, ok := l.logged[ip]; ok && now.Sub(t) < subRateWindow && now.Sub(t) >= 0 {
+		return false
+	}
+	if len(l.logged) >= subLimMaxIPs {
+		for k, t := range l.logged {
+			if now.Sub(t) >= subRateWindow || now.Sub(t) < 0 {
+				delete(l.logged, k)
+			}
+		}
+		if len(l.logged) >= subLimMaxIPs {
+			return false
+		}
+	}
+	l.logged[ip] = now
+	return true
 }
 
 func pruneWindow(ts []time.Time, now time.Time) []time.Time {
@@ -153,6 +180,11 @@ func (s *Server) subLookup(w http.ResponseWriter, r *http.Request) (model.Subscr
 	ip := s.subClientIP(r)
 	now := s.now()
 	if !s.subLim.allow(ip, now) {
+		if s.subLim.logThrottled(ip, now) {
+			// every subscriber behind this address gets 429 for a while; behind
+			// a reverse proxy / tunnel not in 可信反向代理 that is all of them
+			s.log.Warn("subscription: too many requests, refusing for up to a minute", "ip", ip, "path", subLogPath(r))
+		}
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 		return model.Subscriber{}, "", "", false
 	}
@@ -172,6 +204,19 @@ func (s *Server) subLookup(w http.ResponseWriter, r *http.Request) (model.Subscr
 		return model.Subscriber{}, "", "", false
 	}
 	return x, tok, ip, true
+}
+
+// subLogPath is r's path for the log, with the token cut out.
+func subLogPath(r *http.Request) string {
+	p := r.URL.Path
+	if rest, ok := strings.CutPrefix(p, "/sub/"); ok {
+		if _, after, ok := strings.Cut(rest, "/"); ok {
+			p = "/sub/…/" + after
+		} else {
+			p = "/sub/…"
+		}
+	}
+	return trimUA(p)
 }
 
 func trimUA(ua string) string {
@@ -199,12 +244,14 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if _, ok := extByTarget[target]; !ok {
+		s.log.Warn("subscription: unknown format", "subscriber", x.ID, "target", trimUA(target), "ua", trimUA(r.UserAgent()))
 		http.NotFound(w, r)
 		return
 	}
 	ctx := r.Context()
 	st, err := s.st.GetSettings(ctx)
 	if err != nil {
+		s.log.Warn("subscription: settings", "subscriber", x.ID, "err", err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -225,6 +272,7 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 	}
 	body, ct, _, err := subscribe.Render(p, target)
 	if err != nil {
+		s.log.Warn("subscription: render", "subscriber", x.ID, "target", target, "err", err)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -233,92 +281,136 @@ func (s *Server) handleSub(w http.ResponseWriter, r *http.Request) {
 	}()
 	h := w.Header()
 	h.Set("Content-Type", ct)
-	h.Set("profile-update-interval", "12")
-	h.Set("subscription-userinfo", s.subscriptionUserinfo(ctx, x))
-	fn := x.Name + "." + extByTarget[target]
-	h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(fn))
-	h.Set("profile-title", "base64:"+b64(x.Name))
+	if target != subscribe.TargetQuanX {
+		h.Set("profile-update-interval", "12")
+		h.Set("subscription-userinfo", s.subscriptionUserinfo(ctx, x))
+		fn := x.Name + "." + extByTarget[target]
+		h.Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(fn))
+		h.Set("profile-title", "base64:"+b64(x.Name))
+	}
+	// else (v0.31.1): the Quantumult X config is a configuration file, taken
+	// by 设置 → 下载配置 like a plain file on GitHub: no download-as-file and
+	// no subscription headers (no app reads them there). Its node list
+	// (quanx-nodes) keeps subscription-userinfo for the traffic it shows.
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	_, _ = w.Write(body)
+	s.log.Info("subscription: served", "subscriber", x.ID, "target", target, "bytes", len(body), "ua", trimUA(r.UserAgent()))
+}
+
+// writeSubText writes a rule list with its length (the lists of Quantumult X
+// are never empty: subscribe.RuleSetList / QuanXList).
+func writeSubText(w http.ResponseWriter, ct string, body []byte) {
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	_, _ = w.Write(body)
 }
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 
 func (s *Server) handleSubRules(w http.ResponseWriter, r *http.Request) {
+	start := s.now()
 	x, tok, _, ok := s.subLookup(w, r)
 	if !ok {
 		return
 	}
-	m := reRuleFile.FindStringSubmatch(r.PathValue("file"))
+	file := r.PathValue("file")
+	// serve answers with a rule file and logs it (v0.31.1): when an app
+	// reports an import as failed, the log says which lists it fetched and
+	// what it got. skipped: entries the format cannot carry (-1 = not
+	// converted).
+	serve := func(ct string, body []byte, skipped int) {
+		writeSubText(w, ct, body)
+		args := []any{"subscriber", x.ID, "file", trimUA(file), "status", http.StatusOK, "bytes", len(body)}
+		if skipped >= 0 {
+			args = append(args, "skipped", skipped)
+		}
+		args = append(args, "dur", s.now().Sub(start).Round(time.Millisecond), "ua", trimUA(r.UserAgent()))
+		s.log.Info("subscription: rule file", args...)
+	}
+	// fail answers a rule file the client asked for with an error, and logs
+	// it (the file and why, never the token): an app shows no more than
+	// "response invalid" / "rule set unavailable" for it.
+	fail := func(status int, why string, err error) {
+		args := []any{"subscriber", x.ID, "file", trimUA(file), "status", status, "why", why, "ua", trimUA(r.UserAgent())}
+		if err != nil {
+			args = append(args, "err", err)
+		}
+		s.log.Warn("subscription: rule file", args...)
+		if status == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		msg := "unavailable"
+		if status == http.StatusBadGateway {
+			msg = "rule set unavailable"
+		}
+		http.Error(w, msg, status)
+	}
+	m := reRuleFile.FindStringSubmatch(file)
 	if m == nil {
-		http.NotFound(w, r)
+		fail(http.StatusNotFound, "not a rule file name", nil)
 		return
 	}
 	name, format := m[1], m[3]
 	// only the rule sets this subscriber's own rules reference
 	p, err := s.buildProfile(r.Context(), x, "", tok)
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		fail(http.StatusServiceUnavailable, "build", err)
 		return
 	}
 	if strings.HasPrefix(name, subscribe.QuanXListPrefix) {
 		body, ok := subscribe.QuanXList(p, name)
 		if !ok || format != subscribe.TargetQuanX {
-			http.NotFound(w, r)
+			fail(http.StatusNotFound, "the rules have changed since the config was fetched: update it", nil)
 			return
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write(body)
+		serve("text/plain; charset=utf-8", body, -1)
 		return
 	}
 	if !profileRuleSetNames(p.Rules)[name] {
-		http.NotFound(w, r)
+		fail(http.StatusNotFound, "the rules of the subscriber do not use this set (changed since the config was fetched?)", nil)
 		return
 	}
 	st, err := s.st.GetSettings(r.Context())
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		fail(http.StatusServiceUnavailable, "settings", err)
 		return
 	}
 	if format == "json" || format == "srs" {
 		// sing-box files: the built-in categories and bundled lists
 		if s.lists == nil || !s.lists.Has(name) {
-			http.NotFound(w, r)
+			fail(http.StatusNotFound, "no such bundled list", nil)
 			return
 		}
 		if format == "srs" {
 			b, err := s.binaryRuleList(r.Context(), name)
 			if err != nil {
-				s.log.Info("subscription: rule set", "name", name, "err", err)
-				http.Error(w, "rule set unavailable", http.StatusBadGateway)
+				fail(http.StatusBadGateway, "convert", err)
 				return
 			}
-			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write(b)
+			serve("application/octet-stream", b, -1)
 			return
 		}
 		b, err := os.ReadFile(s.lists.Path(name))
 		if err != nil {
-			http.Error(w, "rule set unavailable", http.StatusBadGateway)
+			fail(http.StatusBadGateway, "read", err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write(b)
+		serve("application/json; charset=utf-8", b, -1)
 		return
 	}
 	src, err := s.rulesetSource(r.Context(), st, name)
 	if err != nil {
-		s.log.Info("subscription: rule set", "name", name, "err", err)
-		http.Error(w, "rule set unavailable", http.StatusBadGateway)
+		fail(http.StatusBadGateway, "rule set source", err)
 		return
 	}
 	ref := p.UserRuleSets[strings.TrimPrefix(name, "user-")]
-	body, _, err := subscribe.RuleSetList(src, format, ref.NoResolve || p.GeoIPNoResolve)
+	body, skipped, err := subscribe.RuleSetList(src, format, ref.NoResolve || p.GeoIPNoResolve)
 	if err != nil {
-		http.NotFound(w, r)
+		fail(http.StatusNotFound, "format", err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write(body)
+	serve("text/plain; charset=utf-8", body, skipped)
 }
 
 // ---------------------------------------------------------------------------

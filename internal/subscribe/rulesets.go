@@ -123,7 +123,9 @@ func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte,
 	for _, h := range src.Rules {
 		m, ok := h.match()
 		if !ok {
-			skipped++
+			if inHalf(format, ipOnly(m)) {
+				skipped++
+			}
 			continue
 		}
 		lines, n := listLines(m, format, noResolve)
@@ -132,8 +134,15 @@ func RuleSetList(src RuleSetSource, format string, noResolve bool) (body []byte,
 			b.WriteString(l + "\n")
 		}
 	}
-	if (format == quanxHost || format == quanxIP) && b.Len() == 0 {
-		b.WriteString(quanxEmpty)
+	if format == "quanx" || format == quanxHost || format == quanxIP {
+		// Quantumult X reports a list without a rule as a broken resource
+		// ("response invalid"): every quanx list has at least a line. And
+		// rule lines only (v0.31.1): no comment about what was skipped, the
+		// panel warns about it (warnSets) and the server log has the count.
+		if b.Len() == 0 {
+			b.WriteString(quanxEmpty)
+		}
+		return []byte(b.String()), skipped, nil
 	}
 	if skipped > 0 {
 		return []byte("# 有 " + strconv.Itoa(skipped) + " 条规则无法转换，已跳过\n" + b.String()), skipped, nil
@@ -199,8 +208,12 @@ func (h HeadlessRule) match() (model.RuleMatch, bool) {
 // or not at all, and only for Clash: the lists of the other apps have none.
 func listLines(m model.RuleMatch, format string, noResolve bool) (lines []string, skipped int) {
 	e, probs := buildExpr(m)
+	whole := 0 // a rule left out as a whole: counted in one half
+	if inHalf(format, ipOnly(m)) {
+		whole = 1
+	}
 	if len(probs) > 0 {
-		return nil, 1
+		return nil, whole
 	}
 	atoms, flat := flatAtoms(e)
 	if !flat {
@@ -211,22 +224,54 @@ func listLines(m model.RuleMatch, format string, noResolve bool) (lines []string
 			return clashAtom(a)
 		})
 		if format != "clash" || l == "" || hasLineBreak(l) {
-			return nil, 1
+			return nil, whole
 		}
 		return []string{l}, 0
 	}
 	for _, a := range atoms {
+		if !inHalf(format, a.k == aCIDR) {
+			continue // in the other half, which counts it if it is left out
+		}
 		l := listAtom(a, format, noResolve)
-		switch {
-		case l == "" || hasLineBreak(l): // a line break would inject extra lines
+		if l == "" || hasLineBreak(l) { // a line break would inject extra lines
 			skipped++
-		case format == quanxHost && a.k == aCIDR || format == quanxIP && a.k != aCIDR:
-			// in the other half
-		default:
+		} else {
 			lines = append(lines, l)
 		}
 	}
 	return lines, skipped
+}
+
+// ipOnly: m tests IP ranges and no name; a rule a list leaves out as a whole
+// belongs in the IP half then, else in the domain half.
+func ipOnly(m model.RuleMatch) bool {
+	ip, name := false, false
+	var walk func(m model.RuleMatch)
+	walk = func(m model.RuleMatch) {
+		ip = ip || len(m.IPCIDR) > 0 || len(m.GeoIP) > 0 || m.IPIsPrivate
+		name = name || len(m.Domain)+len(m.DomainSuffix)+len(m.DomainKeyword)+len(m.DomainRegex)+len(m.Geosite)+len(m.RuleSet) > 0
+		if m.Logical != nil {
+			for _, c := range m.Logical.Rules {
+				walk(c)
+			}
+		}
+	}
+	walk(m)
+	return ip && !name
+}
+
+// inHalf: an entry (ip: an IP range) belongs in a list of format. Only
+// quanx-host and quanx-ip hold a part of a set each; an entry left out is
+// counted by the half it belongs in, so the domain regexes of a set are not
+// reported by its IP half too.
+func inHalf(format string, ip bool) bool {
+	switch format {
+	case quanxHost:
+		return !ip
+	case quanxIP:
+		return ip
+	}
+	return true
 }
 
 // bracketSafe: v can stand inside AND,((…)), where mihomo finds the end of a

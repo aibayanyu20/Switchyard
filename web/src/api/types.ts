@@ -1372,7 +1372,7 @@ export type ServerErrorCode = 'server_exists' | 'inbound_in_use' | 'relay_in_use
 /** 'proxy' 节点选择 | 'auto' 自动选择 | 'direct' | 'block' | 'drop' | 'server:<id>' | 'ext:<id>' | v0.17 'group:<id>' (自定义分组 of the profile) */
 export type SubTarget = 'proxy' | 'auto' | 'direct' | 'block' | 'drop' | `server:${number}` | `ext:${number}` | `group:${number}`
 
-export type SubFormat = 'clash' | 'shadowrocket' | 'quanx' | 'singbox' | 'links'
+export type SubFormat = 'clash' | 'shadowrocket' | 'quanx' | 'quanx-nodes' | 'singbox' | 'links'
 
 export interface Subscriber {
   id: number

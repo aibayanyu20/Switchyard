@@ -48,12 +48,19 @@ func TestInlineSetConditions(t *testing.T) {
 		"clash": note + "AND,((DOMAIN-SUFFIX,youtube.com),(NETWORK,UDP))\nDST-PORT,25\nDST-PORT,6000-7000\nDOMAIN-SUFFIX,ads.example\nIP-CIDR,203.0.113.7/32\n" +
 			"NETWORK,UDP\nNOT,((DOMAIN,keep.example))\nAND,((IP-CIDR,198.51.100.0/24),(SRC-IP-CIDR,192.168.1.9/32),(SRC-PORT,5))\n",
 		"shadowrocket": plain("DOMAIN-SUFFIX,ads.example\n", "IP-CIDR,203.0.113.7/32,no-resolve\n"),
-		"quanx":        plain("HOST-SUFFIX,ads.example,proxy\n", "IP-CIDR,203.0.113.7/32,proxy\n"),
-		quanxHost:      plain("HOST-SUFFIX,ads.example,proxy\n", ""),
-		quanxIP:        plain("", "IP-CIDR,203.0.113.7/32,proxy\n"),
+		// Quantumult X lists: rule lines only (v0.31.1), the count is returned
+		"quanx": "HOST-SUFFIX,ads.example,proxy\nIP-CIDR,203.0.113.7/32,proxy\n",
+		// each half counts its own: the source + IP rule is the IP half's
+		quanxHost: "HOST-SUFFIX,ads.example,proxy\n",
+		quanxIP:   "IP-CIDR,203.0.113.7/32,proxy\n",
 	} {
 		if b, _, err := RuleSetList(headless(t, rules), format, true); err != nil || string(b) != want {
 			t.Errorf("%s: %v\n%s\nwant\n%s", format, err, b, want)
+		}
+	}
+	for format, n := range map[string]int{"quanx": 7, quanxHost: 6, quanxIP: 1} {
+		if _, skipped, _ := RuleSetList(headless(t, rules), format, true); skipped != n {
+			t.Errorf("%s: skipped %d, want %d", format, skipped, n)
 		}
 	}
 

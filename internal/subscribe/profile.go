@@ -22,12 +22,17 @@ const (
 	TargetClash        = "clash"
 	TargetShadowrocket = "shadowrocket"
 	TargetQuanX        = "quanx"
-	TargetSingBox      = "singbox"
-	TargetLinks        = "links"
+	// TargetQuanXNodes (v0.31.1) is the node list of Quantumult X: only the
+	// [server_local] lines of TargetQuanX, no sections — what the app takes as
+	// a node resource (节点 → 引用/订阅, [server_remote]). A whole config there
+	// makes it report "response invalid".
+	TargetQuanXNodes = "quanx-nodes"
+	TargetSingBox    = "singbox"
+	TargetLinks      = "links"
 )
 
 // Targets lists every render target.
-var Targets = []string{TargetClash, TargetShadowrocket, TargetQuanX, TargetSingBox, TargetLinks}
+var Targets = []string{TargetClash, TargetShadowrocket, TargetQuanX, TargetQuanXNodes, TargetSingBox, TargetLinks}
 
 // Rule targets (where a matched connection goes).
 const (
@@ -723,6 +728,9 @@ func Render(p Profile, target string) (body []byte, contentType string, warns []
 	case TargetQuanX:
 		body = renderQuanX(r, w)
 		contentType = "text/plain; charset=utf-8"
+	case TargetQuanXNodes:
+		body = renderQuanXNodes(r, w)
+		contentType = "text/plain; charset=utf-8"
 	case TargetSingBox:
 		body, err = renderSingBox(r, w)
 		contentType = "application/json; charset=utf-8"
@@ -753,14 +761,17 @@ func (w *warner) general(format string, a ...any) {
 	w.list = append(w.list, Warning{Target: w.target, Index: -1, Message: fmt.Sprintf(format, a...)})
 }
 
-// DetectTarget picks a target from a User-Agent; "" = unknown.
+// DetectTarget picks a target from a User-Agent; "" = unknown. Quantumult X
+// sends the same User-Agent for a config (配置文件 → 下载) and a node resource
+// (节点 → 引用/订阅); a link without a format is taken as the latter, like
+// Shadowrocket's and every panel's: the config has its own /quanx link.
 func DetectTarget(ua string) string {
 	u := strings.ToLower(ua)
 	switch {
 	case strings.Contains(u, "shadowrocket"):
 		return TargetLinks // Shadowrocket subscriptions are node lists; the .conf is a separate URL
 	case strings.Contains(u, "quantumult"):
-		return TargetQuanX
+		return TargetQuanXNodes
 	case strings.Contains(u, "sing-box"), strings.Contains(u, "sfi/"), strings.Contains(u, "sfa/"), strings.Contains(u, "sfm/"):
 		return TargetSingBox
 	case strings.Contains(u, "clash"), strings.Contains(u, "mihomo"), strings.Contains(u, "stash"), strings.Contains(u, "meta"):

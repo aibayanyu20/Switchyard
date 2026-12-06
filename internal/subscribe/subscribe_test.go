@@ -230,7 +230,7 @@ func TestRuleSetList(t *testing.T) {
 func TestDetectTarget(t *testing.T) {
 	cases := map[string]string{
 		"clash-verge/v2.0.3": TargetClash, "mihomo/1.19": TargetClash, "Shadowrocket/2070 CFNetwork": TargetLinks,
-		"Quantumult%20X/1.4": TargetQuanX, "SFI/1.11 (sing-box 1.14.6)": TargetSingBox, "curl/8": "",
+		"Quantumult%20X/1.4": TargetQuanXNodes, "SFI/1.11 (sing-box 1.14.6)": TargetSingBox, "curl/8": "",
 	}
 	for ua, want := range cases {
 		if got := DetectTarget(ua); got != want {
