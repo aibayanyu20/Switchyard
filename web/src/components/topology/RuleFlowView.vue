@@ -174,6 +174,9 @@ const viaText = computed(() => {
 /** the DNS chip kinds this subject uses (the legend shows only those) */
 const dnsKinds = computed<GraphDnsKind[]>(() => [...new Set((data.value?.rules ?? []).flatMap(r => r.dns ? [r.dns.kind] : []))])
 const ready = computed(() => devices.loaded && subs.loaded.profiles)
+/** phones open on the list; 图 shows the same pan / zoom graph as on desktop */
+const phoneView = ref<'graph' | 'list'>('list')
+const viewOptions = [{ label: '图', value: 'graph' }, { label: '列表', value: 'list' }]
 </script>
 
 <template>
@@ -191,6 +194,7 @@ const ready = computed(() => devices.loaded && subs.loaded.profiles)
           aria-label="选择设备或规则方案"
           @change="setSubject"
         />
+        <a-segmented v-if="phone" v-model:value="phoneView" size="small" :options="viewOptions" aria-label="显示方式" />
         <a-popover v-if="!phone" trigger="click" placement="bottomRight" title="图例">
           <template #content>
             <div class="max-w-[420px]">
@@ -244,11 +248,11 @@ const ready = computed(() => devices.loaded && subs.loaded.profiles)
             <div v-if="!(data.rules ?? []).length" class="text-body-sm color-ant-text-tertiary">
               没有规则。
             </div>
-            <template v-else-if="phone">
-              <RuleFlowLegend :dns-kinds="dnsKinds" :leak="!!stats?.leaks" />
-              <RuleFlowList :data="data" :rule="rule" @select-rule="selectRule" />
+            <template v-else>
+              <RuleFlowLegend v-if="phone" :dns-kinds="dnsKinds" :leak="!!stats?.leaks" />
+              <RuleFlowList v-if="phone && phoneView === 'list'" :data="data" :rule="rule" @select-rule="selectRule" />
+              <RuleFlowCanvas v-else :data="data" :rule="rule" :exit="exitSel" @select-rule="selectRule" @select-exit="selectExit" />
             </template>
-            <RuleFlowCanvas v-else :data="data" :rule="rule" :exit="exitSel" @select-rule="selectRule" @select-exit="selectExit" />
           </div>
         </SectionCard>
         <SectionCard v-if="!phone" ref="detailRef" class="min-w-0 xl:sticky xl:top-4">

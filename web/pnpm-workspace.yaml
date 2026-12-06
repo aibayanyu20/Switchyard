@@ -3,3 +3,9 @@
 # minimumReleaseAge supply-chain check; stay on the previous release.
 overrides:
   '@babel/runtime': 7.29.15
+# @antv/x6 3.x imports tslib from its ES build but only lists it under devDependencies;
+# without this pnpm's strict layout leaves it unresolvable (dev server and build fail).
+packageExtensions:
+  '@antv/x6':
+    dependencies:
+      tslib: ^2.8.1

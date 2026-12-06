@@ -3,9 +3,11 @@ import type { SimResult, SimulateResponse, SimVia, TopoClient } from '@/api/type
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ApiError, topologyApi } from '@/api'
 import OutboundTag from '@/components/common/OutboundTag.vue'
+import GraphCanvas from '@/components/graph/GraphCanvas.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
+import { simFlowScene } from '@/utils/graphScenes'
 import { LAYER_META, layerHitText, uncertainNotes } from '@/utils/layers'
 import { isUncertain, layoutSimFlow, reasonWhy, SIM_SLOTS, splitTargets, targetLabel } from '@/utils/simFlow'
 
@@ -133,11 +135,18 @@ watch(resp, () => {
   pinned.value = null
   hover.value = null
 })
-function boxDim(targets: number[]): boolean {
-  return active.value !== null && !targets.includes(active.value)
-}
 function togglePin(i: number) {
   pinned.value = pinned.value === i ? null : i
+}
+const scene = computed(() => flow.value ? simFlowScene(flow.value, active.value, pinned.value) : null)
+const boxTarget = computed(() => new Map((flow.value?.boxes ?? []).filter(b => b.col === 'target').map(b => [b.id, b.targets[0]!])))
+function activateBox(id: string) {
+  const t = boxTarget.value.get(id)
+  if (t !== undefined)
+    togglePin(t)
+}
+function hoverBox(id: string | null) {
+  hover.value = id ? boxTarget.value.get(id) ?? null : null
 }
 
 // ---- result details ----
@@ -225,47 +234,20 @@ function setErrors(r: SimResult): string[] {
       <a-alert v-if="!devices.length" type="info" show-icon title="还没有设备，先添加一台设备再来模拟" />
       <a-alert v-if="error" type="error" show-icon :title="error" />
 
-      <!-- flow diagram -->
-      <div v-if="flow" class="sim-scroll overflow-x-auto" aria-label="请求流向图">
-        <svg
-          :viewBox="`0 0 ${flow.width} ${flow.height}`"
-          :style="{ width: '100%', maxWidth: `${flow.width}px`, minWidth: `${Math.round(flow.width * 0.72)}px` }"
-          role="img"
-          class="block h-auto"
-        >
-          <title>模拟请求的流向：每个网址一条彩色线</title>
-          <text v-for="c in flow.cols" :key="c.col" class="sim-head" :x="c.x + c.w / 2" y="16" text-anchor="middle">{{ c.title }}</text>
-          <g>
-            <path
-              v-for="p in flow.paths"
-              :key="p.target"
-              :d="p.d"
-              class="sim-path"
-              :class="[`slot-${p.slot}`, { 'is-dim': active !== null && active !== p.target, 'is-unc': p.uncertain, 'is-active': active === p.target }]"
-            />
-          </g>
-          <g
-            v-for="b in flow.boxes"
-            :key="b.id"
-            class="sim-box"
-            :class="[`tone-${b.tone}`, { 'is-dim': boxDim(b.targets), 'is-target': b.col === 'target' }]"
-            :transform="`translate(${b.x},${b.y})`"
-            :tabindex="b.col === 'target' ? 0 : undefined"
-            :role="b.col === 'target' ? 'button' : undefined"
-            :aria-label="b.title"
-            @pointerenter="(e: PointerEvent) => { if (b.col === 'target' && e.pointerType === 'mouse') hover = b.targets[0]! }"
-            @pointerleave="hover = null"
-            @click="b.col === 'target' && togglePin(b.targets[0]!)"
-            @keydown.enter.prevent="b.col === 'target' && togglePin(b.targets[0]!)"
-          >
-            <title>{{ b.title }}</title>
-            <rect class="sim-rect" :width="b.w" :height="b.h" rx="8" />
-            <rect v-if="b.col === 'target'" class="sim-swatch" :class="`slot-${b.targets[0]}`" x="0" y="6" width="4" :height="b.h - 12" rx="2" />
-            <text class="sim-label" x="12" y="19">{{ b.label }}</text>
-            <text v-if="b.sub" class="sim-sub" x="12" y="35">{{ b.sub }}</text>
-          </g>
-        </svg>
-      </div>
+      <!-- flow diagram (AntV X6): drag to pan, Ctrl + wheel / pinch to zoom -->
+      <GraphCanvas
+        v-if="flow && scene"
+        class="sim-graph"
+        :scene="scene"
+        label="模拟请求的流向：每个网址一条彩色线"
+            :min-height="160"
+        :max-vh="0.6"
+        compact
+        @activate="activateBox"
+        @hover="hoverBox"
+        @blank="pinned = null"
+        @escape="pinned = null"
+      />
 
       <!-- per-target details (also the accessible table view of the diagram) -->
       <div v-if="resp?.results.length" class="grid gap-2" aria-live="polite">
@@ -353,18 +335,14 @@ function setErrors(r: SimResult): string[] {
 .sy-example { cursor: pointer; }
 .sy-example:hover { color: var(--sy-accent); background: var(--sy-accent-soft); }
 
-.sim-scroll {
-  max-width: 100%;
-  padding: 4px 0;
-  border: 1px solid var(--sy-line);
-  border-radius: var(--sy-radius-lg);
-  background: var(--sy-sunken);
-}
-.sim-head {
+/* X6 renders the diagram's cells outside this template: those rules are :deep */
+:deep(.slot-0) { --c: var(--slot-0); } :deep(.slot-1) { --c: var(--slot-1); } :deep(.slot-2) { --c: var(--slot-2); } :deep(.slot-3) { --c: var(--slot-3); }
+:deep(.slot-4) { --c: var(--slot-4); } :deep(.slot-5) { --c: var(--slot-5); } :deep(.slot-6) { --c: var(--slot-6); } :deep(.slot-7) { --c: var(--slot-7); }
+:deep(.sim-head) {
   fill: var(--sy-muted);
   font-size: 12px;
 }
-.sim-path {
+:deep(.sim-path) {
   fill: none;
   stroke: var(--c);
   stroke-width: 2;
@@ -373,35 +351,34 @@ function setErrors(r: SimResult): string[] {
   animation: sim-flow 0.9s linear infinite;
   transition: opacity 0.15s;
 }
-.sim-path.is-unc { stroke-dasharray: 3 5; }
-.sim-path.is-active { stroke-width: 3; }
-.sim-path.is-dim { opacity: 0.12; }
+:deep(.sim-path.is-unc) { stroke-dasharray: 3 5; }
+:deep(.sim-path.is-active) { stroke-width: 3; }
+:deep(.sim-path.is-dim) { opacity: 0.12; }
 @keyframes sim-flow {
   to { stroke-dashoffset: -14; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .sim-path { animation: none; }
+  :deep(.sim-path) { animation: none; }
 }
-.sim-box { transition: opacity 0.15s; }
-.sim-box.is-dim { opacity: 0.3; }
-.sim-box.is-target { cursor: pointer; }
-.sim-box:focus { outline: none; }
-.sim-box:focus-visible .sim-rect { stroke: var(--sy-accent); stroke-width: 2; }
-.sim-rect {
+:deep(.sim-box) { transition: opacity 0.15s; }
+:deep(.sim-box.is-dim) { opacity: 0.3; }
+:deep(.sim-box:focus-visible .sim-rect) { stroke: var(--sy-accent); stroke-width: 2; }
+:deep(.sim-rect) {
   fill: var(--sy-surface);
   stroke: var(--sy-line-strong);
   stroke-width: 1;
 }
-.tone-ok .sim-rect { stroke: var(--sy-ok); }
-.tone-bad .sim-rect { stroke: var(--sy-bad); }
-.tone-warn .sim-rect { stroke: var(--sy-warn); stroke-dasharray: 4 3; }
-.sim-swatch { fill: var(--c); }
-.sim-label {
+:deep(.sim-box.tone-ok .sim-rect) { stroke: var(--sy-ok); }
+:deep(.sim-box.tone-bad .sim-rect) { stroke: var(--sy-bad); }
+:deep(.sim-box.tone-warn .sim-rect) { stroke: var(--sy-warn); stroke-dasharray: 4 3; }
+:deep(.sim-box.is-active .sim-rect) { stroke-width: 2; }
+:deep(.sim-swatch) { fill: var(--c); }
+:deep(.sim-label) {
   fill: var(--sy-fg);
   font-size: 13px;
   font-weight: 500;
 }
-.sim-sub {
+:deep(.sim-sub) {
   fill: var(--sy-muted);
   font-size: 11px;
 }

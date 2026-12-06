@@ -58,7 +58,7 @@ function showInGraph(t: { subject: string, rule: number | null } | Finding) {
   void router.replace({ query: { tab: 'flow', subject, ...(n ? { rule: String(n) } : {}) } })
 }
 
-// ---- 图 / 列表 (desktop only, remembered) ----
+// ---- 图 / 列表 (remembered on desktop; phones default to the list) ----
 const VIEW_KEY = 'sy-topo-view'
 function readView(): 'graph' | 'list' {
   try {
@@ -76,7 +76,17 @@ watch(view, (v) => {
   catch {}
 })
 const viewOptions = [{ label: '图', value: 'graph' }, { label: '列表', value: 'list' }]
-const showList = computed(() => phone.value || view.value === 'list')
+/** phones open on the list (one column reads best there); the graph pans and zooms if wanted */
+const phoneView = ref<'graph' | 'list'>('list')
+const shownView = computed<'graph' | 'list'>({
+  get: () => phone.value ? phoneView.value : view.value,
+  set: (v) => {
+    if (phone.value)
+      phoneView.value = v
+    else view.value = v
+  },
+})
+const showList = computed(() => shownView.value === 'list')
 
 // ---- selection ↔ ?focus= ----
 const selected = computed<string | null>(() => typeof route.query.focus === 'string' && route.query.focus ? route.query.focus : null)
@@ -131,7 +141,7 @@ watch(() => ui.lastCreatedDevice, () => void refresh())
   <PageHeader title="配置拓扑" sub="每台设备、每条规则的流量怎么走，有没有风险">
     <template v-if="tab === 'lines'" #extra>
       <span v-if="liveText" class="text-caption sy-row" :class="data?.live.available ? 'lat-good' : 'color-ant-text-tertiary'">● {{ liveText }}</span>
-      <a-segmented v-if="!phone" v-model:value="view" size="small" :options="viewOptions" aria-label="显示方式" />
+      <a-segmented v-if="!phone" v-model:value="shownView" size="small" :options="viewOptions" aria-label="显示方式" />
       <a-popover v-if="data && !showList" trigger="click" placement="bottomRight" title="图例">
         <template #content>
           <div class="max-w-[420px]">
@@ -192,6 +202,8 @@ watch(() => ui.lastCreatedDevice, () => void refresh())
     <div class="grid gap-4 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] items-start">
       <SectionCard class="min-w-0">
         <div class="grid gap-3 min-w-0 grid-cols-[minmax(0,1fr)]">
+          <!-- phones: the header extras fold into a menu, so the switch sits on the card -->
+          <a-segmented v-if="phone" v-model:value="shownView" size="small" :options="viewOptions" aria-label="显示方式" class="justify-self-start" />
           <div v-if="data.live.unmapped" class="text-caption color-ant-text-tertiary">
             有 {{ data.live.unmapped }} 个连接认不出出口，没有画进来。
           </div>

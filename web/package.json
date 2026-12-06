@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@antdv-next/icons": "^1.1.2",
+    "@antv/x6": "^3.1.8",
     "@fontsource/ibm-plex-sans": "5.3.0",
     "@fontsource/jetbrains-mono": "5.3.0",
     "antdv-next": "^1.8.3",

@@ -28,8 +28,6 @@ const topOutbounds = computed(() => [...(data.value?.outbounds ?? [])]
         <span class="shrink-0 color-ant-text-tertiary text-caption">{{ o.clients }} 台 · {{ formatFlow(o.totals) }}</span>
       </div>
     </div>
-    <div v-else class="max-h-[320px] overflow-auto">
-      <TopologyCanvas compact :data="data" :selected="null" @select="id => id && $router.push({ name: 'topology', query: { focus: id } })" />
-    </div>
+    <TopologyCanvas v-else compact :data="data" :selected="null" @select="id => id && $router.push({ name: 'topology', query: { focus: id } })" />
   </SectionCard>
 </template>

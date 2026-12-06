@@ -26,9 +26,7 @@ watch(() => props.version, (a, b) => {
     </template>
     <a-skeleton v-if="!data" active :paragraph="{ rows: 3 }" />
     <TopologyList v-else-if="phone" :data="data" :selected="focus" hide-outbounds />
-    <div v-else class="max-h-[320px] overflow-auto">
-      <TopologyCanvas compact :data="data" :selected="focus" />
-    </div>
+    <TopologyCanvas v-else compact :data="data" :selected="focus" />
     <div v-if="data && !data.live.available" class="mt-2 text-caption color-ant-text-tertiary">
       实时数据不可用（sing-box 未运行？），只显示规则。
     </div>
