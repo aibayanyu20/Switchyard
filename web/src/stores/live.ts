@@ -2,7 +2,7 @@ import type { ComputedRef, ShallowRef } from 'vue'
 import type { LiveTopic } from '@/api/types'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
-import { alertsApi, devicesApi, failoverApi, notifyUnauthorized, trafficApi } from '@/api'
+import { alertsApi, devicesApi, failoverApi, notifyUnauthorized, serversApi, trafficApi } from '@/api'
 import {
   CLOSE_NORMAL,
   decideOnClose,
@@ -51,8 +51,8 @@ interface Acquirer {
   fast: boolean
 }
 
-/** fetchers of the HTTP fallback: gateway + nodes share one request */
-type FetchKey = 'devices' | 'traffic' | 'host' | 'failover' | 'alerts'
+/** fetchers of the HTTP fallback: gateway + nodes share one request, so do servers + serverPing */
+type FetchKey = 'devices' | 'traffic' | 'host' | 'failover' | 'alerts' | 'servers'
 const FETCH_OF: Record<LiveTopic, FetchKey> = {
   devices: 'devices',
   gateway: 'traffic',
@@ -60,7 +60,10 @@ const FETCH_OF: Record<LiveTopic, FetchKey> = {
   host: 'host',
   failover: 'failover',
   alerts: 'alerts',
+  servers: 'servers',
+  serverPing: 'servers',
 }
+const FETCH_KEYS: readonly FetchKey[] = ['devices', 'traffic', 'host', 'failover', 'alerts', 'servers']
 const CONNECT_TIMEOUT_MS = 8000
 const APP_PING_MS = 25_000
 /** how often staleness is re-checked while anything is acquired */
@@ -435,6 +438,16 @@ export const useLiveStore = defineStore('live', () => {
           apply = () => set('alerts', { alerts: r })
           break
         }
+        case 'servers': {
+          // v0.33: GET /api/servers/status answers both topics; v0.33: with ?live=1 (someone is looking)
+          const r = await serversApi.status()
+          apply = () => {
+            set('servers', { servers: r?.servers ?? {} })
+            if (r?.ping)
+              set('serverPing', { ping: r.ping })
+          }
+          break
+        }
       }
     }
     catch {
@@ -453,7 +466,7 @@ export const useLiveStore = defineStore('live', () => {
   function syncFetchers(kick: boolean, only?: FetchKey) {
     if (!inHttp || paused)
       return
-    const keys: FetchKey[] = only ? [only] : ['devices', 'traffic', 'host', 'failover', 'alerts']
+    const keys: readonly FetchKey[] = only ? [only] : FETCH_KEYS
     for (const key of keys) {
       const plan = fetchPlan(key)
       const cur = fetchTimers.get(key)
@@ -615,5 +628,5 @@ export const useLiveStore = defineStore('live', () => {
     }
   }
 
-  return { mode, lastMessageAt, retryInMs, everConnected, httpFailing, topic, stale, acquire, refresh }
+  return { mode, lastMessageAt, retryInMs, everConnected, httpFailing, receivedAt, topic, stale, acquire, refresh }
 })

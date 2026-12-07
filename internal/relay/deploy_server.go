@@ -623,12 +623,8 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 		run.End(StepFirewall, StepSkipped, "未检测到系统防火墙")
 	}
 
-	// --- usage agent (never fatal)
-	if req.Options.StatsSecret != "" && spec.IsExit() {
-		deployAgent(ctx, run, ex, pr.Arch, req.Options.StatsSecret)
-	} else {
-		removeAgent(ctx, ex)
-	}
+	// --- status report / usage agent (never fatal)
+	res.ReportState = deployAgentStep(ctx, run, ex, pr.Arch, spec, opts, req.Report, now)
 
 	// --- nodes
 	run.Begin(StepNodes, "正在生成节点")

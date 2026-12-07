@@ -6,7 +6,7 @@ import type { LiveEnvelope, LiveHello, LiveTopic } from '../api/types.ts'
 /** protocol major version this client speaks */
 export const LIVE_PROTOCOL = 1
 
-export const LIVE_TOPICS: readonly LiveTopic[] = ['devices', 'gateway', 'nodes', 'failover', 'host', 'alerts']
+export const LIVE_TOPICS: readonly LiveTopic[] = ['devices', 'gateway', 'nodes', 'failover', 'host', 'alerts', 'servers', 'serverPing']
 
 /** topics that make the server poll sing-box every 2 s while subscribed */
 export const FAST_TOPICS: readonly LiveTopic[] = ['devices', 'gateway', 'nodes']
@@ -185,6 +185,10 @@ export function fallbackDefaultMs(topic: LiveTopic, fast = false): number {
       return 15_000
     case 'alerts':
       return 60_000
+    // v0.33: both from one GET /api/servers/status (the 实时状态 ages out after 10 s)
+    case 'servers':
+    case 'serverPing':
+      return 3000
   }
 }
 
@@ -236,11 +240,13 @@ export function liveIndicatorView(mode: LiveModeName, everConnected: boolean, ht
 }
 
 /** topics whose numbers are rates / running totals (they go stale with age) */
-const RATE_TOPICS: readonly LiveTopic[] = ['devices', 'gateway', 'nodes', 'host']
+const RATE_TOPICS: readonly LiveTopic[] = ['devices', 'gateway', 'nodes', 'host', 'servers']
 
-/** expected push interval over the socket while subscribed (server: 2 s poll, host 10 s) */
+/** expected push interval over the socket while subscribed (server: 2 s poll, host 10 s, servers at least every 5 s) */
 function wsIntervalMs(t: LiveTopic): number {
-  return t === 'host' ? 10_000 : 2000
+  if (t === 'host')
+    return 10_000
+  return t === 'servers' ? 5000 : 2000
 }
 
 export interface StaleInput {
@@ -257,7 +263,7 @@ export interface StaleInput {
  * The shown value of a topic is old: we are reconnecting (it stopped updating), or no fresh
  * value arrived for 3 expected intervals (at least 10 s) — the HTTP fallback's requests fail,
  * or the socket went quiet. No value yet = not stale (the page shows 「—」 instead).
- * Change-only topics (failover, alerts) only go stale while reconnecting.
+ * Change-only topics (failover, alerts, serverPing) only go stale while reconnecting.
  */
 export function topicStale(i: StaleInput): boolean {
   if (!i.receivedAt)

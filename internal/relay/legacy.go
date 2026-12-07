@@ -233,7 +233,9 @@ if [ -f /etc/switchyard-relay/owner ]; then
   readlink /opt/switchyard-relay/current > "$b/current" 2>/dev/null || true
   if systemctl is-enabled --quiet switchyard-relay 2>/dev/null; then touch "$b/enabled"; fi
   if systemctl is-active --quiet switchyard-relay 2>/dev/null; then touch "$b/active"; fi
-  if [ -f /etc/systemd/system/switchyard-agent.service ]; then touch "$b/agent"; fi
+  if [ -f /etc/systemd/system/switchyard-agent.service ]; then
+    touch "$b/agent"; cp -p /etc/systemd/system/switchyard-agent.service "$b/agent-unit"
+  fi
 fi
 if [ -f /etc/nginx/conf.d/switchyard-camouflage.conf ] || [ -f /etc/nginx/http.d/switchyard-camouflage.conf ]; then touch "$b/camouflage"; fi
 paths="$b"
@@ -299,6 +301,10 @@ rm -f "$b/open" "$b/switched" "$b/committed"
 if [ ! -f "$b/agent" ]; then
   systemctl disable --now switchyard-agent >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/switchyard-agent.service
+elif [ -f "$b/agent-unit" ]; then
+  # the unit from before (the new one may name a report.json the restored
+  # /etc/switchyard-relay does not have); restarted below
+  cp -p "$b/agent-unit" /etc/systemd/system/switchyard-agent.service
 fi
 if [ -d "$b/etc" ]; then
   rm -rf /etc/switchyard-relay.adopt-new
@@ -317,6 +323,10 @@ else
   systemctl disable --now switchyard-relay >/dev/null 2>&1 || true
   rm -f /etc/switchyard-relay/owner /etc/systemd/system/switchyard-relay.service
   systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+if [ -f "$b/agent-unit" ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl try-restart switchyard-agent >/dev/null 2>&1 || true
 fi
 if [ ! -f "$b/camouflage" ]; then
 ` + camouflageRemove + `fi

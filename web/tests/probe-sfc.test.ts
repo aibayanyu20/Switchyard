@@ -135,10 +135,13 @@ test('v0.31.2 fix: a tooltip part longer than one line wraps inside the 340 px b
   // short parts (连接超时, 58 ms, 丢包 0/3, 家里到中转 160 ms) stay on one line; the AllowTcpForwarding reason wraps
   assert.ok('家里到中转 160 ms'.length <= PING_TIP_NOWRAP_MAX)
   assert.ok('中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测'.length > PING_TIP_NOWRAP_MAX)
-  // the help: phones have no mouse, and whose SSH connection is borrowed is said
+  // the help: phones have no mouse; v0.33 kind via: who dials the exit is said (pingViaHelp)
   assert.match(ps, /手机上点一下竖条/)
-  assert.match(ps, /面板借用自己和「\$\{name\}」之间/)
-  assert.match(ps, /解析域名的时间/)
+  assert.match(ps, /return pingViaHelp\(pingViaName\(p\), what, schedule, props\.viaReport\)/)
+  const dash = read('src/utils/probeDashboard.ts')
+  assert.match(dash, /「\$\{name\}」上的上报程序去连这台服务器/)
+  assert.match(dash, /借用这条连接（不另外登录）/)
+  assert.match(dash, /解析域名的时间/)
 })
 
 test('v0.31.2: the strip names the relay for kind via on one fixed line', () => {
@@ -148,10 +151,15 @@ test('v0.31.2: the strip names the relay for kind via on one fixed line', () => 
   assert.match(style(ps), /\.sy-ps-path \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/)
   // the help explains the path; a skipped round reads 没测成, not 无应答
   assert.match(ps, /p\.kind === 'via'/)
-  assert.match(ps, /家里 → \$\{name\} → 这台/)
+  assert.match(read('src/utils/probeDashboard.ts'), /家里 → \$\{name\} → 这台/)
   assert.match(ps, /return '没测成'/)
-  // the table: the relay in the inline numbers' title
-  assert.match(ps, /:title="ping\.kind === 'via' \? path : undefined"/)
+  // the table: the relay in the inline numbers' title (with the numbers in full: the loss part is
+  // cut when the column is narrow, the 立即测 icon never spills into the next column)
+  assert.match(ps, /class="sy-ps-inline sy-num" :title="inlineTitle"/)
+  assert.match(ps, /if \(props\.ping\.kind === 'via'\)\s+parts\.push\(path\.value\)/)
+  assert.match(style(ps), /\.sy-ps-inline \{[^}]*min-width: 0;/)
+  assert.match(style(ps), /\.sy-ps-inline-loss \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;/)
+  assert.match(style(ps), /\.sy-ps-compact \.sy-ps-run \{ flex: none; \}/)
   const card = read('src/components/servers/ServerCard.vue')
   assert.match(card, /'没法经中转测'/)
 })

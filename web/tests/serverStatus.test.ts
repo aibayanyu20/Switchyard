@@ -2,7 +2,7 @@
 import type { ServerLiveStatus } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { barLevel, formatUptime, LIVE_STALE_ERROR, LIVE_STALE_MS, liveUptime, markReconnecting, osKind, osLabel, percentText, probeBadge, probeBytes, probeMissingReason, probeRate, probeState, usedPercent } from '../src/utils/serverStatus.ts'
+import { barLevel, formatUptime, LIVE_STALE_ERROR, LIVE_STALE_MS, liveUptime, liveView, markReconnecting, osKind, osLabel, percentText, probeBadge, probeBytes, probeMissingReason, probeRate, probeState, usedPercent } from '../src/utils/serverStatus.ts'
 
 const GB = 1024 ** 3
 const st = (p: Partial<ServerLiveStatus> = {}): ServerLiveStatus => ({
@@ -186,4 +186,29 @@ test('the bar colour follows the rounded percent', () => {
   assert.ok('disk' in p)
   assert.equal((p as { disk: { text: string, level: string } }).disk.text, '70%')
   assert.equal((p as { disk: { level: string } }).disk.level, 'warn')
+})
+
+// v0.33: the 实时状态 comes from the `servers` live topic; the store keeps it while the page is away
+test('liveView: a cached value shows at once, as 「正在连接」 when it is old', () => {
+  const m = { 1: st({ rxRate: 500 }), 2: st({ online: false, error: '连接超时' }) }
+  const t0 = 1_000_000
+  // nothing yet
+  assert.deepEqual(liveView(null, 0, t0), { map: new Map(), at: 0 })
+  // a value that arrived after the page started waiting: as it is
+  const fresh = liveView(m, t0 + 500, t0)
+  assert.equal(fresh.at, t0 + 500)
+  assert.equal(fresh.map.get(1)!.online, true)
+  assert.equal(fresh.map.get(1)!.rxRate, 500)
+  // cached, but young (the page was left a few seconds ago): as it is, it ages out by itself
+  const young = liveView(m, t0 - LIVE_STALE_MS + 1000, t0)
+  assert.equal(young.map.get(1)!.online, true)
+  assert.equal(young.at, t0 - LIVE_STALE_MS + 1000)
+  // cached and old: shown (never a blank wait) but as 「正在连接」 without speeds, dated now
+  const old = liveView(m, t0 - 5 * 60_000, t0)
+  assert.equal(old.at, t0)
+  assert.equal(old.map.get(1)!.online, false)
+  assert.equal(old.map.get(1)!.connecting, true)
+  assert.equal(old.map.get(1)!.rxRate, 0)
+  assert.equal(old.map.get(2)!.error, undefined)
+  assert.equal(probeBadge(probeState(old.map.get(1), { enabled: true, hasCredentials: true, hostKeyFingerprint: 'x' }, 0)), 'connecting')
 })

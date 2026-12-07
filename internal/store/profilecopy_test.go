@@ -14,9 +14,10 @@ import (
 	"switchyard/internal/model"
 )
 
-// undoProfileCopy undoes the v0.32 设备专用规则方案 migration (tests that
-// downgrade a database to an older schema run it first).
-var undoProfileCopy = []string{`DROP INDEX rule_profiles_owner`,
+// undoProfileCopy undoes the v0.32 设备专用规则方案 migration and the
+// 家到服务器的延迟 and 状态上报 ones after it (tests that downgrade a database
+// to an older schema run it first).
+var undoProfileCopy = []string{`ALTER TABLE relays DROP COLUMN report_hash`, `DROP TABLE server_ping_rounds`, `DROP INDEX rule_profiles_owner`,
 	`ALTER TABLE rule_profiles DROP COLUMN owner_device_id`, `ALTER TABLE rule_profiles DROP COLUMN copied_from_id`,
 	`ALTER TABLE rule_profiles DROP COLUMN copied_from_name`, `ALTER TABLE rule_profiles DROP COLUMN copied_at`}
 
@@ -455,7 +456,7 @@ func TestMigrationProfileCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range append(slices.Clone(undoProfileCopy), fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-1)) {
+	for _, q := range append(slices.Clone(undoProfileCopy), fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-3)) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

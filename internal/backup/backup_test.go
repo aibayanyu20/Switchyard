@@ -594,7 +594,7 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					t.Fatal(err)
 				}
 				// (the 流量统计, v0.17 自定义分组 and v0.19 防 DNS 泄露 migrations are undone too: schema 12 predates all of them)
-				for _, q := range []string{`DROP INDEX rule_profiles_owner`, `ALTER TABLE rule_profiles DROP COLUMN owner_device_id`,
+				for _, q := range []string{`ALTER TABLE relays DROP COLUMN report_hash`, `DROP TABLE server_ping_rounds`, `DROP INDEX rule_profiles_owner`, `ALTER TABLE rule_profiles DROP COLUMN owner_device_id`,
 					`ALTER TABLE rule_profiles DROP COLUMN copied_from_id`, `ALTER TABLE rule_profiles DROP COLUMN copied_from_name`,
 					`ALTER TABLE rule_profiles DROP COLUMN copied_at`,
 					`ALTER TABLE devices DROP COLUMN backup_outbounds`, `ALTER TABLE rules DROP COLUMN backups`,
@@ -606,7 +606,7 @@ func TestBackupsSurviveRestore(t *testing.T) {
 					`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
 					`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
 					`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
-					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-17)} {
+					fmt.Sprintf(`PRAGMA user_version = %d`, store.SchemaVersion()-19)} {
 					if _, err := db.Exec(q); err != nil {
 						t.Fatalf("%s: %v", q, err)
 					}

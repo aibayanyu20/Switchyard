@@ -11,6 +11,7 @@ import {
   FetchGate,
   helloSupported,
   isLiveTopic,
+  LIVE_TOPICS,
   liveIndicatorView,
   liveUrl,
   parseFrame,
@@ -108,6 +109,9 @@ test('fallback intervals: defaults and the shortest acquirer wins', () => {
   assert.equal(fallbackDefaultMs('host'), 30_000)
   assert.equal(fallbackDefaultMs('failover'), 15_000)
   assert.equal(fallbackDefaultMs('alerts'), 60_000)
+  // v0.33: 我的服务器 — one GET /api/servers/status every 3 s serves both topics
+  assert.equal(fallbackDefaultMs('servers'), 3000)
+  assert.equal(fallbackDefaultMs('serverPing'), 3000)
   assert.equal(shortestInterval([undefined, 10_000, 2000], 9999), 2000)
   assert.equal(shortestInterval([undefined, 0, -1, Number.NaN, 100], 15_000), 15_000)
   assert.equal(shortestInterval([], 4000), 4000)
@@ -167,6 +171,25 @@ test('staleness: reconnecting, failing refreshes and quiet sockets', () => {
   assert.equal(s({ topic: 'host', receivedAt: now - 31_000 }), true)
   assert.equal(s({ topic: 'alerts', receivedAt: now - 3_600_000 }), false, 'change-only topics do not age')
   assert.equal(s({ mode: 'idle', receivedAt: now - 3_600_000 }), false)
+  // v0.33: servers is pushed at least every 5 s (stale after 15 s); serverPing only changes
+  assert.equal(s({ topic: 'servers', receivedAt: now - 14_000 }), false)
+  assert.equal(s({ topic: 'servers', receivedAt: now - 16_000 }), true)
+  assert.equal(s({ topic: 'serverPing', receivedAt: now - 3_600_000 }), false)
+  assert.equal(s({ topic: 'serverPing', mode: 'connecting' }), true)
+})
+
+// v0.33: 我的服务器 is pushed (topics servers / serverPing), no page lease polled every 3 s
+test('v0.33 topics: servers and serverPing are live topics', () => {
+  assert.ok(LIVE_TOPICS.includes('servers') && LIVE_TOPICS.includes('serverPing'))
+  // the existing topics keep their order
+  assert.deepEqual(LIVE_TOPICS.slice(0, 6), ['devices', 'gateway', 'nodes', 'failover', 'host', 'alerts'])
+  assert.ok(isLiveTopic('serverPing'))
+  const f = parseFrame(JSON.stringify({ t: 'servers', at: 'x', data: { servers: { 3: { online: true } } } }))
+  assert.equal(f.kind, 'topic')
+  assert.ok(f.kind === 'topic' && f.topic === 'servers')
+  const g = parseFrame(JSON.stringify({ t: 'serverPing', at: 'x', data: { ping: {} } }))
+  assert.ok(g.kind === 'topic' && g.topic === 'serverPing')
+  assert.equal(parseFrame(JSON.stringify({ t: 'hello', at: 'x', data: { v: 1, topics: ['servers', 'serverPing'] } })).kind, 'hello')
 })
 
 // Review: the HTTP fallback must not stack requests on a slow link, nor let a late answer win.

@@ -214,8 +214,11 @@ type Server struct {
 	histAlertAfter time.Duration
 	histAlertEvery time.Duration
 
-	stat *statusMon // 服务器实时状态 (serverstatus.go; tests shorten its durations)
+	stat *statusMon // 服务器实时状态 (serverstatus.go, agentreport.go; tests shorten its durations)
 	ping *pingMon   // v0.31 家到服务器的延迟 (serverping.go)
+	// reportWait overrides how long a deploy waits for the first report of
+	// the server's sy-agent (0 = relay.ReportWait, 15 s; tests shorten it).
+	reportWait time.Duration
 }
 
 // New creates a Server.
@@ -288,7 +291,10 @@ func New(opts Options) *Server {
 		srv.lists = ls
 	}
 	srv.jobs.OnDone = srv.jobDone
-	srv.ping.fwd = srv.stat.forwarder // 经中转测延迟 uses the 实时状态 sessions
+	srv.ping.fwd = srv.stat.forwarder // 经中转测延迟 without 状态上报 borrows the SSH fallback sessions
+	srv.ping.agent = srv.stat.agentReady
+	// the 服务器 page is watched while the live topic "servers" is subscribed
+	srv.stat.subscribed = func() bool { return srv.live.subscribed(topicServers) }
 	srv.activityFastEvery = activityFastInterval
 	srv.activityFastLease = activityFastLeaseTime
 	srv.actKick = make(chan struct{}, 1)
@@ -314,11 +320,14 @@ func New(opts Options) *Server {
 		srv.conns.sink = histSink{srv}
 	}
 	srv.live.onFirstSub = func(topic int) {
-		if topic == topicHost {
+		switch topic {
+		case topicHost:
 			select {
 			case srv.hostKick <- struct{}{}:
 			default:
 			}
+		case topicServers:
+			srv.stat.wake() // the SSH fallback sessions start at once
 		}
 	}
 	return srv
@@ -440,6 +449,9 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/servers", s.handleListServers)
 	priv("GET /api/servers/catalog", s.handleServerCatalog)
 	priv("GET /api/servers/status", s.handleServerStatus)
+	priv("POST /api/servers/ping", s.handleServerPingNow)
+	priv("GET /api/servers/ping/settings", s.handleServerPingSettings)
+	priv("PUT /api/servers/ping/settings", s.handleSetServerPingSettings)
 	priv("POST /api/servers/probe", s.handleProbeRelay)
 	priv("POST /api/servers", s.handleCreateRelay)
 	priv("GET /api/servers/binaries", s.handleRelayBinaries)

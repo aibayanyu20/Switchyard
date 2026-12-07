@@ -1159,6 +1159,14 @@ func (s *Server) runServerDeploy(jctx context.Context, run *relay.Run, req relay
 			st.DeployedAt = &prev
 		}
 		st.Message = "接管失败（已尝试恢复旧服务，详见部署记录）：" + msg
+		if res.ReportState == relay.ReportStateOK || res.ReportState == relay.ReportStateWaiting {
+			// the rollback restores the server's files from before: the
+			// new token's report.json is gone again
+			if herr := s.st.SetRelayReportHash(bg, id, ""); herr != nil {
+				s.log.Warn("server: clear report token", "server", id, "err", herr)
+			}
+			s.stat.forgetAgent(id)
+		}
 	}
 	if derr := s.st.SetRelayDeploy(bg, id, st); derr != nil {
 		s.log.Warn("server: record failure", "server", id, "err", derr)

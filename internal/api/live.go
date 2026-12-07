@@ -2,7 +2,8 @@ package api
 
 // v0.16 实时推送 (docs/API.md "实时推送 /api/live"): one authenticated
 // WebSocket per browser tab that multiplexes topics (device speed, gateway
-// total, per-node traffic, failover state, this host's NIC, open alerts).
+// total, per-node traffic, failover state, this host's NIC, open alerts,
+// 我的服务器 live status and home → server latency).
 //
 // Publishers never block: each client keeps at most one pending frame per
 // topic (a newer snapshot replaces an unsent one) and its own writer
@@ -32,6 +33,8 @@ const (
 	topicFailover
 	topicHost
 	topicAlerts
+	topicServers    // 服务器实时状态 (serverstatus.go)
+	topicServerPing // 家到服务器的延迟 (serverping.go)
 	nTopics
 )
 
@@ -42,7 +45,7 @@ const (
 	nSlots
 )
 
-var topicNames = [nTopics]string{"devices", "gateway", "nodes", "failover", "host", "alerts"}
+var topicNames = [nTopics]string{"devices", "gateway", "nodes", "failover", "host", "alerts", "servers", "serverPing"}
 
 // fastTopics need the 2 s activity poll while anyone watches them.
 const fastTopicMask = 1<<topicDevices | 1<<topicGateway | 1<<topicNodes
@@ -484,6 +487,10 @@ func (s *Server) liveSnapshot(topic int) any {
 		return s.hostStatus(context.Background())
 	case topicAlerts:
 		return s.alertsPayload(context.Background())
+	case topicServers:
+		return s.serversPayload(context.Background())
+	case topicServerPing:
+		return s.pingPayload(context.Background())
 	}
 	return nil
 }

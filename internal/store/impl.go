@@ -263,6 +263,12 @@ var migrations = []string{
 	ALTER TABLE rule_profiles ADD COLUMN copied_from_name TEXT NOT NULL DEFAULT '';
 	ALTER TABLE rule_profiles ADD COLUMN copied_at TEXT;
 	CREATE UNIQUE INDEX rule_profiles_owner ON rule_profiles(owner_device_id) WHERE owner_device_id IS NOT NULL;`,
+	// 家到服务器的延迟: the rounds of the last 24 h (serverping.go), so a
+	// restart keeps the strip. No data changes.
+	migrationServerPing,
+	// v0.33 状态上报: the sha256 hex of the token a server's sy-agent reports
+	// its status with (NULL = not deployed with reporting). No data changes.
+	migrationReportHash,
 }
 
 // migrationDirectTwins is the user_version that has nodes.direct_twin.

@@ -124,7 +124,15 @@ func (l *subLimiter) sweep(now time.Time) {
 	}
 }
 
-func (l *subLimiter) allow(ip string, now time.Time) bool {
+// allow counts a request of ip and reports whether it may be served.
+func (l *subLimiter) allow(ip string, now time.Time) bool { return l.admit(ip, now, true) }
+
+// check reports whether a request of ip may be served without counting it
+// towards subRateMax: 状态上报 with a missing or unknown token (a valid
+// one only needs failing). Unknown tokens still count (failed).
+func (l *subLimiter) check(ip string, now time.Time) bool { return l.admit(ip, now, false) }
+
+func (l *subLimiter) admit(ip string, now time.Time, count bool) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.init()
@@ -133,14 +141,20 @@ func (l *subLimiter) allow(ip string, now time.Time) bool {
 		((len(l.hits) > subLimMaxIPs || len(l.fail) > subLimMaxIPs) && since >= time.Second) {
 		l.sweep(now)
 	}
-	if _, known := l.hits[ip]; !known && len(l.hits) >= subLimHardCap {
+	_, knownHit := l.hits[ip]
+	_, knownFail := l.fail[ip]
+	if !knownHit && len(l.hits) >= subLimHardCap || !count && !knownFail && len(l.fail) >= subLimHardCap {
 		return false
 	}
 	h := pruneWindow(l.hits[ip], now)
-	if len(h) <= subRateMax { // over the limit already: no need to grow
+	if count && len(h) <= subRateMax { // over the limit already: no need to grow
 		h = append(h, now)
 	}
-	l.hits[ip] = h
+	if len(h) == 0 {
+		delete(l.hits, ip)
+	} else {
+		l.hits[ip] = h
+	}
 	f := pruneWindow(l.fail[ip], now)
 	if len(f) == 0 {
 		delete(l.fail, ip)
@@ -148,6 +162,27 @@ func (l *subLimiter) allow(ip string, now time.Time) bool {
 		l.fail[ip] = f
 	}
 	return len(h) <= subRateMax && len(f) < subFailMax
+}
+
+// failing reports whether ip used up its unknown-token allowance
+// (subFailMax within the window). It neither counts nor adds an entry:
+// 状态上报 with a valid token is admitted however many other IPs are
+// tracked (subLimHardCap), so a flood from many addresses cannot lock the
+// servers out.
+func (l *subLimiter) failing(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f := l.fail[ip]
+	if len(f) == 0 {
+		return false
+	}
+	f = pruneWindow(f, now)
+	if len(f) == 0 {
+		delete(l.fail, ip)
+	} else {
+		l.fail[ip] = f
+	}
+	return len(f) >= subFailMax
 }
 
 func (l *subLimiter) failed(ip string, now time.Time) {
@@ -159,9 +194,12 @@ func (l *subLimiter) failed(ip string, now time.Time) {
 	}
 }
 
-// SubHandler is the handler of the subscription port.
+// SubHandler is the handler of the subscription port. It is also where the
+// servers' 状态上报 arrives (agentreport.go): the panel's own listener does
+// not serve it.
 func (s *Server) SubHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST "+agentReportPath, s.handleAgentReport)
 	mux.HandleFunc("GET /sub/{token}", s.handleSub)
 	mux.HandleFunc("GET /sub/{token}/{target}", s.handleSub)
 	mux.HandleFunc("GET /sub/{token}/rules/{file}", s.handleSubRules)

@@ -242,7 +242,7 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 	if req.Options, err = s.serverOptions(ctx, rl); err != nil {
 		return nil, &storeErr{err}
 	}
-	stats := req.Options.StatsSecret != ""
+	s.reportOptions(&req, st)
 	if len(req.Options.Hop) == 0 {
 		req.Relay.SubPort = 0 // this deploy has no 订阅中转; the record keeps the port
 	} else {
@@ -270,7 +270,10 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 	if err := s.st.SetRelayDeploy(ctx, id, store.RelayDeployState{Status: model.RelayDeploying}); err != nil {
 		return nil, &storeErr{err}
 	}
-	j, err := s.jobs.Start(id, relay.KindDeploy, relay.DeployStepsFor(rl, stats, legacy != nil), secrets, func(jctx context.Context, run *relay.Run) error {
+	j, err := s.jobs.Start(id, relay.KindDeploy, relay.DeployStepsOpts(rl, req.Options, legacy != nil), secrets, func(jctx context.Context, run *relay.Run) error {
+		// a job that ended between Configured and Started / Failed
+		// (cancelled, lost connection) leaves no extra token accepted
+		defer s.stat.clearPending(id, "")
 		if req.Relay.IsExit() {
 			return s.runServerDeploy(jctx, run, req)
 		}
@@ -282,6 +285,60 @@ func (s *Server) launchDeploy(ctx context.Context, rl model.Relay, creds relay.C
 	}
 	s.pushStarted(ctx, j)
 	return j, nil
+}
+
+// reportOptions sets up the 状态上报 step of req (v0.33): every deploy runs
+// it. When the servers can reach the panel (agentReportURL) it carries a
+// fresh token. Once report.json with that token is on the server its hash
+// is accepted next to the stored one (the restarted agent's first report
+// must not be refused); it replaces the stored one only once the agent
+// was restarted with it. A step that fails before that keeps the old hash
+// (an agent still running there has the old token). Otherwise the step
+// takes the report off the server, clears the hash and warns why.
+func (s *Server) reportOptions(req *relay.DeployRequest, st model.Settings) {
+	id := req.Relay.ID
+	req.Options.Report = true
+	hash := ""
+	if u, ok, why := s.agentReportURL(st); ok {
+		req.Options.ReportURL = u
+		req.Options.ReportToken, hash = newAgentToken()
+	} else {
+		req.Options.ReportURL, req.Options.ReportWhy = "", why
+	}
+	h := relay.ReportHooks{Removed: func(ctx context.Context) {
+		if err := s.st.SetRelayReportHash(ctx, id, ""); err != nil {
+			s.log.Warn("deploy: clear report token", "server", id, "err", err)
+		}
+	}}
+	if hash != "" {
+		// since is on the status monitor's clock (it stamps the reports);
+		// the hooks run on the deploy job's goroutine, one after the other.
+		var since time.Time
+		h.Configured = func(context.Context) error {
+			s.stat.setPending(id, hash)
+			since = s.stat.now()
+			return nil
+		}
+		h.Started = func(ctx context.Context) error {
+			defer s.stat.clearPending(id, hash)
+			if err := s.st.SetRelayReportHash(ctx, id, hash); err != nil {
+				s.log.Warn("deploy: save report token", "server", id, "err", err)
+				return err
+			}
+			return nil
+		}
+		h.Failed = func(context.Context) { s.stat.clearPending(id, hash) }
+		h.Arrived = func(ctx context.Context, _ time.Time, d time.Duration) bool {
+			if s.reportWait > 0 {
+				d = s.reportWait
+			}
+			if since.IsZero() {
+				since = s.stat.now()
+			}
+			return s.waitAgentReport(ctx, id, since, d)
+		}
+	}
+	req.Report = h
 }
 
 // runDeploy is the deploy job: remote steps, then the deploy state, apply
@@ -586,6 +643,7 @@ func (s *Server) handleUninstallRelay(w http.ResponseWriter, r *http.Request) {
 				s.log.Warn("relay: record uninstall", "relay", id, "err", err)
 			}
 			_ = s.st.SetDeployedHash(bg, id, "")
+			_ = s.st.SetRelayReportHash(bg, id, "") // sy-agent and report.json are gone
 			_ = s.st.SetRelaySubState(bg, id, "", nil)
 			_ = s.st.SetRelayFwd(bg, id, nil, nil)
 			_ = s.st.ClearAlert(bg, alertSubBlocked, pushRef(id))

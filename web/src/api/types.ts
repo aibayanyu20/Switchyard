@@ -2197,7 +2197,8 @@ export interface FailoverStatusResponse {
 // v0.16 实时推送 /api/live, 流量统计 /api/traffic/*, 流量额度
 // ---------------------------------------------------------------------------
 
-export type LiveTopic = 'devices' | 'gateway' | 'nodes' | 'failover' | 'host' | 'alerts'
+/** v0.33: servers = 我的服务器 实时状态, serverPing = 从家里到服务器的延迟 */
+export type LiveTopic = 'devices' | 'gateway' | 'nodes' | 'failover' | 'host' | 'alerts' | 'servers' | 'serverPing'
 
 /** one server → client frame */
 export interface LiveEnvelope<T = unknown> {
@@ -2394,7 +2395,7 @@ export interface NodeTrafficSeriesResponse {
 export interface ServerLiveStatus {
   /** a sample in the last 10 s */
   online: boolean
-  /** not online, but a session is starting (page just opened, lease renewed): show 连接中, not 离线 */
+  /** not online, but a session is starting (panel just started, login retrying): show 连接中, not 离线 */
   connecting?: boolean
   /** last sample (RFC 3339); null = none yet (still connecting or never reached) */
   at: string | null
@@ -2421,14 +2422,41 @@ export interface ServerLiveStatus {
   /** seen live (os_id / amd64…); absent on older answers */
   os?: string
   arch?: string
+  /**
+   * v0.33 where the numbers come from: 'agent' = the server's 上报程序 pushes them (via the
+   * subscription address), 'ssh' = the panel logs in (only while someone has the page open);
+   * absent while there is no data (and on older backends)
+   */
+  source?: ServerStatusSource
+  /** v0.33 the 上报程序's version (source 'agent'); absent otherwise */
+  agent?: string
+  /**
+   * v0.33 the server's 状态上报: 'ok' = a report in the last 90 s (or the panel just started and one
+   * is on its way), 'waiting' = deployed with reporting but nothing in 90 s (the 上报程序 cannot
+   * reach the subscription address), 'none' = not deployed with reporting (redeploy once), 'off' =
+   * not deployed with reporting and a redeploy would not turn it on (the subscription address in
+   * 系统设置 is missing or not https: `reportWhy`); absent on older backends
+   */
+  report?: ServerReportState
+  /** v0.33 with report 'off': what to fix first (Chinese) */
+  reportWhy?: string
 }
+
+/** v0.33 who delivered a server's 实时状态 */
+export type ServerStatusSource = 'agent' | 'ssh'
+/** v0.33 the 状态上报 of a server */
+export type ServerReportState = 'ok' | 'waiting' | 'none' | 'off'
 
 /**
  * v0.31 家到服务器的延迟: what the panel dials (first match wins): the relay port of a deployed relay,
  * the first TCP exit port of a deployed exit, the SSH port (when not logged in through another
  * server), or nothing (`error` says why).
  */
-/** via (v0.31.2): an exit with a 主中转, measured home → relay → exit over the relay's SSH connection */
+/**
+ * via (v0.31.2): an exit with a 主中转, measured home → relay → exit. v0.33: the relay's 上报程序 dials
+ * the exit (the panel measures home → relay itself); a relay without 状态上报 is measured over its SSH
+ * connection only when one happens to be open
+ */
 export type ServerPingKind = 'relay' | 'inbound' | 'ssh' | 'via' | 'none'
 
 export interface ServerPingRound {
@@ -2439,8 +2467,10 @@ export interface ServerPingRound {
   sent: number
   lost: number
   error?: string
-  /** kind via: the home → relay part of `ms` (SSH keepalive round trip); absent when unknown */
+  /** kind via: the home → relay part of `ms` (v0.33: a TCP connect to the relay port; SSH keepalive in the fallback); absent when unknown */
   relayMs?: number
+  /** v0.33: measured by 「立即测」 (not a scheduled round); absent otherwise */
+  manual?: boolean
 }
 
 export interface ServerPing {
@@ -2449,15 +2479,41 @@ export interface ServerPing {
   /** kind via: the 主中转 measured through; kind none: the 主中转 that is why nothing is measured */
   viaRelayId?: number
   viaRelayName?: string
-  /** seconds between rounds */
+  /** seconds between scheduled rounds (v0.33: 1800 or 3600; older backends 30) */
   every: number
-  /** last round */
+  /** v0.33: seconds of history in `rounds` (86400) */
+  window?: number
+  /** newest round */
   ms: number | null
-  /** percent over `rounds`, null = no rounds */
+  /** percent over `rounds` (sent-weighted), null = nothing sent */
   loss: number | null
-  /** oldest first, ≤ 30 */
+  /** oldest first: every round (scheduled and manual) of the last `window` seconds */
   rounds: ServerPingRound[]
   error?: string
+  /** v0.33: RFC 3339 time of the next scheduled round (absent for kind none) */
+  nextAt?: string
+  /** v0.33: a round for this server is running right now */
+  measuring?: boolean
+}
+
+/** v0.33 GET / PUT /api/servers/ping/settings: minutes between scheduled rounds */
+export interface ServerPingSettings {
+  everyMin: number
+}
+
+/** v0.33 POST /api/servers/ping: the requested servers after the manual round */
+export interface ServerPingNowResponse {
+  ping: Record<string, ServerPing>
+}
+
+/** v0.33 live topic `servers` (same map as GET /api/servers/status) */
+export interface ServersLive {
+  servers: Record<string, ServerLiveStatus>
+}
+
+/** v0.33 live topic `serverPing` (same map as the `ping` of GET /api/servers/status) */
+export interface ServerPingLive {
+  ping: Record<string, ServerPing>
 }
 
 /** a server is absent when no live data can exist (disabled, no saved credentials, host key not trusted) */

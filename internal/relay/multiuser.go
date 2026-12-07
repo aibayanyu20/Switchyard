@@ -42,6 +42,19 @@ type ServerOptions struct {
 	Hop []HopUser
 	// Fwd are the 转发端口 (subfwd.go), with their ports.
 	Fwd []HopFwd
+
+	// Report turns on the v0.33 状态上报 step (DeployStepsOpts): on every
+	// server, relay-only ones too, sy-agent pushes the status to the panel.
+	// Off keeps the pre-v0.33 agent step (usage collection on exits only).
+	Report bool
+	// ReportURL is where sy-agent POSTs its reports (…/sub/agent/report);
+	// "" or not ReportURLUsable = reporting impossible (ReportWhy says why,
+	// shown as the step's warning; "" = NoReportURLText).
+	ReportURL string
+	// ReportToken is the fresh bearer token of this deploy (NewReportToken,
+	// 64 hex); the panel keeps ReportTokenHash of it (ReportHooks).
+	ReportToken string
+	ReportWhy   string
 }
 
 // SubscriberUserName is the server user name of subscriber id.
@@ -265,6 +278,9 @@ func (o ServerOptions) Secrets() []string {
 	}
 	if o.StatsSecret != "" {
 		out = append(out, o.StatsSecret)
+	}
+	if o.ReportToken != "" {
+		out = append(out, o.ReportToken)
 	}
 	return out
 }

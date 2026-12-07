@@ -10,11 +10,13 @@ import { RouterLink } from 'vue-router'
 import PingStrip from '@/components/servers/PingStrip.vue'
 import ServerAlerts from '@/components/servers/ServerAlerts.vue'
 import ServerJobLine from '@/components/servers/ServerJobLine.vue'
+import { useNow } from '@/composables/useNow'
 import { compareRows, expiryBox, loadText, quotaMeter, shortBytes, shortRate, uptimeText } from '@/utils/probeDashboard'
 import { relayCardState } from '@/utils/relay'
 import { serverDeployLabel, serverDetailLocation } from '@/utils/serverDetail'
 import { cardAlerts } from '@/utils/serverAlerts'
 import { formatMoney } from '@/utils/serverPrice'
+import { statusSourceHint } from '@/utils/serverStatus'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip } from '@/utils/servers'
 
 /**
@@ -27,6 +29,8 @@ import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip } from
 const props = defineProps<{
   rows: ServerRowModel[]
   testing: Set<number>
+  /** v0.33: servers with a 「立即测」 request out */
+  pinging?: Set<number>
 }>()
 const selected = defineModel<number[]>('selected', { required: true })
 const emit = defineEmits<{
@@ -43,6 +47,8 @@ const emit = defineEmits<{
   adopt: [r: Relay]
   job: [r: Relay, jobId: string, kind: JobKind]
   favorite: [r: Relay]
+  /** v0.33 「立即测」: one extra latency round now */
+  ping: [r: Relay]
 }>()
 
 const sorter = (key: SortKey) => (a: ServerRowModel, b: ServerRowModel, order?: 'ascend' | 'descend' | null) => compareRows(a, b, key, order)
@@ -63,7 +69,8 @@ const ALL_COLUMNS: Column[] = [
   { title: '硬盘', key: 'disk', width: 68, sorter: sorter('disk') },
   { title: '本期流量', key: 'quota', width: 122, sorter: sorter('quota') },
   { title: '实时', key: 'rate', width: 104, sorter: sorter('rate') },
-  { title: '从家里延迟', key: 'ping', width: 160, sorter: sorter('ping') },
+  // v0.33: the newest 12 slots + the numbers + the 「立即测」 icon
+  { title: '从家里延迟', key: 'ping', width: 170, sorter: sorter('ping') },
   { title: '到期', key: 'days', width: 84, sorter: sorter('days') },
   { title: valueTitle, key: 'value', width: 96, sorter: sorter('value'), showSorterTooltip: false },
   // 「继续部署」 + ⋯ on one line (the 24 px come from the three 48 px meters' columns)
@@ -110,6 +117,12 @@ function stateOf(r: ServerRowModel) {
   const k = r.badge ?? 'none'
   const text = k === 'online' ? (r.live ? uptimeText(r.live.uptime) : '在线') : k === 'connecting' ? '连接中' : k === 'offline' ? '离线' : '无实时数据'
   return { ...STATE[k], text, title: r.probe.kind === 'none' ? r.probe.text : r.probe.kind === 'waiting' ? (r.probe.error || '正在连接') : r.probe.error || '' }
+}
+
+/** v0.33 the state cell's second line when the deploy state has nothing to say: 「上报 · 3 秒前」 / 「SSH 获取」 */
+const clock = useNow(2000)
+function sourceOf(r: ServerRowModel) {
+  return statusSourceHint(r.live, clock.value)
 }
 
 function bar(r: ServerRowModel, k: 'cpu' | 'mem' | 'disk') {
@@ -224,6 +237,9 @@ function onMenu(r: ServerRowModel, key: string | number) {
           <div v-if="relayCardState(record.server).status !== 'ok'" class="text-caption text-sy-muted">
             {{ relayCardState(record.server).pill }}
           </div>
+          <div v-else-if="sourceOf(record)" class="sy-st-src text-caption text-sy-faint sy-num" :title="sourceOf(record)!.title">
+            <span class="sr-only">状态来源：{{ sourceOf(record)!.text }}</span><span aria-hidden="true">{{ sourceOf(record)!.short }}</span>
+          </div>
         </template>
         <template v-else-if="column.key === 'cpu' || column.key === 'mem' || column.key === 'disk'">
           <div v-if="bar(record, column.key)" class="sy-st-meter" :class="{ 'sy-st-dim': bar(record, column.key)!.dim }" :title="bar(record, column.key)!.title">
@@ -253,7 +269,7 @@ function onMenu(r: ServerRowModel, key: string | number) {
           <span v-else class="text-sy-faint">—</span>
         </template>
         <template v-else-if="column.key === 'ping'">
-          <PingStrip v-if="record.ping" :ping="record.ping" compact :slots="10" />
+          <PingStrip v-if="record.ping" :ping="record.ping" compact :slots="12" :runnable="record.server.enabled" :probing="!!pinging?.has(record.server.id)" @probe="emit('ping', record.server)" />
           <span v-else class="text-sy-faint">—</span>
         </template>
         <template v-else-if="column.key === 'days'">
@@ -293,6 +309,11 @@ function onMenu(r: ServerRowModel, key: string | number) {
 </template>
 
 <style scoped>
+.sy-st-src {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sy-st-wrap { min-width: 0; }
 .sy-st :deep(.sy-st-muted) > td { opacity: .6; }
 .sy-st-small.sy-st-quota { white-space: normal; }

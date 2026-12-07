@@ -127,7 +127,7 @@ func TestLiveProtocol(t *testing.T) {
 		Topics []string `json:"topics"`
 	}
 	_ = json.Unmarshal(hello.Data, &hd)
-	if hello.T != "hello" || hd.V != 1 || len(hd.Topics) != 6 {
+	if hello.T != "hello" || hd.V != 1 || len(hd.Topics) != 8 {
 		t.Fatalf("hello %+v", hello)
 	}
 	send(t, c, map[string]any{"op": "sub", "topics": []string{"devices", "gateway", "nope"}})

@@ -126,7 +126,8 @@ test('alerts: live status — none (info), offline / no answer (error), connecti
   const off = cardAlerts(row({ enabled: false }, { live: null }))
   assert.deepEqual(find(off, 'nolive'), { key: 'nolive', level: 'info', title: '已停用', text: '服务器已停用，不显示实时状态', sig: '服务器已停用，不显示实时状态' })
   const nocred = find(cardAlerts(row({ hasCredentials: false }, { live: null })), 'nolive')!
-  assert.equal(nocred.text, '保存 SSH 凭据后显示实时状态')
+  // deployed: 状态上报 needs no saved login (v0.33)
+  assert.equal(nocred.text, '保存 SSH 凭据后显示实时状态；也可以重新部署一次，改成服务器主动上报（要先在「系统设置」里填好 https 的订阅地址）')
   assert.deepEqual(nocred.action, { kind: 'edit', label: '编辑登录信息' })
   assert.equal(nocred.level, 'info')
 
@@ -158,10 +159,15 @@ test('alerts: high load names the meters over the line', () => {
 })
 
 test('alerts: 从家里到这台服务器', () => {
-  const lost = find(cardAlerts(row({}, { ping: ping([round(40), round(null, 3, '连接超时')], { error: '连接超时', loss: 50 }) })), 'ping-lost')!
+  const at = Date.parse('2026-12-05T10:00:00Z')
+  const hm = new Date(at).toTimeString().slice(0, 5)
+  const lost = find(cardAlerts({ ...row({}, { ping: ping([round(40), round(null, 3, '连接超时')], { error: '连接超时', loss: 50 }) }), now: at + 10 * 60_000 }), 'ping-lost')!
   assert.equal(lost.level, 'error')
   assert.equal(lost.title, '从家里连不上')
-  assert.equal(lost.text, '最近一轮测 TCP 443 都没有应答：连接超时')
+  // rounds run every 30 min: which round it was, and how to check now
+  assert.equal(lost.text, `${hm} 那一轮测 TCP 443 都没有应答：连接超时。点「立即测」看看现在怎么样`)
+  // a day later: 昨天
+  assert.match(find(cardAlerts({ ...row({}, { ping: ping([round(null, 3)]) }), now: at + 86_400_000 }), 'ping-lost')!.text, new RegExp(`^昨天 ${hm} 那一轮`))
   // one lost attempt of three: the strip shows it, no message
   assert.equal(find(cardAlerts(row({}, { ping: ping([round(40, 1)]) })), 'ping-lost'), undefined)
   // measuring (no round yet): nothing
@@ -176,7 +182,7 @@ test('alerts: v0.31.2 经中转测 (kind via)', () => {
   const lost = find(cardAlerts(row({}, { ping: via([round(null, 3, '连接超时')], { error: '连接超时' }) })), 'ping-lost')!
   assert.equal(lost.level, 'error')
   assert.equal(lost.title, '经 搬瓦工美国加州 连不上')
-  assert.equal(lost.text, '最近一轮测 TCP 26727 都没有应答：连接超时')
+  assert.match(lost.text, /那一轮测 TCP 26727 都没有应答：连接超时。点「立即测」看看现在怎么样$/)
   assert.equal(find(cardAlerts(row({}, { ping: via([round(371)]) })), 'ping-lost'), undefined)
   // a skipped round: forwarding not allowed is a setting to fix (warning), no session is a hint
   const skip = (error: string): ServerPingRound => ({ at: '2026-12-05T10:00:00Z', ms: null, sent: 0, lost: 0, error })
@@ -278,7 +284,7 @@ test('alerts: a message that goes away does not make the others pulse again', ()
 test('alerts: the ping reason changing from round to round (连接超时 → 连接失败) is not a new message', () => {
   const t = cardAlerts(row({}, { ping: ping([round(null, 3, '连接超时')], { error: '连接超时' }) }))
   const f = cardAlerts(row({}, { ping: ping([round(null, 3, '连接失败')], { error: '连接失败' }) }))
-  assert.match(find(f, 'ping-lost')!.text, /连接失败$/)
+  assert.match(find(f, 'ping-lost')!.text, /连接失败。/)
   assert.equal(alertSig(find(t, 'ping-lost')!), alertSig(find(f, 'ping-lost')!))
   assert.equal(alertsPulse(f, mergeSeen(null, t)), false)
 })

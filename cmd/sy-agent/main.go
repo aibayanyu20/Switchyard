@@ -1,8 +1,13 @@
-// Command sy-agent is the usage collector deployed next to sing-box on a
-// self-hosted server (docs/plan-servers-subscriptions.md §6.2).
+// Command sy-agent is the usage collector and status reporter deployed on
+// a self-hosted server (docs/plan-servers-subscriptions.md §6.2, v0.33).
 //
-//	sy-agent run    -api 127.0.0.1:19095 -secret-file F -dir D
+//	sy-agent run    [-api 127.0.0.1:19095 -secret-file F -dir D] [-report /etc/switchyard-relay/report.json]
 //	sy-agent export -dir D -since <unix hour>
+//	sy-agent version
+//
+// With -report, "run" pushes the server's status to the panel every few
+// seconds and dials the TCP targets the panel asks for (report.go). Usage
+// collection runs only when -api is given.
 //
 // "run" polls the loopback Clash API every few seconds, attributes each
 // connection to its user through the matched route rule
@@ -530,23 +535,75 @@ func poll(ctx context.Context, cl *http.Client, api, secret string) (snapshot, e
 	return body, nil
 }
 
+// version is the agent version, sent with every report ("sy-agent
+// version" prints it). Bump it with the report protocol; a build may set it
+// with -ldflags "-X main.version=…".
+var version = "2"
+
 func run(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	api := fs.String("api", "127.0.0.1:19095", "sing-box Clash API address (loopback)")
+	api := fs.String("api", "127.0.0.1:19095", "sing-box Clash API address (loopback); usage is collected only when given")
 	secretFile := fs.String("secret-file", "/etc/switchyard-relay/agent.secret", "Clash API secret file")
 	dir := fs.String("dir", "/var/lib/switchyard-relay/usage", "data directory")
+	report := fs.String("report", "", "status report config (JSON: url, token); \"\" = no reporting")
+	proc := fs.String("proc", "/proc", "proc directory (tests)")
 	_ = fs.Parse(args)
-	sb, err := os.ReadFile(*secretFile)
-	if err != nil {
-		return err
+	usage := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "api" {
+			usage = true
+		}
+	})
+	if !usage && *report == "" {
+		return fmt.Errorf("nothing to do: give -api (usage) and/or -report (status)")
 	}
-	secret := strings.TrimSpace(string(sb))
-	if err := os.MkdirAll(*dir, 0o750); err != nil {
-		return err
+	var rep *reporter
+	if *report != "" {
+		cfg, err := readReportConfig(*report)
+		switch {
+		case err == nil:
+			rep = newReporter(cfg, *proc)
+		case usage:
+			// usage collection does not depend on it (a takeover rolled
+			// back may have restored /etc/switchyard-relay without it)
+			fmt.Fprintln(os.Stderr, "report: no status reporting:", err)
+		default:
+			return err
+		}
 	}
-	c := newCollector(*dir, time.Now)
+	var c *Collector
+	var secret string
+	if usage {
+		sb, err := os.ReadFile(*secretFile)
+		if err != nil {
+			return err
+		}
+		secret = strings.TrimSpace(string(sb))
+		if err := os.MkdirAll(*dir, 0o750); err != nil {
+			return err
+		}
+		c = newCollector(*dir, time.Now)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var wg sync.WaitGroup
+	if rep != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rep.run(ctx)
+		}()
+	}
+	var err error
+	if c != nil {
+		err = collect(ctx, c, *api, secret)
+	}
+	wg.Wait()
+	return err
+}
+
+// collect is the usage loop: poll the Clash API, flush the hour buckets.
+func collect(ctx context.Context, c *Collector, api, secret string) error {
 	cl := &http.Client{Timeout: 4 * time.Second}
 	pt := time.NewTicker(pollEvery)
 	ft := time.NewTicker(flushEvery)
@@ -558,7 +615,7 @@ func run(args []string) error {
 		case <-ctx.Done():
 			return c.Flush()
 		case <-pt.C:
-			snap, err := poll(ctx, cl, *api, secret)
+			snap, err := poll(ctx, cl, api, secret)
 			if err != nil {
 				fails++
 				if fails == 1 || fails%60 == 0 {
@@ -625,7 +682,7 @@ func main() {
 	case "export":
 		err = export(os.Args[2:], os.Stdout)
 	case "version":
-		fmt.Println("sy-agent 1")
+		fmt.Println("sy-agent " + version)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

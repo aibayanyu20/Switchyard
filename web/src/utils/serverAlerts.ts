@@ -2,10 +2,11 @@
 // fixed layout and shows them behind one flashing icon next to the name (ServerAlerts.vue; the
 // table's name cell uses the same icon). Pure: no Vue, no API calls (tests/serverAlerts.test.ts).
 
-import type { Relay, ServerPing, UsageServerRow } from '../api/types.ts'
+import type { Relay, ServerLiveStatus, ServerPing, UsageServerRow } from '../api/types.ts'
 import type { ProbeState } from './serverStatus.ts'
-import { expiryBox, highLoad, pingAllLost, pingPortLabel, pingSkipped, pingViaName, quotaMeter, quotaNearlyFull } from './probeDashboard.ts'
+import { expiryBox, highLoad, pingAllLost, pingPortLabel, pingSkipped, pingViaName, pingWhen, quotaMeter, quotaNearlyFull } from './probeDashboard.ts'
 import { serverDeployLabel } from './serverDetail.ts'
+import { reportTip } from './serverStatus.ts'
 
 export type AlertLevel = 'error' | 'warning' | 'info'
 
@@ -26,11 +27,15 @@ export interface ServerAlert {
 export interface AlertInput {
   server: Pick<Relay, 'status' | 'statusMessage' | 'enabled' | 'deployedAt' | 'pendingDeploy' | 'activeJobId' | 'inbounds' | 'upgradeAvailable' | 'info'>
   probe: ProbeState
+  /** v0.33 the live entry's 状态上报 (absent: no entry, or an older backend) */
+  live?: Pick<ServerLiveStatus, 'report' | 'reportWhy'>
   /** the 本期流量 row (exit servers only on the card) */
   usage?: UsageServerRow
   /** 从家里到这台服务器 (absent: disabled, or an older backend) */
   ping?: ServerPing
   daysLeft: number | null
+  /** ms: the clock for 「10:00 那一轮」 (default: now) */
+  now?: number
 }
 
 const RANK: Record<AlertLevel, number> = { error: 0, warning: 1, info: 2 }
@@ -44,8 +49,8 @@ const INFO = { kind: 'info', label: '购买与到期' } as const
 /**
  * Every message of one server, most severe first (error > warning > info, then the order below).
  * error: 卸载失败 / 部署失败 / 连不上 / 已离线 / 从家里连不上 (经中转测的: 经 <中转> 连不上) / 采集失败 / 已过期;
- * warning: 有改动未部署 / 检测提醒 / 负载高 / 中转机不许转发 (AllowTcpForwarding) / 流量快用完 / 即将到期 (≤ 7 天, 没开自动续费);
- * info: 未部署, 没有实时状态 (停用 / 没存 SSH 凭据 / 没信任指纹), 没法从家里测 / 没法经中转测, 经中转这一轮没测成, 其他状态说明.
+ * warning: 有改动未部署 / 检测提醒 / 负载高 / 上报程序连不上订阅地址 (v0.33) / 中转机不许转发 (AllowTcpForwarding) / 流量快用完 / 即将到期 (≤ 7 天, 没开自动续费);
+ * info: 未部署, 没有实时状态 (停用 / 没存 SSH 凭据 / 没信任指纹), 可以改成服务器主动上报 (v0.33, 重新部署) / 先填好订阅地址 (v0.33), 没法从家里测 / 没法经中转测, 经中转这一轮没测成, 其他状态说明.
  * While a job runs the deploy messages wait (the job line says what happens). Each action shows
  * once: on the most severe message that has it.
  */
@@ -102,6 +107,11 @@ export function cardAlerts(i: AlertInput): ServerAlert[] {
     ].filter(Boolean)
     out.push({ key: 'load', level: 'warning', title: '负载高', text: parts.join(' · ') })
   }
+  // v0.33 状态上报: not on yet (a redeploy turns it on), or it cannot get through; while a job
+  // runs the deploy is what changes it
+  const rt = busy ? null : reportTip(i.live?.report, s, i.live?.reportWhy)
+  if (rt)
+    out.push({ key: rt.key, level: rt.level, title: rt.title, text: rt.text, ...(rt.key === 'report-none' ? { action: { kind: 'deploy' as const, label } } : {}) })
 
   // ---- 从家里到这台服务器 ----
   const pg = i.ping
@@ -121,8 +131,11 @@ export function cardAlerts(i: AlertInput): ServerAlert[] {
       const port = pingPortLabel(pg)
       const why = pg.error || last?.error || ''
       const title = pg.kind === 'via' ? `经 ${pingViaName(pg)} 连不上` : '从家里连不上'
-      // the reason changes from round to round (连接超时 / 连接失败): not a new message, the key alone
-      out.push({ key: 'ping-lost', level: 'error', title, text: `${port ? `最近一轮测 ${port} ` : '最近一轮'}都没有应答${why ? `：${why}` : ''}` })
+      // a round runs every 30 / 60 min: say which one it was (not 「now」) and how to check now.
+      // The reason and the time change from round to round: not a new message, the key alone
+      const when = last ? pingWhen(last.at, i.now ?? Date.now()) : ''
+      const which = when ? `${when} 那一轮` : '最近一轮'
+      out.push({ key: 'ping-lost', level: 'error', title, text: `${which}${port ? `测 ${port} ` : ''}都没有应答${why ? `：${why}` : ''}。点「立即测」看看现在怎么样` })
     }
   }
 

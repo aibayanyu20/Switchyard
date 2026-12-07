@@ -549,6 +549,17 @@ func TestLegacyMarkersWritten(t *testing.T) {
 		!strings.Contains(legacyRestoreScript, `rm -rf "$b"; echo restored`) || !strings.Contains(cleanupScript, adoptDir) {
 		t.Fatal("markers")
 	}
+	// v0.33: the agent unit from before comes back (the new one may run with
+	// -report, whose report.json the restored /etc/switchyard-relay lacks)
+	if !strings.Contains(legacyBackupScript, `cp -p /etc/systemd/system/switchyard-agent.service "$b/agent-unit"`) ||
+		!strings.Contains(legacyRestoreScript, `cp -p "$b/agent-unit" /etc/systemd/system/switchyard-agent.service`) ||
+		!strings.Contains(legacyRestoreScript, "systemctl try-restart switchyard-agent") {
+		t.Fatal("agent unit not restored")
+	}
+	restore, etc := strings.Index(legacyRestoreScript, "systemctl try-restart switchyard-agent"), strings.Index(legacyRestoreScript, `mv /etc/switchyard-relay.adopt-new /etc/switchyard-relay`)
+	if restore < etc {
+		t.Fatal("agent restarted before its config was restored")
+	}
 }
 
 // A takeover that fails before the switch did not stop the old service.

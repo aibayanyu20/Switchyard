@@ -2093,49 +2093,94 @@ SSH 免安装出口.
 
 ### 实时状态: `GET /api/servers/status[?live=1]`
 
-The 服务器 page cards' probe block. No port is opened on the servers: the
-panel logs in over SSH (saved credentials, trusted host key, `sshViaId`
-respected, like the usage pull) and runs a POSIX sh loop
-(`relay.StatusScript`, no root, nothing installed, Linux only) that prints
-one `key=value` line every 3 s from `/proc/stat`, `/proc/meminfo`, `df -P -k /`,
-`/proc/net/dev` (without `lo`, `docker*`, `veth*`, `br-*`, `virbr*`, `tun*`,
-`sy-*`), `/proc/uptime`, `/proc/loadavg`.
+The 服务器 page cards' probe block. No port is opened on the servers.
 
-`?live=1` extends a 45 s lease. While the lease is live the panel keeps ONE
-streaming SSH session per enabled server with saved credentials and a
-trusted host key; 60 s after the lease ends the sessions close. A broken
-session reconnects after 5 s, doubling to 60 s; a session with no line for
-15 s is treated as dead (the whole connection is closed and redialled). A
-refused login (wrong password or key, key passphrase, host key changed, not
-Linux) is not retried for 15 min, not even by a new lease, so the panel is
-not banned by fail2ban / faillock; editing the login retries at once.
-Samples are kept in memory only (the last one survives the sessions, not a
-restart; it is dropped when host, port, user, login or host key change).
-Poll every 3 s while the page is visible.
+(v0.33) **The servers push it.** A server deployed with 状态上报 runs
+`sy-agent`, which POSTs a status report to the panel's subscription port
+(`POST /sub/agent/report`, see 「Subscription port」; the servers reach the
+panel at home through `subscriptionBaseUrl`): every 30 s while nobody
+watches, every 3 s while anyone does. The page is **watched** while a
+live socket is subscribed to the topic `servers` (and 30 s after the last
+one left, so a reload changes nothing), or for 45 s after a
+`GET /api/servers/status?live=1` (a lease for clients without the
+WebSocket). The panel answers each report with that interval, so a page
+being opened is seen by the agents within one 30 s interval.
+
+**SSH is the fallback**, and only while the page is watched: a server with
+saved credentials and a trusted host key that sent **no report in the last
+90 s** (no 状态上报 deployed, the agent cannot reach the address) gets one
+streaming SSH session (`sshViaId` respected, like
+the usage pull) running a POSIX sh loop (`relay.StatusScript`, no root,
+nothing installed, Linux only) that prints one `key=value` line every 3 s
+from `/proc/stat`, `/proc/meminfo`, `df -P -k /`, `/proc/net/dev` (without
+`lo`, `docker*`, `veth*`, `br-*`, `virbr*`, `tun*`, `sy-*`),
+`/proc/uptime`, `/proc/loadavg` (the agent reports the same numbers). The
+session stops as soon as the server's reports arrive (within ~2 s), and
+when nobody watches any more: nobody watching = **no SSH sessions at
+all** (v0.33's always-on sessions are gone). A broken session reconnects
+after 5 s, doubling to 60 s; a session with no line for 15 s is treated as
+dead (the whole connection is closed and redialled). A refused login (wrong password or
+key, key passphrase, host key changed, not Linux) is not retried for 15 min,
+not even by a restart of switchyard (the refusal is kept in the database,
+kv `status_refused`, so a crash loop or restarts by hand do not log in
+again), so the panel is not banned by fail2ban / faillock; editing the
+login retries at once. Samples are kept in
+memory only (not across a restart; SSH samples are dropped when host,
+port, user, login or host key change, reports when reporting is switched
+off or the host changes). For 90 s after the panel starts, a server
+deployed with 状态上报 that has not reported yet is not `waiting` and gets
+no SSH fallback: its report is on its way (the agents come back within
+their 30 s interval, or their 60 s backoff while the panel was down). When both exist the newer of the last report and the last SSH sample
+is shown (`source`). The page subscribes to the live topics `servers` and
+`serverPing` (see 实时推送); this GET is their HTTP fallback (poll every
+3 s with `?live=1` while the page is visible, one request serves both).
 
 ```json
 {"servers": {"3": {"online": true, "at": "2026-12-04T10:00:03Z", "cpu": 12.5,
   "memUsed": 7945000000, "memTotal": 33101234176, "diskUsed": 7944916992,
   "diskTotal": 105088483328, "rxTotal": 123456789, "txTotal": 98765432,
   "rxRate": 48701, "txRate": 1200, "uptime": 527571, "load1": 0.08,
-  "load5": 0.04, "load15": 0.01, "os": "ubuntu", "arch": "amd64"}},
- "ping": {"3": {"kind": "relay", "port": 32001, "every": 30, "ms": 58, "loss": 0,
-  "rounds": [{"at": "2026-12-04T09:59:30Z", "ms": 61, "sent": 3, "lost": 0},
+  "load5": 0.04, "load15": 0.01, "os": "ubuntu", "arch": "amd64",
+  "source": "agent", "agent": "0.33.0", "report": "ok"}},
+ "ping": {"3": {"kind": "relay", "port": 32001, "every": 1800, "window": 86400, "ms": 58, "loss": 0,
+  "nextAt": "2026-12-04T10:30:00Z",
+  "rounds": [{"at": "2026-12-04T09:30:00Z", "ms": 61, "sent": 3, "lost": 0},
+             {"at": "2026-12-04T09:41:12Z", "ms": 60, "sent": 3, "lost": 0, "manual": true},
              {"at": "2026-12-04T10:00:00Z", "ms": 58, "sent": 3, "lost": 0}]},
           "7": {"kind": "via", "port": 26727, "viaRelayId": 3, "viaRelayName": "搬瓦工美国加州",
-  "every": 30, "ms": 371, "loss": 0,
+  "every": 1800, "window": 86400, "ms": 371, "loss": 0, "nextAt": "2026-12-04T10:30:00Z", "measuring": true,
   "rounds": [{"at": "2026-12-04T10:00:00Z", "ms": 371, "sent": 3, "lost": 0, "relayMs": 62}]}}}
 ```
 
-- Keys are server ids. A server is **absent** when no live data can exist
-  (disabled, no saved SSH credentials, host key not trusted).
-- `online`: a sample in the last 10 s. `at`: time of the last sample,
-  `null` = none yet (connecting, or never reached).
-- `connecting` (only with `?live=1`, omitted when false): not online, but a
-  session is starting or about to (the page was just opened, the lease
-  renewed); show 「连接中」, not 离线. Not set while a refused login waits.
-- `error`: the last connection error (Chinese, e.g. 「登录失败：用户名或密码/私钥不正确」,
+- Keys are server ids. A server is **absent** when no live data can exist:
+  disabled, or neither deployed with 状态上报 nor an SSH login (saved
+  credentials and a trusted host key).
+- `online`: an SSH sample in the last 10 s, or a report within twice the
+  interval it was answered with plus 5 s (3 s → 11 s while watched, 30 s →
+  65 s otherwise). `at`: when the panel received the shown sample (the
+  panel's clock, never the server's), `null` = none yet.
+- `connecting` (omitted when false): no sample yet (or the last one is
+  stale) but an SSH session is starting or about to (the page was just
+  opened, the login was edited); show 「连接中」, not 离线. Not set while a
+  refused login waits, nor while nobody watches.
+- `error`: the last SSH connection error (Chinese, e.g. 「登录失败：用户名或密码/私钥不正确」,
   「不是 Linux 系统，无法显示实时状态」); omitted while online.
+- `source` (v0.33, omitted while there is no sample): `"agent"` = the shown
+  sample came from the server's report, `"ssh"` = from the SSH fallback.
+- `agent` (v0.33, omitted when none): the `sy-agent` version of the last
+  report.
+- `report` (v0.33, always present): `"ok"` = a report arrived within 90 s
+  (or the panel started less than 90 s ago and none arrived yet);
+  `"waiting"` = deployed with 状态上报 but nothing within 90 s (the server
+  cannot reach `subscriptionBaseUrl`? the reverse proxy does not forward
+  `/sub/agent/report`?); `"none"` = not deployed with 状态上报 (deploy again
+  to switch it on); `"off"` = not deployed with 状态上报 and a deploy would
+  not switch it on: `subscriptionBaseUrl` is empty, invalid or plain
+  `http` to a public host. `reportWhy` (only with `"off"`) says in Chinese
+  what to fix in 设置 first.
+- An agent sample stays `online` longer by the time the agent may spend
+  dialling the probes it was handed with the answer (see `kind: "via"`
+  below): ⌈n / 4⌉ × 6.6 s for n probes.
 - Units: `cpu` percent busy over the last interval; `mem*`, `disk*` (of
   `/`), `rxTotal` / `txTotal` (since boot) bytes; `rxRate` / `txRate`
   bytes/s, 0 while offline and across a reboot; `uptime` seconds (while
@@ -2164,7 +2209,23 @@ servers are absent. What is dialled, first match wins:
 0. `kind: "via"` (v0.31.2): an exit (at least one inbound) with a 主中转
    (`viaRelayId` set) is measured the way its traffic goes, **home → relay → exit**, and never
    directly from home (such an exit is often not reachable from there at
-   all). Over the SSH connection the 实时状态 session keeps to the relay
+   all).
+   **(v0.33) Through the relay's 状态上报程序**, when the relay is deployed
+   with 状态上报 and reported within 90 s: the exits' targets (address and
+   public port as below) go out with the answer to the relay's next report
+   (`probe`), its `sy-agent` dials each (TCP connect only, up to 3
+   attempts, 2 s timeout, 300 ms apart, median of the answered ones; a
+   refusal counts as answered) and reports the results at once; meanwhile
+   the panel measures home → relay itself, like `kind: "relay"` (TCP
+   connect to the relay's public relay port, 3 attempts). The round is
+   `ms` = home → relay + relay → exit, `relayMs` = home → relay, `sent` /
+   `lost` / `error` the agent's (its codes mapped to the texts below). The
+   results are waited for the relay's report interval + 15 s (at most
+   45 s: 3 s + 15 s while the page is watched) plus the longest the agent
+   may spend dialling them (⌈exits / 4⌉ × 6.6 s); none by then = a skipped
+   round (`sent: 0`) 「中转机这一轮没回报结果」. The relay port not answering
+   from home: `sent: 1, lost: 1` 「中转机没有应答（家里到中转这一段不通）」.
+   **Otherwise (the fallback)** over the SSH connection the 实时状态 session keeps to the relay
    (no new login, nothing runs on the relay), the relay opens a TCP
    connection to the exit (SSH `direct-tcpip`, like `ssh -W`) at the
    exit's address (`serverAddress`, else `host`; a host name is resolved
@@ -2176,17 +2237,28 @@ servers are absent. What is dialled, first match wins:
    family than sing-box's domain strategy); the channel is closed at once.
    Once per relay per round, up to 3 `keepalive@openssh.com` requests on
    the same connection are timed one after the other: the home → relay leg
-   (`relayMs`, shared by every exit behind that relay). It is the leg of
+   (`relayMs`, shared by every exit behind that relay; rounds that overlap
+   — a scheduled one and 立即测, two 立即测 — share one measurement, and
+   one taken less than 5 s ago on the same connection is reused, so the
+   keepalives never queue behind each other's). It is the leg of
    the SSH connection: when the relay's SSH goes through another server
    (`sshViaId`) or uses another address than its nodes, both the leg and
    the total include that path. Extra relays (`viaExtraIds`) are not
-   measured. A server that is also a deployed relay (relay role,
+   measured. (v0.33) Such a session exists only while the 服务器 page is
+   watched and the relay sends no reports; without one the round is
+   skipped: 「中转机还没装状态上报程序，重新部署中转机后就能测」 (no 状态上报
+   deployed), 「中转机没开状态上报：先在设置里填好订阅的公网地址（https），再重新部署中转机就能测」
+   (none deployed and `subscriptionBaseUrl` would not allow it) or
+   「中转机上的状态上报程序最近没有上报（连不上订阅地址？），这一轮没测」 (also at once,
+   without waiting for a session, when the relay has no SSH login).
+   A server that is also a deployed relay (relay role,
    `listenPort` > 0) keeps `kind: "relay"` (its relay port is what chains
    through it dial), and a server without inbounds is no exit: rules 1–4
    apply to both whatever `viaRelayId` says. Requirements, else `kind: "none"` with `error` (and
    `viaRelayId` / `viaRelayName`): the relay exists, is enabled, deployed
-   with the relay role, has saved SSH credentials and a trusted host key;
-   the exit is deployed and has a TCP inbound. The private-address rule of
+   with the relay role, is deployed with 状态上报 (v0.33) or has saved SSH
+   credentials and a trusted host key; the exit is deployed and has a TCP
+   inbound. The private-address rule of
    4. does not apply (the relay dials the address, not home). Exits
    without a 主中转 are unchanged.
 1. `kind: "relay"`: a deployed relay (relay role, `listenPort` > 0,
@@ -2213,14 +2285,20 @@ servers are absent. What is dialled, first match wins:
    machine (a refusal there would look healthy) or nothing (100% loss), so
    it is never dialled, whatever the kind would have been.
 
-Schedule: one round every 30 s, 3 attempts per round (ssh: 1), 300 ms apart,
+Schedule (v0.33): one round every **30 min** (setting below: 30 or 60 min),
+in the background whether the page is open or not; the first one ~20 s
+after the panel starts (the relays' first reports arrive meanwhile), unless the
+newest stored scheduled round is younger than the interval, then the
+schedule goes on from it. 立即测 (`POST /api/servers/ping`) adds manual
+rounds. 3 attempts per round (ssh: 1), 300 ms apart,
 2 s timeout per attempt, at most 8 servers at once; a host name is resolved
 once per round (first IPv4, else IPv6; not part of the time). `via`: the
 keepalive and the channel open have 2 s each; the exits behind one relay
-are queued per relay: at most 2 channels through one relay at once, and an
+are queued per relay: at most 2 channels through one relay at once (across
+overlapping rounds), and an
 exit holds one of the 8 shared slots only while it dials (waiting for the
 relay never delays the other servers). When the relay's session is still
-connecting (the page was just opened) the relay's exits wait up to 8 s
+connecting (the panel just started) the relay's exits wait up to 8 s
 for it, once per round; without a live session their rounds are
 **skipped** (`sent: 0`, `error` 「到中转机的 SSH 连接还没建立，这一轮没测」 or
 「这一轮没测，连不上中转机：<the session's error>」), never dialled from home.
@@ -2229,18 +2307,22 @@ the relay's sshd keeps a timed-out open pending until its own connect
 gives up (minutes), and at most 12 such pending opens per relay are
 allowed (beyond that a round is skipped:
 「中转机上还有好几个之前的测试连接没结束（出口一直不回应），这一轮没测」).
-When the session ends during a round (the lease ended, a restart or a
-reconnect closed the connection), the attempts it broke are not counted;
-with none left the round is skipped
-(「到中转机的 SSH 连接刚断开（离开了「我的服务器」或正在重连），这一轮没测」). Rounds run
-only while the 实时状态 lease is live (the same `?live=1` lease above:
-45 s plus 60 s grace); the first one ≤ 2 s after the page opens. A plain
-GET without `live=1` still returns the stored rounds. The last 30 rounds (15 min) are
-kept in memory only; a new target (kind, address or port changed) starts
-over.
+When the session ends during a round (a restart or a reconnect closed the
+connection), the attempts it broke are not counted; with none left the
+round is skipped (「到中转机的 SSH 连接刚断开（正在重连），这一轮没测」). Every
+round of the last 24 h (scheduled and manual) is kept, in memory and in
+SQLite (table `server_ping_rounds`, migration 30: a restart keeps them);
+rows older than 25 h and rows of deleted servers are removed every round.
+A store write that fails keeps the round in memory. A new target (kind,
+address or port changed) starts over (memory and database).
 
 - `kind`, `port` (the dialled public port; omitted for `none`), `every`
-  (seconds between rounds, 30).
+  (seconds between scheduled rounds: 1800 or 3600), `window` (seconds of
+  history in `rounds`: 86400).
+- `nextAt` (v0.33): RFC 3339 UTC time of the next scheduled round; omitted
+  for `none` (and in the first moment after start).
+- `measuring` (v0.33, omitted when false): a round for this server is in
+  flight (scheduled or manual).
 - `viaRelayId`, `viaRelayName` (v0.31.2, omitted otherwise): `kind: "via"`
   the 主中转 measured through; `kind: "none"` the 主中转 that is why nothing
   is measured (`viaRelayName` omitted when it no longer exists).
@@ -2249,9 +2331,10 @@ over.
 - `loss`: percent with one decimal, Σ`lost` / Σ`sent` × 100 over the
   returned `rounds`; `null` when `rounds` is empty or every round was
   skipped (Σ`sent` = 0).
-- `rounds`: oldest first, at most 30, only those of the last 30 × `every`
-  (data from an earlier visit does not show as recent); always an array.
-  Each `{at, ms, sent, lost, error?, relayMs?}`: `at` RFC 3339 UTC (round
+- `rounds`: oldest first, every round of the last `window` (scheduled and
+  manual; at most one manual round per server per 10 s); always an array.
+  Each `{at, ms, sent, lost, error?, relayMs?, manual?}`: `manual: true`
+  for a 立即测 round (omitted otherwise); `at` RFC 3339 UTC (round
   start), `ms` integer or `null` (none answered), `sent` 3 (ssh 1; `via`
   1–3, see above; 0 = the round was skipped, `via` only, `error` says
   why, `ms` null), `lost` 0…`sent`. `relayMs` (`via` only, omitted when
@@ -2270,11 +2353,33 @@ over.
   「中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测」 (the relay's sshd
   refused the channel: administratively prohibited; sshd applies a changed
   `AllowTcpForwarding` only to new logins, so it shows / clears after the
-  status session reconnects, e.g. when 我的服务器 is opened again) and the
+  status session reconnects, e.g. after a restart of the panel or an edit of the relay's login) and the
   skipped-round texts above; the other texts are
   the relay's own connect result (refused at the exit is answered, a
   timeout is lost).
 - Colour thresholds are the UI's (Go returns raw numbers).
+
+#### 立即测: `POST /api/servers/ping`
+
+Body `{"ids": [1, 2]}`; missing body, `{}` or `"ids": []` = every server.
+Runs one manual round now for those servers and waits for it (at most
+30 s), then answers `200 {"ping": {"<id>": <ping entry as above>}}` for the
+requested servers that have a `ping` entry (unknown ids, disabled and
+address-less servers are ignored). A server measured (manually or on
+schedule) less than 10 s ago, or with a round already in flight, is not
+dialled again: it shares that round / returns its current entry (with
+`measuring: true` when the wait ran out). Manual rounds do not move the
+schedule; the round goes on when the request is cancelled. `400` when the
+body is not JSON. The topic `serverPing` is pushed at the start and the end.
+
+#### 测延迟间隔: `GET / PUT /api/servers/ping/settings`
+
+`{"everyMin": 30}` (kv `server_ping`; 30 when never set). `PUT` takes
+`{"everyMin": 30 | 60}` and answers the same shape; anything else is
+`400` 「测延迟的间隔只能是每 30 分钟或每 1 小时（everyMin 30 或 60）」 (missing:
+「缺少 everyMin」). A change moves the schedule (next round = the last
+scheduled round + the new interval, or now when that is past) and pushes
+`serverPing`.
 
 ### Endpoints (canonical prefix; `/api/relays/*` are aliases)
 
@@ -2282,7 +2387,9 @@ over.
 |---|---|---|
 | GET | `/api/servers` | `{servers: View[], relays: View[]}` |
 | GET | `/api/servers/catalog` | above |
-| GET | `/api/servers/status` | 实时状态 + `ping` (v0.31), above (`?live=1` keeps the SSH sessions open and the latency rounds running) |
+| GET | `/api/servers/status` | 实时状态 + `ping` (v0.31), above; the HTTP fallback of the live topics `servers` / `serverPing` (v0.33: `?live=1` watches the page for 45 s) |
+| POST | `/api/servers/ping` | 立即测, above |
+| GET / PUT | `/api/servers/ping/settings` | `{everyMin: 30\|60}`, above |
 | POST | `/api/servers/probe` | relay probe body + `roleRelay` (false = no relay port), `ports:[{port,tcp,udp}]` (≤64), `realityTargets:[host]` (≤8); response adds `ports:[{port,tcp,udp,busyTcp,busyUdp,ours}]` and `reality:[{host,ok,ms,detail}]` |
 | POST | `/api/servers` | 201 `{server, relay, apply}` (`/api/relays` keeps 200) |
 | GET | `/api/servers/binaries` | as relays |
@@ -2530,6 +2637,33 @@ subscription port.
 - New deploy steps (present only when they apply): `legacy` 接管旧安装 (after
   connect), `camouflage` 伪装站 (before config), `agent` 用量采集 (after
   firewall; never fatal). Use the job's `steps` list as before.
+- (v0.33) The `agent` step runs for **every** deployed server, exits and
+  relay-only servers, titled 「状态上报」 (「状态上报和用量采集」 when
+  statistics are on), never fatal. It needs `subscriptionBaseUrl` set and
+  `https` (plain `http` only to a private / LAN / CGNAT IP: the token is
+  never sent in clear over the internet); otherwise it is a warning
+  「先在设置里填订阅的公网地址（https）才能用状态上报，现在打开页面时用 SSH 获取」
+  (or why the address is unusable, e.g. plain `http` to a public host), the
+  agent is taken off a relay-only server (an exit with statistics keeps
+  usage collection only), the stored token hash is cleared, and the status
+  keeps coming over SSH while the page is open. Otherwise it writes
+  `/etc/switchyard-relay/report.json` (root:sy-relay 0640,
+  `{"url": "<base>/sub/agent/report", "token": "<64 hex>"}`, a fresh
+  random token per deploy, only ever over stdin), installs / updates
+  `sy-agent`, writes `switchyard-agent.service` (with or without the
+  usage-collection flags) and restarts it, then waits up to 15 s for the
+  first report: none → warning 「服务器上的上报程序连不上 <url>（<journal
+  tail>），打开页面时会改用 SSH 获取状态」. The panel stores only the token's
+  sha256: from the moment `report.json` with the new token is on the server
+  the new token is accepted next to the stored one (the restarted agent's
+  first report must not be refused), and its hash replaces the stored one
+  once the agent was restarted with it. A step that fails before that
+  keeps the old hash (an agent still running there has the old token). A
+  takeover (`adoptLegacy`) that is rolled back after this step clears the
+  hash (the server's files from before come back, `switchyard-agent.service`
+  included). Changing a server's `host` clears the hash too: the old
+  machine's token never reports for the new one. Statistics off keeps the
+  agent (reporting only); uninstalling removes it and clears the hash.
 - `POST /api/servers/{id}/deploy` body adds `adoptLegacy: bool`.
 - `GET /api/server-extras` → `{"<serverId>": {trafficQuotaGb, trafficResetDay, statsEnabled, trafficMode, warnPercents}}`
   (defaults when absent: 0, 1, true, `"both"`, `[80,95]`).
@@ -2925,6 +3059,52 @@ Elsewhere:
 Only these routes; no cookie, no UI. Unknown / disabled / expired tokens →
 404; per-IP rate limit → 429.
 
+- (v0.33) `POST /sub/agent/report`: a server's 状态上报 (sy-agent protocol v1).
+  **Only on this port**: the panel's own listener does not serve it.
+  `Authorization: Bearer <token>` (64 lowercase hex, the token of
+  `report.json`; the panel keeps its sha256 hex, `relays.report_hash`,
+  migration 31), `Content-Type: application/json`, body ≤ 8 KiB:
+
+  ```json
+  {"v":1,"agent":"0.33.0","cpu":12.5,"memTotal":33101234176,"memAvail":25156608000,
+   "diskTotal":105088483328,"diskUsed":7944916992,"rx":123456789,"tx":98765432,
+   "rxRate":48701,"txRate":1200,"uptime":527571,"load1":0.08,"load5":0.04,"load15":0.01,
+   "os":"ubuntu","arch":"x86_64","probes":[{"id":12,"ms":34,"sent":3,"lost":0,"err":""}]}
+  ```
+
+  `rx` / `tx` bytes since boot of the real interfaces (as StatusScript);
+  `rxRate` / `txRate` bytes/s between the agent's own last two samples
+  (absent on its first report); `probes` only when it has results of
+  probes it was given (`err`: `timeout|refused|reset|unreachable|resolve|other`,
+  "" = none; `ms` the median of the answered attempts, a refusal counts as
+  answered). Sanitised: `os` / `arch` / `agent` keep at most 32 of
+  `[A-Za-z0-9._-]`; numbers are clamped (no negatives, `cpu` 0–100,
+  `memAvail` ≤ `memTotal`, `diskUsed` ≤ `diskTotal`; `x86_64` / `aarch64`
+  are shown as `amd64` / `arm64`). The time of a report is when the panel
+  received it, never the server's clock. Unknown fields are ignored.
+
+  `200 {"next": 3, "probe": [{"id": 12, "host": "1.2.3.4", "port": 443}]}`:
+  `next` = seconds until the next report (3 while the 服务器 page is
+  watched, else 30; the agent clamps it to 1–300); `probe` (omitted when
+  none, at most 32 per answer) = TCP targets to dial now (经中转测延迟), the
+  results go in a report sent right away. Errors (plain text bodies):
+  `401` missing / malformed / unknown token (one answer whatever was wrong;
+  counted towards the per-IP unknown-token limit like a bad `/sub/` token:
+  10 a minute block the address, its subscriptions included, with `429`),
+  `413` body over 8 KiB, `400` not a v1 report (bad JSON, `v` < 1), `429`
+  the address is limited, `503` the database failed. A **disabled** server
+  is answered `200 {"next": 60}` and nothing is recorded (it is back within
+  a minute of being enabled again). A server's own (authenticated) reports
+  do **not** count towards the per-IP request limit (behind a reverse
+  proxy that is not in `trustedProxies` every server shares one address),
+  and are admitted however many other addresses the limiter tracks (only
+  their address's unknown-token limit applies), so a flood of
+  subscription requests from many addresses cannot lock the servers out. The token is never
+  logged; the first report of a server (and the first after 90 s without)
+  is logged at info `agent report: server reporting server=<id>
+  agent=<version> ip=<ip>`, a missing / unknown token at warn once a
+  minute per address.
+
 - `GET /sub/{token}`: format by User-Agent (clash/mihomo/stash → clash,
   Quantumult → quanx-nodes (v0.31.1; quanx before), sing-box/SFI/SFA →
   singbox, Shadowrocket / v2rayN / unknown → links).
@@ -3208,7 +3388,7 @@ with 1009 above that).
 Server → client: `{"t": "<topic>|hello|error|pong", "at": "RFC3339 UTC", "data": {…}}`.
 
 ```jsonc
-{"t":"hello","at":"…","data":{"v":1,"topics":["devices","gateway","nodes","failover","host","alerts"],
+{"t":"hello","at":"…","data":{"v":1,"topics":["devices","gateway","nodes","failover","host","alerts","servers","serverPing"],
   "heartbeatSec":25,"fastIntervalSec":2,"slowIntervalSec":10}}
 {"t":"error","at":"…","data":{"code":"unknown_topic","message":"…","topic":"x"}}   // socket stays open
 ```
@@ -3248,6 +3428,8 @@ Client → server:
 | `failover` | when the status changed (checked after every controller round and every 60 s) | same as `GET /api/failover` |
 | `host` | every 10 s while subscribed | `HostTrafficStatus` |
 | `alerts` | when the open set changed (after evaluations, a resolve, and a 60 s safety check) | `{alerts: Alert[]}` (open alerts) |
+| `servers` (v0.33) | at most once a second when a 实时状态 view changed (a sample or report, an error, 连接中, a server added / removed / its login edited), and every 5 s anyway (so 在线 ages out to 离线). v0.33: being subscribed is what watches the 服务器 page (reports every 3 s, the SSH fallback; 30 s grace after the last subscriber) | `{servers: {"<id>": …}}`, the `servers` map of `GET /api/servers/status` |
+| `serverPing` (v0.33) | when it changed: a round starts (`measuring`) and ends (scheduled or 立即测), the interval setting changed, a server was added / removed / edited (checked every 2 s), a round aged out | `{ping: {"<id>": …}}`, the `ping` map of `GET /api/servers/status` |
 
 While at least one socket is subscribed to `devices`, `gateway` or `nodes`
 the activity poller (the only reader of the sing-box Clash API) runs every
@@ -3290,7 +3472,8 @@ NodesLive = {
 
 `GET /api/devices/activity[?fast=1]`, `GET /api/traffic/live[?fast=1]`
 (`{gateway, nodes}`), `GET /api/traffic/host`, `GET /api/failover`,
-`GET /api/alerts`.
+`GET /api/alerts`, `GET /api/servers/status` (`servers` and `serverPing`
+together: `{servers, ping}`).
 
 ### Reverse proxies
 
@@ -3495,6 +3678,17 @@ changes: every subscriber keeps `all_servers` / `subscriber_servers`, so hop
 users, forwards, exit users, hashes and subscription bytes stay as they were
 (nothing is redeployed). Backups carry the table; older backups migrate with
 no subscriber in 选择节点.
+
+### Migration (user_version 30)
+
+v0.33 家到服务器的延迟: a new table `server_ping_rounds (id INTEGER PRIMARY KEY,
+relay_id, at /* unix ms */, key /* the target */, ms /* -1 none */, sent,
+lost, err, relay_ms /* -1 unknown */, manual)` with an index on
+`(relay_id, at)`: every latency round of the last 24 h (a few rows per
+server per hour), pruned to 25 h and to existing servers every round. No
+foreign key: deleted servers' rows go with the next round. (user_version 29
+is the v0.32 设备专用规则方案 migration.) No data changes. Backups carry the
+table; older backups start with an empty history.
 
 ## 待处理请求 (v0.25)
 

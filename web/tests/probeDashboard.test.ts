@@ -19,11 +19,19 @@ import {
   pingAria,
   pingPathLabel,
   pingPortLabel,
+  pingEveryMinOf,
+  pingNextText,
+  pingNowNote,
+  pingScheduleText,
   pingSkipped,
-  pingSlots,
+  pingSlotText,
   pingTickHeight,
   pingTickText,
+  pingTimeSlots,
   pingTone,
+  pingView,
+  pingWaitText,
+  pingWhen,
   quotaGbText,
   quotaMeter,
   quotaNearlyFull,
@@ -148,15 +156,6 @@ test('dashboard: ping tones, slots and heights', () => {
   assert.equal(pingTone(null), 'none')
   assert.equal(pingTone(undefined), 'none')
 
-  const p: ServerPing = { kind: 'inbound', port: 443, every: 30, ms: 58, loss: 0, rounds: [round(61), round(58)] }
-  const slots = pingSlots(p)
-  assert.equal(slots.length, 30)
-  assert.deepEqual(slots.slice(0, 28), Array.from({ length: 28 }).fill(null))
-  assert.equal(slots[29]!.ms, 58)
-  assert.equal(pingSlots(p, 1)[0]!.ms, 58)
-  assert.equal(pingSlots(undefined, 10).length, 10)
-  const many: ServerPing = { ...p, rounds: Array.from({ length: 35 }, (_, i) => round(i + 1)) }
-  assert.equal(pingSlots(many)[0]!.ms, 6)
 
   // no data: a short stub; answered: a real bar from 10 px rising to the full 18 px at 300 ms;
   // all lost: full height (hatched in the SFC)
@@ -174,12 +173,170 @@ test('dashboard: ping tones, slots and heights', () => {
   assert.ok(pingTickHeight(null, 14) < pingTickHeight(round(0), 14))
 })
 
+// v0.33: the strip is 24 hours of time slots (one per scheduled round), not 「the last 30 rounds」
+test('v0.33 ping strip: time slots follow the schedule, newest at the right', () => {
+  const H = 3_600_000
+  const next = Date.parse('2026-12-05T10:30:00Z')
+  const now = next - 10 * 60_000 // 10:20
+  const iso = (t: number) => new Date(t).toISOString()
+  const r = (t: number, ms: number | null, p: Partial<ServerPingRound> = {}): ServerPingRound => ({ ...round(ms, ms === null ? 3 : 0, 3, iso(t)), ...p })
+  const base: ServerPing = { kind: 'inbound', port: 443, every: 1800, window: 86400, ms: 58, loss: 0, rounds: [], nextAt: iso(next) }
+
+  // 48 half hours; the newest ends at the next scheduled round, and each slot is labelled by its scheduled time
+  const empty = pingTimeSlots(base, now)
+  assert.equal(empty.length, 48)
+  assert.ok(empty.every(sl => sl.round === null && sl.count === 0))
+  assert.equal(empty.at(-1)!.from, next - H / 2)
+  assert.equal(empty.at(-1)!.to, next)
+  assert.equal(empty[0]!.from, next - 24 * H)
+  // hourly: 24 slots of an hour
+  assert.equal(pingTimeSlots({ ...base, every: 3600 }, now).length, 24)
+  // the table: the newest 12
+  assert.equal(pingTimeSlots(base, now, 12).length, 12)
+  assert.equal(pingTimeSlots(base, now, 12).at(-1)!.to, next)
+  // missing window / an older backend's 30 s rounds: the default half hours over 24 h
+  assert.equal(pingTimeSlots({ ...base, every: 30, window: undefined }, now).length, 48)
+  assert.equal(pingTimeSlots(undefined, now).length, 48)
+
+  // scheduled rounds land one per slot, even a few seconds late; older than 24 h is left out
+  const p: ServerPing = {
+    ...base,
+    rounds: [
+      r(next - 25 * H, 99), // too old
+      r(next - H + 4000, 70), // 09:30 (+4 s)
+      r(next - H / 2 + 1500, 60), // 10:00 (+1.5 s)
+      r(next - H / 2 + 5 * 60_000, 55, { manual: true }), // 10:05 立即测
+    ],
+  }
+  const sl = pingTimeSlots(p, now)
+  assert.equal(sl.filter(x => x.round).length, 2)
+  assert.equal(sl.at(-2)!.round!.ms, 70)
+  assert.equal(sl.at(-2)!.count, 1)
+  // two rounds in the newest half hour: the newest is shown, both are counted
+  assert.equal(sl.at(-1)!.round!.ms, 55)
+  assert.equal(sl.at(-1)!.count, 2)
+  // a round recorded a little before its scheduled time still belongs to its own slot
+  const early = pingTimeSlots({ ...base, rounds: [r(next - H / 2 - 20_000, 40)] }, now)
+  assert.equal(early.at(-1)!.round!.ms, 40)
+  // clock skew: a round "in the future" goes into the newest slot
+  assert.equal(pingTimeSlots({ ...base, rounds: [r(next + H, 33)] }, now).at(-1)!.round!.ms, 33)
+  // unparsable time: ignored
+  assert.equal(pingTimeSlots({ ...base, rounds: [{ ...round(1), at: 'x' }] }, now).filter(x => x.round).length, 0)
+
+  // lateness that added up over many rounds (each ~2 s late): still one round per slot, no
+  // false 「没有数据」 gap in the middle
+  const drifted = Array.from({ length: 48 }, (_, k) => r(next - (k + 1) * (H / 2) - k * 1900, 50 + k)).reverse()
+  const ds = pingTimeSlots({ ...base, rounds: drifted }, now)
+  assert.deepEqual(ds.map(x => x.count), Array.from({ length: 48 }, () => 1))
+  assert.equal(ds.at(-1)!.round!.ms, 50)
+  assert.equal(ds[0]!.round!.ms, 97)
+  // a schedule restarted at another minute (10:12 after 10:00): neighbours keep their own slots,
+  // a missed round leaves its slot empty
+  const restarted = pingTimeSlots({ ...base, rounds: [r(next - 2 * H, 1), r(next - H, 2), r(next - H / 2, 3), r(next - H / 2 + 12 * 60_000, 4)] }, next + 12 * 60_000 - 1000)
+  assert.deepEqual(restarted.slice(-5).map(x => x.round?.ms ?? null), [1, null, 2, 3, 4])
+  // a manual round goes into the slot its time falls in, beside the scheduled one
+  const withManual = pingTimeSlots({ ...base, rounds: [r(next - H / 2 + 1000, 60), r(next - H / 2 + 10 * 60_000, 44, { manual: true })] }, now)
+  assert.equal(withManual.at(-1)!.count, 2)
+  assert.equal(withManual.at(-1)!.round!.ms, 44)
+
+  // no usable nextAt (kind none, older backend, a stalled schedule): the newest slot ends now
+  for (const nextAt of [undefined, iso(now - 3 * H), iso(now + 5 * H)]) {
+    const s2 = pingTimeSlots({ ...base, nextAt, rounds: [r(now - 60_000, 20)] }, now)
+    assert.equal(s2.at(-1)!.to, now, String(nextAt))
+    assert.equal(s2.at(-1)!.round!.ms, 20)
+  }
+})
+
+test('v0.33 ping strip: slot tooltips, the number line and the help', () => {
+  const at = Date.parse('2026-12-05T10:00:00Z')
+  const now = at + 10 * 60_000
+  const hm = (t: number) => new Date(t).toTimeString().slice(0, 5)
+  const p: ServerPing = { kind: 'inbound', port: 443, every: 1800, window: 86400, ms: 58, loss: 0, rounds: [], nextAt: new Date(at + 30 * 60_000).toISOString() }
+  const rd = { ...round(58, 0, 3, new Date(at).toISOString()), manual: true }
+  assert.equal(pingSlotText({ round: rd, count: 1, from: at, to: at + 1_800_000 }, p, now), `${hm(at)} · 手动测 · 58 ms · 丢包 0/3`)
+  assert.equal(pingSlotText({ round: rd, count: 3, from: at, to: at + 1_800_000 }, p, now), `${hm(at)} · 手动测 · 58 ms · 丢包 0/3 · 这半小时测了 3 次，显示最后一次`)
+  assert.match(pingSlotText({ round: rd, count: 2, from: at, to: at + 3_600_000 }, { every: 3600 }, now), /这一小时测了 2 次，显示最后一次$/)
+  assert.equal(pingSlotText({ round: null, count: 0, from: at, to: at + 1_800_000 }, p, now), `${hm(at)}–${hm(at + 1_800_000)} · 没有数据`)
+  assert.equal(pingSlotText(undefined, p, now), '没有数据')
+
+  // 「昨天」 before today (local days), a date before that
+  const d = new Date(2026, 11, 5, 9, 30)
+  assert.equal(pingWhen(d.getTime(), new Date(2026, 11, 5, 23, 0).getTime()), '09:30')
+  assert.equal(pingWhen(d.getTime(), new Date(2026, 11, 6, 0, 10).getTime()), '昨天 09:30')
+  assert.equal(pingWhen(d.getTime(), new Date(2026, 11, 7, 8, 0).getTime()), '12月5日 09:30')
+  assert.equal(pingWhen('bad', 0), '')
+
+  // the number line: when the next round runs; no round yet: when the first one will
+  assert.equal(pingNextText(p), `下次 ${hm(at + 30 * 60_000)}`)
+  assert.equal(pingNextText({}), '')
+  assert.equal(pingWaitText(p), `等第一轮（${hm(at + 30 * 60_000)}）`)
+  assert.equal(pingWaitText({ nextAt: undefined }), '等第一轮')
+
+  // the help says the new cadence (never 30 秒 / only while the page is open)
+  assert.equal(pingScheduleText({ every: 1800, window: 86400 }), '每 30 分钟测一轮（可改成每 1 小时），后台一直在测，不用开着这个页面；保留最近 24 小时；点「立即测」会马上多测一次')
+  assert.match(pingScheduleText({ every: 3600, window: 86400 }), /^每 1 小时测一轮（可改成每 30 分钟）/)
+  assert.doesNotMatch(pingScheduleText({ every: 30 }), /秒|只在打开/)
+})
+
+test('v0.33 立即测: the answer shows at once and gives way to a newer push', () => {
+  const pg = (ms: number): ServerPing => ({ kind: 'inbound', port: 443, every: 1800, ms, loss: 0, rounds: [round(ms)] })
+  const pushed = { 1: pg(80), 2: pg(90) }
+  // no patch: the push
+  assert.equal(pingView(pushed, null, 1000).get(1)!.ms, 80)
+  // a patch newer than the push wins for the servers it names
+  const v = pingView(pushed, { at: 2000, ping: { 1: pg(40) } }, 1000)
+  assert.equal(v.get(1)!.ms, 40)
+  assert.equal(v.get(2)!.ms, 90)
+  // a push after the patch: the push
+  assert.equal(pingView(pushed, { at: 2000, ping: { 1: pg(40) } }, 3000).get(1)!.ms, 80)
+  // nothing pushed yet (HTTP fallback slow): the patch alone
+  assert.equal(pingView(null, { at: 2000, ping: { 3: pg(10) } }, 0).get(3)!.ms, 10)
+})
+
+test('v0.33 立即测: the message says what really happened', () => {
+  const sent = Date.parse('2026-12-05T10:10:00Z')
+  const iso = (t: number) => new Date(t).toISOString()
+  const pg = (rounds: ServerPingRound[], p: Partial<ServerPing> = {}): ServerPing => ({ kind: 'inbound', port: 443, every: 1800, ms: rounds.at(-1)?.ms ?? null, loss: 0, rounds, ...p })
+  const fresh = (ms: number | null, p: Partial<ServerPingRound> = {}) => ({ ...round(ms, ms === null ? 3 : 0, 3, iso(sent + 500)), manual: true, ...p })
+  const old = round(70, 0, 3, iso(sent - 10 * 60_000))
+  // one server
+  assert.deepEqual(pingNowNote({ 1: pg([old, fresh(58)]) }, [1], sent), { level: 'success', text: '测完了：58 ms' })
+  assert.deepEqual(pingNowNote({ 1: pg([old, fresh(null)]) }, [1], sent), { level: 'warning', text: '测完了：没有应答' })
+  // the backend stopped waiting: still measuring, not the previous round as 「测完了」
+  assert.deepEqual(pingNowNote({ 1: pg([old], { measuring: true }) }, [1], sent), { level: 'info', text: '还在测，结果出来会自动显示' })
+  assert.equal(pingNowNote({ 1: pg([old]) }, [1], sent)!.level, 'info')
+  // measured a few seconds before the click (not dialled again): that round is the answer
+  assert.equal(pingNowNote({ 1: pg([round(61, 0, 3, iso(sent - 5000))]) }, [1], sent)!.text, '测完了：61 ms')
+  // skipped (kind via, no SSH to the relay): says why
+  const skip = fresh(null, { sent: 0, lost: 0, error: '这一轮没测，到中转机的 SSH 连接刚断开' })
+  assert.deepEqual(pingNowNote({ 1: pg([old, skip], { kind: 'via' }) }, [1], sent), { level: 'warning', text: '这一轮没测成：这一轮没测，到中转机的 SSH 连接刚断开' })
+  // cannot be measured / not in the answer: nothing to say
+  assert.equal(pingNowNote({ 1: pg([], { kind: 'none' }) }, [1], sent), null)
+  assert.equal(pingNowNote({}, [1], sent), null)
+  // every server
+  assert.deepEqual(pingNowNote({ 1: pg([fresh(5)]), 2: pg([fresh(6)]) }, undefined, sent), { level: 'success', text: '全部测完了' })
+  assert.deepEqual(pingNowNote({ 1: pg([fresh(5)]), 2: pg([old], { measuring: true }), 3: pg([old], { measuring: true }) }, undefined, sent), { level: 'info', text: '有 2 台还在测，结果出来会自动显示' })
+  assert.deepEqual(pingNowNote(undefined, undefined, sent), { level: 'success', text: '全部测完了' })
+})
+
+test('v0.33 the interval select follows the pushed interval', () => {
+  const pg = (every: number): ServerPing => ({ kind: 'inbound', port: 443, every, ms: null, loss: null, rounds: [] })
+  assert.equal(pingEveryMinOf({ 1: pg(3600) }), 60)
+  assert.equal(pingEveryMinOf({ 1: pg(1800), 2: pg(1800) }), 30)
+  // an older backend's 30 s, nothing pushed: no value
+  assert.equal(pingEveryMinOf({ 1: pg(30) }), null)
+  assert.equal(pingEveryMinOf(undefined), null)
+})
+
 test('dashboard: ping texts', () => {
   const at = '2026-12-05T10:00:00Z'
-  const hms = new Date(at).toTimeString().slice(0, 8)
-  assert.equal(pingTickText(round(58, 0, 3, at)), `${hms} · 58 ms · 丢包 0/3`)
-  assert.equal(pingTickText({ ...round(null, 3, 3, at), error: '连接超时' }), `${hms} · 无应答 · 丢包 3/3 · 连接超时`)
-  assert.equal(pingTickText({ ...round(42, 0, 3, at), error: '端口没有程序在监听（网络是通的）' }), `${hms} · 42 ms · 端口没有程序在监听（网络是通的）`)
+  const hms = new Date(at).toTimeString().slice(0, 5)
+  const now = Date.parse(at) + 60_000
+  assert.equal(pingTickText(round(58, 0, 3, at), now), `${hms} · 58 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(null, 3, 3, at), error: '连接超时' }, now), `${hms} · 无应答 · 丢包 3/3 · 连接超时`)
+  assert.equal(pingTickText({ ...round(42, 0, 3, at), error: '端口没有程序在监听（网络是通的）' }, now), `${hms} · 42 ms · 端口没有程序在监听（网络是通的）`)
+  // v0.33: a 立即测 round says so
+  assert.equal(pingTickText({ ...round(58, 0, 3, at), manual: true }, now), `${hms} · 手动测 · 58 ms · 丢包 0/3`)
   assert.equal(pingTickText(null), '没有数据')
   assert.equal(lossText(0), '0%')
   assert.equal(lossText(3.33), '3.3%')
@@ -187,12 +344,15 @@ test('dashboard: ping texts', () => {
   assert.equal(pingPortLabel({ kind: 'ssh', port: 22 }), 'SSH 端口 22')
   assert.equal(pingPortLabel({ kind: 'relay', port: 32001 }), 'TCP 32001')
   assert.equal(pingPortLabel({ kind: 'none' }), '')
-  assert.equal(pingAria({ kind: 'inbound', port: 443, every: 30, ms: 58, loss: 0, rounds: [round(58)] }), '从家里到这台服务器：现在 58 毫秒，最近 15 分钟丢包 0%')
+  assert.equal(pingAria({ kind: 'inbound', port: 443, every: 1800, window: 86400, ms: 58, loss: 0, rounds: [round(58)] }), '从家里到这台服务器：最近一轮 58 毫秒，最近 24 小时丢包 0%')
+  assert.match(pingAria({ kind: 'inbound', port: 443, every: 1800, ms: null, loss: null, rounds: [], nextAt: '2026-12-05T10:30:00Z' }), /：等第一轮（\d\d:\d\d）$/)
+  assert.match(pingAria({ kind: 'inbound', port: 443, every: 1800, ms: null, loss: null, rounds: [], measuring: true }), /：测量中$/)
 })
 
 test('dashboard: v0.31.2 kind via (home → 主中转 → exit)', () => {
   const at = '2026-12-05T10:00:00Z'
-  const hms = new Date(at).toTimeString().slice(0, 8)
+  const hms = new Date(at).toTimeString().slice(0, 5)
+  const now = Date.parse(at)
   const via: ServerPing = { kind: 'via', port: 26727, viaRelayId: 4, viaRelayName: '搬瓦工美国加州', every: 30, ms: 371, loss: 0, rounds: [{ ...round(371, 0, 3, at), relayMs: 160 }] }
   // the header names the relay, the port label stays the port (alerts use it)
   assert.equal(pingPathLabel(via), '经 搬瓦工美国加州 · TCP 26727')
@@ -201,15 +361,15 @@ test('dashboard: v0.31.2 kind via (home → 主中转 → exit)', () => {
   assert.equal(pingPathLabel({ kind: 'inbound', port: 443 }), 'TCP 443')
   assert.equal(pingPathLabel({ kind: 'none' }), '')
   // tooltip: total, then the two legs (exit leg = total − relay leg, never negative)
-  assert.equal(pingTickText(via.rounds[0]), `${hms} · 371 ms · 家里到中转 160 ms · 中转到出口 211 ms · 丢包 0/3`)
+  assert.equal(pingTickText(via.rounds[0], now), `${hms} · 371 ms · 家里到中转 160 ms · 中转到出口 211 ms · 丢包 0/3`)
   // two medians: the relay leg can come out at or above the total; the split never reads as more than the total
-  assert.equal(pingTickText({ ...round(150, 0, 3, at), relayMs: 160 }), `${hms} · 150 ms · 家里到中转 150 ms · 中转到出口 <1 ms · 丢包 0/3`)
-  assert.equal(pingTickText({ ...round(1, 0, 3, at), relayMs: 2 }), `${hms} · 1 ms · 家里到中转 1 ms · 中转到出口 <1 ms · 丢包 0/3`)
-  assert.equal(pingTickText({ ...round(150, 0, 3, at), relayMs: 149 }), `${hms} · 150 ms · 家里到中转 149 ms · 中转到出口 1 ms · 丢包 0/3`)
-  assert.equal(pingTickText({ ...round(null, 3, 3, at), relayMs: 160, error: '连接超时' }), `${hms} · 无应答 · 丢包 3/3 · 家里到中转 160 ms · 连接超时`)
+  assert.equal(pingTickText({ ...round(150, 0, 3, at), relayMs: 160 }, now), `${hms} · 150 ms · 家里到中转 150 ms · 中转到出口 <1 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(1, 0, 3, at), relayMs: 2 }, now), `${hms} · 1 ms · 家里到中转 1 ms · 中转到出口 <1 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(150, 0, 3, at), relayMs: 149 }, now), `${hms} · 150 ms · 家里到中转 149 ms · 中转到出口 1 ms · 丢包 0/3`)
+  assert.equal(pingTickText({ ...round(null, 3, 3, at), relayMs: 160, error: '连接超时' }, now), `${hms} · 无应答 · 丢包 3/3 · 家里到中转 160 ms · 连接超时`)
   // no relay leg known: as before
-  assert.equal(pingTickText(round(58, 0, 3, at)), `${hms} · 58 ms · 丢包 0/3`)
-  assert.match(pingAria(via), /^从家里经 搬瓦工美国加州 到这台服务器：现在 371 毫秒/)
+  assert.equal(pingTickText(round(58, 0, 3, at), now), `${hms} · 58 ms · 丢包 0/3`)
+  assert.match(pingAria(via), /^从家里经 搬瓦工美国加州 到这台服务器：最近一轮 371 毫秒/)
 
   // a skipped round (sent 0): a grey stub, not loss
   const skip: ServerPingRound = { at, ms: null, sent: 0, lost: 0, error: '中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测' }
@@ -217,7 +377,7 @@ test('dashboard: v0.31.2 kind via (home → 主中转 → exit)', () => {
   assert.equal(pingSkipped(round(40)), false)
   assert.equal(pingTone(skip), 'none')
   assert.equal(pingTickHeight(skip), 3)
-  assert.equal(pingTickText(skip), `${hms} · 没测 · 中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测`)
+  assert.equal(pingTickText(skip, now), `${hms} · 没测 · 中转机的 SSH 不允许转发（AllowTcpForwarding），没法经它测`)
   const skipped: ServerPing = { ...via, ms: null, loss: null, rounds: [skip], error: skip.error }
   assert.match(pingAria(skipped), /最近一轮没测/)
   // not 离线, and sorts last (no measurement)

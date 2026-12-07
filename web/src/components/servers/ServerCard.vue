@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { JobKind, Relay, ServerLiveStatus, ServerPing, UsageServerRow } from '@/api/types'
+import type { JobKind, Relay, ServerLiveStatus, ServerPing, ServerReportState, UsageServerRow } from '@/api/types'
 import type { AlertActionKind } from '@/utils/serverAlerts'
 import { CalendarOutlined, CloseCircleFilled, EllipsisOutlined, ExclamationCircleFilled, StarFilled, StarOutlined, WalletOutlined } from '@antdv-next/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -18,11 +18,12 @@ import { serverDeployLabel } from '@/utils/serverDetail'
 import { daysLeft } from '@/utils/serverInfo'
 import { formatMoney, formatMoneyShort, formatPriceChip, parsePrice, remainingValue } from '@/utils/serverPrice'
 import { cardAlerts } from '@/utils/serverAlerts'
-import { liveUptime, osKind, osLabel, probeBadge, probeState } from '@/utils/serverStatus'
+import { liveUptime, osKind, osLabel, probeBadge, probeState, statusSourceHint } from '@/utils/serverStatus'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip, viaRelaysLabel } from '@/utils/servers'
 
 /**
- * One of 我的服务器 (v0.31 probe card): status dot, name, the message icon, 收藏, one line of chips
+ * One of 我的服务器 (v0.31 probe card): status dot, name, the message icon, 收藏, the address line
+ * (v0.33 with where the numbers come from: 「服务器上报 · 3 秒前」 / 「SSH（打开页面时）」), one line of chips
  * (在线 N 天, deploy state, role, price…; the ones that do not fit go behind 「+N」), the CPU / 内存
  * / 硬盘 / 本期流量 meters, 实时 / 开机以来 / 到期 boxes, the 「从家里到这台服务器」 strip, one line
  * of per-protocol delay, one status line (the job's current step) and the actions.
@@ -54,6 +55,10 @@ const props = defineProps<{
   ping?: ServerPing
   /** v0.31 收藏 (this browser) */
   favorite?: boolean
+  /** v0.33: a 「立即测」 request for this server is out */
+  pinging?: boolean
+  /** v0.33 kind via: the 主中转's 状态上报 (the strip's help says who dials this server) */
+  viaReport?: ServerReportState
 }>()
 const selected = defineModel<boolean>('selected', { default: false })
 const emit = defineEmits<{
@@ -73,6 +78,8 @@ const emit = defineEmits<{
   job: [jobId: string, kind: JobKind]
   /** v0.31 toggle 收藏 */
   favorite: []
+  /** v0.33 「立即测」: one extra latency round now */
+  ping: []
 }>()
 
 const nodesStore = useNodesStore()
@@ -97,6 +104,15 @@ const DOT = {
   none: { cls: 'sy-pc-dot-none', text: '没有实时数据' },
 } as const
 const dot = computed(() => DOT[badge.value ?? 'none'])
+/** v0.33 where the numbers come from (「服务器上报 · 3 秒前」 / 「SSH（打开页面时）」), on the address line */
+const source = computed(() => statusSourceHint(props.live, clock.value))
+const sourceTitle = computed(() => {
+  const h = source.value
+  if (!h)
+    return ''
+  // a narrow card hides 「检测于」 next to it: keep it in the tooltip
+  return checked.value ? `${h.title}\n检测于 ${checked.value}` : h.title
+})
 const stateChip = computed(() => {
   switch (badge.value) {
     case 'online':
@@ -162,7 +178,7 @@ const TOTAL_TIP = '开机以来所有网卡的上传 / 下载总量，服务器�
 const deployLabel = computed(() => serverDeployLabel(props.server))
 
 // ---- messages: behind the icon next to the name, not lines in the card ----
-const alerts = computed(() => cardAlerts({ server: props.server, probe: probe.value, usage: exit.value ? props.usage : undefined, ping: props.ping, daysLeft: left.value }))
+const alerts = computed(() => cardAlerts({ server: props.server, probe: probe.value, live: props.live, usage: exit.value ? props.usage : undefined, ping: props.ping, daysLeft: left.value }))
 function onAlert(kind: AlertActionKind) {
   switch (kind) {
     case 'deploy':
@@ -177,7 +193,7 @@ function onAlert(kind: AlertActionKind) {
 }
 
 /** no ping (disabled server, older backend): the same panel with grey stubs */
-const pingShown = computed<ServerPing>(() => props.ping ?? { kind: 'none', every: 30, ms: null, loss: null, rounds: [], error: props.server.enabled ? '' : '服务器已停用，不测延迟' })
+const pingShown = computed<ServerPing>(() => props.ping ?? { kind: 'none', every: 1800, window: 86400, ms: null, loss: null, rounds: [], error: props.server.enabled ? '' : '服务器已停用，不测延迟' })
 const pingIdle = computed(() => (!props.server.enabled ? '已停用，不测' : props.ping?.viaRelayId ? '没法经中转测' : '没法从家里测'))
 
 /**
@@ -363,9 +379,13 @@ function onMenu({ key }: { key: string | number }) {
         </a-tooltip>
       </header>
 
-      <div class="sy-pc-meta text-caption">
+      <!-- address · 状态来源 (v0.33) · 检测于: one line; a narrow card drops 检测于, then 「服务器」 / 「（打开页面时）」 -->
+      <div class="sy-pc-meta text-caption" :class="{ 'sy-pc-meta-src': source }">
         <span class="mono truncate" :title="serverDisplayAddress(server)">{{ serverDisplayAddress(server) }}</span>
-        <span v-if="checked" class="flex-none" :title="server.lastCheckAt ? formatTime(server.lastCheckAt) : undefined">检测于 {{ checked }}</span>
+        <span v-if="source" class="sy-pc-src flex-none sy-num" :title="sourceTitle">
+          <span class="sr-only">状态来源：{{ source.text }}</span><span class="sy-pc-src-long" aria-hidden="true">{{ source.text }}</span><span class="sy-pc-src-short" aria-hidden="true">{{ source.short }}</span>
+        </span>
+        <span v-if="checked" class="sy-pc-checked flex-none" :title="server.lastCheckAt ? formatTime(server.lastCheckAt) : undefined">检测于 {{ checked }}</span>
       </div>
 
       <div ref="chipRow" class="sy-pc-chips" :class="{ 'sy-pc-chips-more': hiddenKeys.length }">
@@ -430,7 +450,7 @@ function onMenu({ key }: { key: string | number }) {
     <!-- 4. 从家里到这台服务器 (grey stubs when nothing is measured) -->
     <div class="sy-pc-pingrow">
       <div class="sy-pc-ping">
-        <PingStrip :ping="pingShown" :via="!!server.viaRelayId" :idle="pingIdle" />
+        <PingStrip :ping="pingShown" :via="!!server.viaRelayId" :via-report="viaReport" :idle="pingIdle" :runnable="!!ping && server.enabled" :probing="pinging" @probe="emit('ping')" />
       </div>
     </div>
 
@@ -631,6 +651,16 @@ function onMenu({ key }: { key: string | number }) {
   flex: 1;
   min-width: 0;
   font-size: 12px;
+}
+/* v0.33 状态来源: its own width decides what is left out (the card is no container: subgrid) */
+.sy-pc-meta { container-type: inline-size; }
+.sy-pc-src-short { display: none; }
+@container (max-width: 400px) {
+  .sy-pc-meta-src > .sy-pc-checked { display: none; }
+}
+@container (max-width: 250px) {
+  .sy-pc-src-long { display: none; }
+  .sy-pc-src-short { display: inline; }
 }
 /* one line: chips that do not fit wrap to a second line that is cut off (listed behind 「+N」) */
 .sy-pc-chips {

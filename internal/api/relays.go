@@ -732,6 +732,15 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	if err == nil && moved { // whatever runs there was not put there by a deploy
 		err = s.st.SetDeployedHash(ctx, id, "")
 	}
+	if err == nil && moved {
+		// the old machine's 状态上报 token must not speak for the new one:
+		// the next deploy issues a new token
+		err = s.st.SetRelayReportHash(ctx, id, "")
+	}
+	if moved {
+		s.stat.forgetAgent(id)
+		s.ping.dropProbes(id)
+	}
 	if err != nil {
 		s.writeServerStoreErr(w, err)
 		return

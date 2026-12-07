@@ -1355,6 +1355,10 @@ type Relay struct {
 	SubDests       []HopDest `json:"-"`
 	DeployedHash   string    `json:"-"` // SpecHash of the last deployed spec ("" = unknown / never)
 	InboundSecrets []byte    `json:"-"` // sealed ServerSecrets (nil = none)
+	// ReportHash (v0.33) is the sha256 hex of the token the server's
+	// 状态上报程序 (sy-agent) sends its status with ("" = not deployed with
+	// reporting).
+	ReportHash string `json:"-"`
 }
 
 // NATPort is one port forward of a NAT machine: Public on the shared

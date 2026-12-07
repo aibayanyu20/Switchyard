@@ -242,9 +242,12 @@ Flags:
 	go srv.RunServerPush(ctx)
 	// Closed 订阅中转 / 转发端口: dialled again until they are opened.
 	go srv.RunPortRecheck(ctx)
-	// 服务器实时状态: SSH sessions only while the 服务器 page is open.
+	// 服务器实时状态: the servers report it to the subscription port (v0.33
+	// 状态上报); SSH sessions only as the fallback while the page is open
+	// (live topic servers).
 	go srv.RunServerStatus(ctx)
-	// v0.31 家到服务器的延迟: TCP connects only while the 服务器 page is open.
+	// 家到服务器的延迟: a round every 30 min (or 1 h) in the background, 24 h
+	// kept in the database (live topic serverPing).
 	go srv.RunServerPing(ctx)
 	go srv.RunExternalRefresh(ctx)
 	// v0.22: the community lists of the built-in rule library, once a day.

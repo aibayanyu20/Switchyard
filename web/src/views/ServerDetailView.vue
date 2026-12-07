@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Relay, RelayCredentials, ServerExtras, ServerInfo } from '@/api/types'
+import type { Relay, RelayCredentials, ServerExtras, ServerInfo, ServersLive } from '@/api/types'
 import type { QuotaFormValue } from '@/utils/traffic'
 import { CloudServerOutlined, EllipsisOutlined } from '@antdv-next/icons'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
@@ -26,7 +26,9 @@ import LoadError from '@/components/ui/LoadError.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
+import { useLiveTopic } from '@/composables/useLive'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useNow } from '@/composables/useNow'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
 import { useStatusStore } from '@/stores/status'
@@ -38,6 +40,7 @@ import { formatTime } from '@/utils/format'
 import { formatFingerprint, nodesViaRelay, relayCardState, relayDisplayAddress } from '@/utils/relay'
 import { sectionFromQuery, serverDeployLabel, serverTestMessage } from '@/utils/serverDetail'
 import { emptyServerInfo, expiryBadge } from '@/utils/serverInfo'
+import { reportTip, statusSourceHint } from '@/utils/serverStatus'
 import { addExtraBody, extraRelayChoices, hasRelayRole, isExitServer, keepDirectHint, MAX_VIA_EXTRAS, primaryViaOptions, removeExtraBody, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips, subForwardRows, subPortsRecheckNote, viaExtraHint, viaRelaysLabel } from '@/utils/servers'
 import { quotaFormOf, quotaFormProblem } from '@/utils/traffic'
 
@@ -91,6 +94,15 @@ watch(s, (v) => {
   else if (seenServer.value && relaysStore.loaded)
     void router.replace({ name: 'servers' })
 }, { immediate: true })
+
+// v0.33 状态来源 in 概况: this server's entry of the `servers` live topic (as on the list; the page
+// being open is what lets the panel fall back to SSH for a server without 状态上报)
+const serversLive = useLiveTopic<ServersLive>('servers')
+const liveClock = useNow(2000)
+const liveEntry = computed(() => serversLive.data.value?.servers?.[String(props.id)])
+const source = computed(() => statusSourceHint(liveEntry.value, liveClock.value))
+/** not on yet (redeploy) / cannot get through; nothing while a job runs (the deploy changes it) */
+const report = computed(() => (s.value && !s.value.activeJobId ? reportTip(liveEntry.value?.report, s.value, liveEntry.value?.reportWhy) : null))
 
 const exit = computed(() => (s.value ? isExitServer(s.value) : false))
 const relayRole = computed(() => (s.value ? hasRelayRole(s.value) && s.value.roleRelay !== false : false))
@@ -518,11 +530,32 @@ async function cancelProtocols() {
               </dd>
               <dt>部署时间</dt>
               <dd>{{ s.deployedAt ? formatTime(s.deployedAt) : '未部署' }}</dd>
+              <template v-if="source">
+                <dt>状态来源</dt>
+                <dd>
+                  <span class="sy-num">{{ source.text }}</span>
+                  <div class="text-caption text-sy-faint">
+                    {{ source.title }}
+                  </div>
+                </dd>
+              </template>
               <dt>指纹</dt>
               <dd class="mono sy-break text-caption text-sy-muted">
                 {{ formatFingerprint(s.hostKeyFingerprint) }}
               </dd>
             </dl>
+            <a-alert v-if="report" :type="report.level" show-icon class="mt-4" :title="report.title" :description="report.text">
+              <template v-if="report.key === 'report-none'" #action>
+                <a-button size="small" :disabled="busyJob || jobSection?.mode === 'run'" @click="startJob('deploy')">
+                  {{ serverDeployLabel(s) }}
+                </a-button>
+              </template>
+              <template v-else-if="report.key === 'report-off'" #action>
+                <RouterLink :to="{ name: 'system', query: { focus: 'subscriptionBaseUrl' } }">
+                  去填订阅地址
+                </RouterLink>
+              </template>
+            </a-alert>
             <div v-if="isNat(s)" class="grid gap-2 mt-4">
               <div class="text-body-sm font-500">
                 服务商后台要有这些端口映射

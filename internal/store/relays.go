@@ -25,7 +25,7 @@ const (
 const relayCols = `id, name, host, ssh_port, ssh_user, auth_type, credentials, host_key_fp, server_address,
 	protocol, method, listen_port, psk, status, status_message, arch, os, singbox_version,
 	deployed_at, last_check_at, last_delay_ms, enabled, created_at, updated_at,
-	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, sub_port, sub_key, sub_hash, sub_dests, sub_fwd, port_range, keep_direct, via_extra`
+	role_relay, inbounds, inbound_secrets, via_relay_id, firewall_auto, exit_allow_private, deployed_hash, info, exit_dns, nat_ports, ssh_via_id, sub_port, sub_key, sub_hash, sub_dests, sub_fwd, port_range, keep_direct, via_extra, report_hash`
 
 // relayArg converts an optional relay id into a SQL argument (nil = NULL).
 func relayArg(id *int64) any {
@@ -71,11 +71,12 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 		subFwd              string
 		keepDirect          int
 		viaExtra            string
+		reportHash          sql.NullString
 	)
 	if err := sc.Scan(&r.ID, &r.Name, &r.Host, &r.SSHPort, &r.SSHUser, &auth, &creds, &r.HostKeyFingerprint,
 		&r.ServerAddress, &r.Protocol, &r.Method, &r.ListenPort, &r.Key, &status, &r.StatusMessage, &r.Arch,
 		&r.OS, &r.SingBoxVersion, &deployed, &checked, &delay, &enabled, &createdAt, &updated,
-		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat, &sshVia, &r.SubPort, &r.SubKey, &r.SubHash, &subDests, &subFwd, &r.PortRange, &keepDirect, &viaExtra); err != nil {
+		&roleRelay, &inbounds, &secrets, &via, &fwAuto, &allowPriv, &r.DeployedHash, &info, &r.ExitDNS, &nat, &sshVia, &r.SubPort, &r.SubKey, &r.SubHash, &subDests, &subFwd, &r.PortRange, &keepDirect, &viaExtra, &reportHash); err != nil {
 		return r, err
 	}
 	if info != "" {
@@ -83,6 +84,7 @@ func scanRelay(sc interface{ Scan(...any) error }) (model.Relay, error) {
 	}
 	r.RoleRelay, r.FirewallAuto, r.ExitAllowPrivate = roleRelay != 0, fwAuto != 0, allowPriv != 0
 	r.KeepDirect = keepDirect != 0
+	r.ReportHash = reportHash.String
 	r.Inbounds = []model.InboundSpec{}
 	if inbounds != "" {
 		if err := json.Unmarshal([]byte(inbounds), &r.Inbounds); err != nil {

@@ -325,6 +325,9 @@ type DeployResult struct {
 	Spec model.Relay `json:"-"`
 	// ConfigHash is SpecHash(Spec) of the deployed config.
 	ConfigHash string `json:"-"`
+	// ReportState is the outcome of the 状态上报 step (ReportState*; ""
+	// when the deploy did not get that far or ServerOptions.Report is off).
+	ReportState string `json:"-"`
 }
 
 // InboundResult is the verify outcome of one exit inbound.
@@ -368,8 +371,11 @@ type DeployRequest struct {
 	// ExtraViaHosts are the dial addresses of Relay.ViaExtraIDs (额外中转,
 	// error hints).
 	ExtraViaHosts []string
-	// Options: subscriber users and the usage agent (plan §5.2 / §6.2).
+	// Options: subscriber users, the usage agent (plan §5.2 / §6.2) and
+	// the status report (v0.33, Options.Report*).
 	Options ServerOptions
+	// Report connects the 状态上报 step to the panel (Options.Report).
+	Report ReportHooks
 	// Legacy (adoption): stop the old install before the system step,
 	// restore it when the deploy fails, retire it when it succeeds.
 	Legacy *LegacyInfo
@@ -639,6 +645,8 @@ func Deploy(ctx context.Context, run *Run, req DeployRequest) (DeployResult, err
 	default:
 		run.End(StepFirewall, StepSkipped, "未检测到系统防火墙")
 	}
+	// --- status report (never fatal)
+	res.ReportState = deployAgentStep(ctx, run, ex, pr.Arch, r, opts, req.Report, now)
 	run.Begin(StepNodes, "")
 	run.End(StepNodes, StepSkipped, "只做中转，不生成节点")
 	res.Spec = r

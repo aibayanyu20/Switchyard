@@ -159,10 +159,25 @@ func TestPingMeasureVia(t *testing.T) {
 	if rd.sent != 0 || rd.lost != 0 || rd.ms != -1 || rd.err != "这一轮没测，连不上中转机：登录失败：用户名或密码/私钥不正确" {
 		t.Fatalf("no session %+v", rd)
 	}
+	// v0.33: no session at all (nobody has the page open) and no 状态上报
 	m.fwd = func(int64) (relay.Forwarder, bool, string) { return nil, false, "" }
-	if rd = m.measureVia(context.Background(), 4, "h", 1, at); rd.sent != 0 || rd.err != pingErrViaNoConn {
-		t.Fatalf("no session yet %+v", rd)
+	if rd = m.measureVia(context.Background(), 4, "h", 1, at); rd.sent != 0 || rd.err != pingErrViaNoAgent {
+		t.Fatalf("no session %+v", rd)
 	}
+	// … the relay has a report token but sent nothing lately
+	m.reportCfg[4] = true
+	if rd = m.measureVia(context.Background(), 4, "h", 1, at); rd.sent != 0 || rd.err != pingErrViaAgentSilent {
+		t.Fatalf("silent agent %+v", rd)
+	}
+	delete(m.reportCfg, 4)
+	// a session still connecting when viaWait ends
+	m.viaWait = 20 * ms
+	m.viaPoll = 5 * ms
+	m.fwd = func(int64) (relay.Forwarder, bool, string) { return nil, true, "" }
+	if rd = m.measureVia(context.Background(), 4, "h", 1, at); rd.sent != 0 || rd.err != pingErrViaNoConn {
+		t.Fatalf("still connecting %+v", rd)
+	}
+	m.viaWait = pingViaWait
 	// a session that is connecting is waited for (up to viaWait)
 	f := &fakeFwd{leg: ms}
 	var asked atomic.Int32
@@ -336,8 +351,9 @@ func (d fwdDialer) Dial(context.Context, relay.Target, relay.Credentials, string
 	return d.x, apiTestFP, nil
 }
 
-// End to end: the relay's 实时状态 session lends its connection while it is
-// up, the ping round uses it, and it is taken back when the session ends.
+// End to end: the relay's 实时状态 session (the SSH fallback, while the page
+// is watched) lends its connection while it is up, the ping round uses it,
+// and it is taken back when the session ends.
 func TestServerPingViaUsesStatusSession(t *testing.T) {
 	e, clk := newPingEnv(t)
 	e.srv.ping.probe = (&fakeProbe{}).probe
@@ -345,6 +361,7 @@ func TestServerPingViaUsesStatusSession(t *testing.T) {
 	e.srv.dialer = fwdDialer{x: x}
 	st := e.srv.stat
 	st.tick = 10 * time.Millisecond
+	st.subscribed = func() bool { return true }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.srv.RunServerStatus(ctx); close(done) }()
@@ -362,11 +379,10 @@ func TestServerPingViaUsesStatusSession(t *testing.T) {
 	})
 	exit := mkPingServer(t, e, "exit", "203.0.113.7", func(r *model.Relay) { r.ViaRelayID = &rl.ID })
 
-	if f, _, _ := st.forwarder(rl.ID); f != nil {
-		t.Fatal("a connection without a lease")
-	}
-	e.status(true)
+	// the session starts by itself; the first round runs pingStartDelay
+	// after start and goes through it
 	statusWait(t, "session up", func() bool { f, _, _ := st.forwarder(rl.ID); return f != nil })
+	clk.add(pingStartDelay)
 	statusWait(t, "via round", func() bool {
 		e.srv.ping.mu.Lock()
 		defer e.srv.ping.mu.Unlock()
@@ -379,9 +395,12 @@ func TestServerPingViaUsesStatusSession(t *testing.T) {
 	if rd.sent != 3 || rd.lost != 0 || rd.relayMs != 50 || len(x.fakeFwd.calls()) != 3 || x.fakeFwd.calls()[0] != "203.0.113.7:443" {
 		t.Fatalf("round %+v calls %v", rd, x.fakeFwd.calls())
 	}
-	// the lease ends: the session closes and the connection is taken back
-	clk.add(statusLeaseTime + statusGraceTime + time.Second)
-	statusWait(t, "taken back", func() bool { f, _, _ := st.forwarder(rl.ID); return f == nil })
+	// the monitor stops: the session closes and the connection is taken back
+	cancel()
+	<-done
+	if f, _, _ := st.forwarder(rl.ID); f != nil {
+		t.Fatal("kept after the session ended")
+	}
 }
 
 // ---- the real thing: direct-tcpip over an in-process SSH server ----
@@ -657,12 +676,26 @@ func TestServerPingViaNoStarvation(t *testing.T) {
 func TestStatusForwarder(t *testing.T) {
 	m := newStatusMon()
 	if f, waiting, _ := m.forwarder(1); f != nil || waiting {
-		t.Fatal("no lease: nothing to wait for")
+		t.Fatal("monitor not running: nothing to wait for")
 	}
-	m.renew()
+	m.running.Store(true)
+	if _, waiting, _ := m.forwarder(1); waiting {
+		t.Fatal("nobody watches: no session starts")
+	}
+	m.subscribed = func() bool { return true }
+	if _, waiting, _ := m.forwarder(1); waiting {
+		t.Fatal("not known to be eligible for SSH (no reconcile yet): no session starts")
+	}
+	m.elig[1] = true
 	if _, waiting, _ := m.forwarder(1); !waiting {
-		t.Fatal("lease just renewed: the session is about to start")
+		t.Fatal("monitor running and watched: the session is about to start")
 	}
+	m.elig[1] = false
+	m.hashed[1] = true
+	if _, waiting, _ := m.forwarder(1); waiting {
+		t.Fatal("reports only, no SSH login: no session starts")
+	}
+	m.elig[1] = true
 	fw := &fakeFwd{}
 	m.ent[1] = &statusEntry{gen: 2, running: true, waiting: true}
 	if f, waiting, _ := m.forwarder(1); f != nil || !waiting {
@@ -683,7 +716,73 @@ func TestStatusForwarder(t *testing.T) {
 	}
 	m.setFwd(1, 2, fw)
 	m.stopped(1)
-	if f, _, _ := m.forwarder(1); f != nil {
-		t.Fatal("kept after the worker stopped")
+	if f, waiting, msg := m.forwarder(1); f != nil || waiting || msg != "" {
+		t.Fatal("kept after the worker stopped (a stopped session's error is old news)")
+	}
+	// a refused login holds: its error stays the reason
+	m.fail(1, 2, "登录失败", true)
+	if _, _, msg := m.forwarder(1); msg != "登录失败" {
+		t.Fatal("refused login")
+	}
+}
+
+// slowLegFwd answers keepalives after a moment, one at a time (like
+// x/crypto's global request lock).
+type slowLegFwd struct {
+	*fakeFwd
+	mu sync.Mutex
+}
+
+func (f *slowLegFwd) RoundTrip(ctx context.Context) (time.Duration, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	return f.fakeFwd.RoundTrip(ctx)
+}
+
+// Overlapping rounds (a scheduled one and 立即测, two 立即测 clicks) share
+// one relay leg: the keepalives are not sent twice on the same connection,
+// where the second round would time the first one's wait too.
+func TestPingViaRelayLegShared(t *testing.T) {
+	f := &slowLegFwd{fakeFwd: &fakeFwd{leg: 50 * time.Millisecond}}
+	var cur atomic.Value
+	cur.Store(relay.Forwarder(f))
+	m := testPingMon(&fakeProbe{})
+	m.fwd = func(int64) (relay.Forwarder, bool, string) { return cur.Load().(relay.Forwarder), false, "" }
+	var wg sync.WaitGroup
+	legs := make([]viaLeg, 3)
+	for i := range legs {
+		wg.Add(1)
+		go func() { defer wg.Done(); legs[i] = m.viaRelay(context.Background(), 4) }()
+	}
+	wg.Wait()
+	if n := f.trips.Load(); n != 3 {
+		t.Fatalf("keepalives %d, want one leg of 3", n)
+	}
+	for _, l := range legs {
+		if l.relayMs != 50 || l.f != relay.Forwarder(f) {
+			t.Fatalf("leg %+v", l)
+		}
+	}
+	// a recent leg on the same connection is reused
+	if l := m.viaRelay(context.Background(), 4); l.relayMs != 50 || f.trips.Load() != 3 {
+		t.Fatalf("recent leg not reused: %+v, %d keepalives", l, f.trips.Load())
+	}
+	// another relay is measured on its own
+	m.viaRelay(context.Background(), 5)
+	if n := f.trips.Load(); n != 6 {
+		t.Fatalf("other relay: %d keepalives", n)
+	}
+	// a new connection: measured again
+	g := &slowLegFwd{fakeFwd: &fakeFwd{leg: 70 * time.Millisecond}}
+	cur.Store(relay.Forwarder(g))
+	if l := m.viaRelay(context.Background(), 4); l.relayMs != 70 || g.trips.Load() != 3 {
+		t.Fatalf("new connection: %+v, %d keepalives", l, g.trips.Load())
+	}
+	// an old leg: measured again
+	m.viaLegShare = 0
+	m.viaRelay(context.Background(), 4)
+	if n := g.trips.Load(); n != 6 {
+		t.Fatalf("old leg reused: %d keepalives", n)
 	}
 }

@@ -288,55 +288,65 @@ func TestPingMeasure(t *testing.T) {
 	}
 }
 
-func TestPingRingAndView(t *testing.T) {
+func TestPingWindowAndView(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	m := testPingMon(&fakeProbe{})
 	m.now = clk.now
 	r := model.Relay{ID: 3, Host: "203.0.113.1", RoleRelay: true, ListenPort: 34127, DeployedAt: pingPtr(clk.now()), Enabled: true}
 	k := pingTarget(r, nil).key()
 
-	// no round yet
+	// no round yet, no schedule yet: no nextAt
 	v := m.view(r, nil)
-	if v.Kind != pingKindRelay || v.Port != 34127 || v.Every != 30 || v.MS != nil || v.Loss != nil || v.Rounds == nil || len(v.Rounds) != 0 {
+	if v.Kind != pingKindRelay || v.Port != 34127 || v.Every != 1800 || v.Window != 86400 || v.MS != nil || v.Loss != nil ||
+		v.Rounds == nil || len(v.Rounds) != 0 || v.NextAt != nil || v.Measuring {
 		t.Fatalf("empty view %+v", v)
 	}
-	for i := range 35 {
+	// 50 rounds 30 min apart: the ones of the last 24 h stay
+	for i := range 50 {
 		rd := pingRound{at: clk.now(), ms: 100 + i, sent: 3}
-		if i == 34 {
+		if i == 49 {
 			rd.ms, rd.lost, rd.err = -1, 3, pingErrTimeout
 		}
-		if i == 33 {
-			rd.lost = 1
+		if i == 48 {
+			rd.lost, rd.manual = 1, true
 		}
 		m.add(3, k, rd)
-		clk.add(30 * time.Second)
+		clk.add(30 * time.Minute)
 	}
-	clk.add(-30 * time.Second) // now = start of the last round
+	clk.add(-30 * time.Minute) // now = start of the last round
 	m.mu.Lock()
 	n, first := len(m.ent[3].rounds), m.ent[3].rounds[0].ms
 	m.mu.Unlock()
-	if n != 30 || first != 105 {
-		t.Fatalf("ring %d first %d", n, first)
+	if n != 49 || first != 101 {
+		t.Fatalf("kept %d first %d", n, first)
 	}
 	v = m.view(r, nil)
-	// 30 × 3 sent, 1 + 3 lost: 4.4 %
-	if len(v.Rounds) != 30 || v.MS != nil || v.Loss == nil || *v.Loss != 4.4 || v.Error != pingErrTimeout {
+	// 49 × 3 sent, 1 + 3 lost: 2.7 %
+	if len(v.Rounds) != 49 || v.MS != nil || v.Loss == nil || *v.Loss != 2.7 || v.Error != pingErrTimeout {
 		t.Fatalf("view %+v loss %v", v, v.Loss)
 	}
-	if r0 := v.Rounds[0]; r0.MS == nil || *r0.MS != 105 || r0.At.Location() != time.UTC {
+	if r0 := v.Rounds[0]; r0.MS == nil || *r0.MS != 101 || r0.At.Location() != time.UTC || r0.Manual {
 		t.Fatalf("oldest %+v", r0)
 	}
-	// rounds older than keep × every are not returned
-	clk.add(10 * time.Minute)
-	if v = m.view(r, nil); len(v.Rounds) != 11 || v.Loss == nil || *v.Loss != 12.1 {
-		t.Fatalf("aged view %d %v", len(v.Rounds), v.Loss)
+	if !v.Rounds[47].Manual || v.Rounds[48].Manual {
+		t.Fatal("manual flag")
 	}
-	clk.add(time.Hour)
+	// a manual round that ends after a later one keeps the order by start
+	m.add(3, k, pingRound{at: clk.now().Add(-time.Minute), ms: 5, sent: 3, manual: true})
+	if v = m.view(r, nil); len(v.Rounds) != 50 || *v.Rounds[48].MS != 5 || v.MS != nil {
+		t.Fatalf("out of order add %+v", v.Rounds[47:])
+	}
+	// rounds older than the window are not returned
+	clk.add(23 * time.Hour)
+	if v = m.view(r, nil); len(v.Rounds) != 4 {
+		t.Fatalf("aged view %d", len(v.Rounds))
+	}
+	clk.add(2 * time.Hour)
 	if v = m.view(r, nil); len(v.Rounds) != 0 || v.Loss != nil || v.MS != nil || v.Error != "" {
 		t.Fatalf("stale view %+v", v)
 	}
 	// a new target drops the old rounds, at once in the view and on the next add
-	clk.add(-time.Hour - 10*time.Minute)
+	clk.add(-25 * time.Hour)
 	r.ListenPort = 34128
 	if v = m.view(r, nil); len(v.Rounds) != 0 || v.Port != 34128 {
 		t.Fatalf("new target view %+v", v)
@@ -345,24 +355,39 @@ func TestPingRingAndView(t *testing.T) {
 	if v = m.view(r, nil); len(v.Rounds) != 1 || *v.MS != 7 || *v.Loss != 0 {
 		t.Fatalf("after reset %+v", v)
 	}
-	// kind none: reason, no port
+	// scheduled and in flight
+	m.mu.Lock()
+	m.next = clk.now().Add(30 * time.Minute)
+	m.inflight[3] = make(chan struct{})
+	m.mu.Unlock()
+	if v = m.view(r, nil); v.NextAt == nil || !v.NextAt.Equal(clk.now().Add(30*time.Minute)) || !v.Measuring {
+		t.Fatalf("scheduled view %+v", v)
+	}
+	// kind none: reason, no port, no schedule
 	r.DeployedAt, r.SSHViaID = nil, pingPtr(int64(9))
-	if v = m.view(r, nil); v.Kind != pingKindNone || v.Port != 0 || v.Error != pingReasonUndeployed || len(v.Rounds) != 0 {
+	if v = m.view(r, nil); v.Kind != pingKindNone || v.Port != 0 || v.Error != pingReasonUndeployed || len(v.Rounds) != 0 ||
+		v.NextAt != nil || v.Measuring {
 		t.Fatalf("none view %+v", v)
 	}
 }
 
-// newPingEnv: a test env whose status lease and ping monitor share clk.
+// pingRound is one scheduled round of every server, now.
+func (s *Server) pingRound(ctx context.Context) { s.pingRun(ctx, nil, false, s.ping.now()) }
+
+// newPingEnv: a test env whose status and ping monitors share clk.
 func newPingEnv(t *testing.T) (*testEnv, *fakeClock) {
 	e := newAuthedEnv(t)
 	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
 	e.srv.stat.now = clk.now
-	m := e.srv.ping
+	setupPingMon(e.srv.ping, clk)
+	return e, clk
+}
+
+func setupPingMon(m *pingMon, clk *fakeClock) {
 	m.now = clk.now
 	m.gap = 0
 	m.tick = 5 * time.Millisecond
 	m.resolve = func(context.Context, string) (string, error) { return "192.0.2.10", nil }
-	return e, clk
 }
 
 func mkPingServer(t *testing.T, e *testEnv, name, host string, edit func(*model.Relay)) model.Relay {
@@ -387,56 +412,309 @@ func runPing(t *testing.T, e *testEnv) {
 	t.Cleanup(func() { cancel(); <-done })
 }
 
-func TestServerPingLease(t *testing.T) {
+// v0.33: rounds run in the background every 30 min (the first one shortly
+// after start), nobody needs to watch.
+func TestServerPingSchedule(t *testing.T) {
 	e, clk := newPingEnv(t)
 	f := &fakeProbe{}
 	e.srv.ping.probe = f.probe
 	mkPingServer(t, e, "a", "203.0.113.1", nil)
 	runPing(t, e)
 
-	// no lease: nothing is dialled
-	time.Sleep(60 * time.Millisecond)
+	// the first round pingStartDelay after start
+	time.Sleep(40 * time.Millisecond)
 	if n := f.count(); n != 0 {
-		t.Fatalf("dialled without a lease: %d", n)
+		t.Fatalf("dialled at once: %d", n)
 	}
-	// ?live=1 starts a round within a tick
-	e.status(true)
+	clk.add(pingStartDelay)
 	statusWait(t, "first round", func() bool { return f.count() == 3 })
-	time.Sleep(60 * time.Millisecond)
-	if n := f.count(); n != 3 {
-		t.Fatalf("second round before every: %d", n)
-	}
-	clk.add(29 * time.Second)
-	time.Sleep(30 * time.Millisecond)
+	first := clk.now()
+	clk.add(29 * time.Minute)
+	time.Sleep(40 * time.Millisecond)
 	if n := f.count(); n != 3 {
 		t.Fatalf("second round early: %d", n)
 	}
-	clk.add(time.Second)
+	clk.add(time.Minute)
 	statusWait(t, "second round", func() bool { return f.count() == 6 })
 	if f.calls[0] != "203.0.113.1:443|inbound" {
 		t.Fatalf("dialled %v", f.calls)
 	}
-	// lease + grace over: no more rounds, the data stays
-	clk.add(statusLeaseTime + statusGraceTime)
-	time.Sleep(60 * time.Millisecond)
-	if n := f.count(); n != 6 {
-		t.Fatalf("dialled after the lease: %d", n)
-	}
 	var out struct {
 		Ping map[string]serverPingView `json:"ping"`
 	}
+	statusWait(t, "stored", func() bool {
+		rows, _ := e.st.ServerPingRoundsSince(context.Background(), time.Time{})
+		return len(rows) == 2
+	})
 	e.mustStatus(e.do("GET", "/api/servers/status", nil), 200).json(t, &out)
-	if len(out.Ping) != 1 {
-		t.Fatalf("ping %+v", out.Ping)
-	}
 	for _, v := range out.Ping {
-		if len(v.Rounds) != 2 || v.MS == nil || *v.MS != 10 {
+		if len(v.Rounds) != 2 || v.MS == nil || *v.MS != 10 || v.Every != 1800 || v.Window != 86400 ||
+			v.NextAt == nil || !v.NextAt.Equal(first.Add(60*time.Minute)) || v.Measuring {
 			t.Fatalf("view %+v", v)
 		}
 	}
-	// a new lease: a round at once (the last one is long ago)
-	e.status(true)
-	statusWait(t, "round after a new lease", func() bool { return f.count() == 9 })
+
+	// every 1 h: the next round is the last one + 1 h
+	e.mustStatus(e.do("PUT", "/api/servers/ping/settings", map[string]any{"everyMin": 60}), 200)
+	clk.add(59 * time.Minute)
+	time.Sleep(40 * time.Millisecond)
+	if n := f.count(); n != 6 {
+		t.Fatalf("round before the new interval: %d", n)
+	}
+	clk.add(time.Minute)
+	statusWait(t, "hourly round", func() bool { return f.count() == 9 })
+	// back to 30 min when the last round is 40 min ago: due at once
+	clk.add(40 * time.Minute)
+	e.mustStatus(e.do("PUT", "/api/servers/ping/settings", map[string]any{"everyMin": 30}), 200)
+	statusWait(t, "overdue round", func() bool { return f.count() == 12 })
+}
+
+// A restart loads the stored rounds and goes on with the schedule.
+func TestServerPingReload(t *testing.T) {
+	e, clk := newPingEnv(t)
+	f := &fakeProbe{}
+	e.srv.ping.probe = f.probe
+	a := mkPingServer(t, e, "a", "203.0.113.1", nil)
+	last := clk.now()
+	e.srv.pingRound(context.Background())
+	clk.add(time.Minute) // not fresh any more
+	e.srv.pingRun(context.Background(), map[int64]bool{a.ID: true}, true, clk.now())
+
+	restart := func() *pingMon {
+		m := newPingMon()
+		setupPingMon(m, clk)
+		m.probe = f.probe
+		e.srv.ping = m
+		e.srv.pingLoad(context.Background())
+		return m
+	}
+	// 10 min later: the stored rounds show, the next round at last + 30 min
+	clk.add(10 * time.Minute)
+	m := restart()
+	v := m.view(a, nil)
+	if len(v.Rounds) != 2 || v.Rounds[0].Manual || !v.Rounds[1].Manual || v.NextAt == nil || !v.NextAt.Equal(last.Add(30*time.Minute)) {
+		t.Fatalf("reloaded %+v", v)
+	}
+	// 2 h later: the schedule starts over shortly after start
+	clk.add(2 * time.Hour)
+	m = restart()
+	if v = m.view(a, nil); len(v.Rounds) != 2 || !v.NextAt.Equal(clk.now().Add(pingStartDelay)) {
+		t.Fatalf("after a long pause %+v", v)
+	}
+	// a day later: nothing older than 24 h is loaded
+	clk.add(24 * time.Hour)
+	m = restart()
+	if v = m.view(a, nil); len(v.Rounds) != 0 {
+		t.Fatalf("old rounds loaded %+v", v)
+	}
+}
+
+// 立即测: POST /api/servers/ping measures now, waits, and never dials a
+// server twice at once or again within pingFresh.
+func TestServerPingManual(t *testing.T) {
+	e, clk := newPingEnv(t)
+	var calls sync.Map // addr -> *atomic.Int32
+	count := func(addr string) int32 {
+		v, _ := calls.LoadOrStore(addr, new(atomic.Int32))
+		return v.(*atomic.Int32).Load()
+	}
+	var block atomic.Pointer[chan struct{}]
+	e.srv.ping.probe = func(ctx context.Context, addr, _ string, _ time.Duration) (time.Duration, error) {
+		v, _ := calls.LoadOrStore(addr, new(atomic.Int32))
+		v.(*atomic.Int32).Add(1)
+		if b := block.Load(); b != nil {
+			select {
+			case <-*b:
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		return 20 * time.Millisecond, nil
+	}
+	a := mkPingServer(t, e, "a", "203.0.113.1", nil)
+	b := mkPingServer(t, e, "b", "203.0.113.2", nil)
+	none := mkPingServer(t, e, "none", "203.0.113.3", func(r *model.Relay) {
+		r.SSHViaID = &a.ID
+		r.Inbounds = []model.InboundSpec{{Key: "hy2", Protocol: "hysteria2", Port: 443}}
+	})
+	e.srv.pingLoad(context.Background())
+	next := clk.now().Add(pingStartDelay)
+
+	type pingOut struct {
+		Ping map[string]serverPingView `json:"ping"`
+	}
+	post := func(body any) pingOut {
+		t.Helper()
+		var out pingOut
+		e.mustStatus(e.do("POST", "/api/servers/ping", body), 200).json(t, &out)
+		return out
+	}
+	// one server, unknown ids ignored
+	out := post(map[string]any{"ids": []int64{a.ID, 9999}})
+	va := out.Ping[itoa(a.ID)]
+	if len(out.Ping) != 1 || len(va.Rounds) != 1 || !va.Rounds[0].Manual || va.MS == nil || *va.MS != 20 || va.Measuring {
+		t.Fatalf("manual a %+v", out)
+	}
+	if count("203.0.113.1:443") != 3 || count("203.0.113.2:443") != 0 {
+		t.Fatal("dialled the wrong servers")
+	}
+	// again at once: not dialled, the same answer
+	clk.add(5 * time.Second)
+	if out = post(map[string]any{"ids": []int64{a.ID}}); len(out.Ping[itoa(a.ID)].Rounds) != 1 || count("203.0.113.1:443") != 3 {
+		t.Fatalf("fresh server redialled %+v", out)
+	}
+	// no ids: every server; a is still fresh, kind none is listed, not dialled
+	out = post(nil)
+	if len(out.Ping) != 3 || len(out.Ping[itoa(b.ID)].Rounds) != 1 || out.Ping[itoa(none.ID)].Kind != pingKindNone ||
+		count("203.0.113.1:443") != 3 || count("203.0.113.2:443") != 3 {
+		t.Fatalf("all %+v", out)
+	}
+	// two requests while a round is in flight share it
+	clk.add(time.Minute)
+	ch := make(chan struct{})
+	block.Store(&ch)
+	res := make(chan pingOut, 2)
+	for range 2 {
+		go func() {
+			var o pingOut
+			r := e.do("POST", "/api/servers/ping", map[string]any{"ids": []int64{b.ID}})
+			r.json(t, &o)
+			res <- o
+		}()
+	}
+	statusWait(t, "in flight", func() bool {
+		e.srv.ping.mu.Lock()
+		defer e.srv.ping.mu.Unlock()
+		return e.srv.ping.inflight[b.ID] != nil
+	})
+	time.Sleep(50 * time.Millisecond)
+	v := e.srv.ping.views(mustRelays(t, e), nil)[itoa(b.ID)]
+	if !v.Measuring {
+		t.Fatalf("not measuring %+v", v)
+	}
+	close(ch)
+	for range 2 {
+		if o := <-res; len(o.Ping[itoa(b.ID)].Rounds) != 2 || o.Ping[itoa(b.ID)].Measuring {
+			t.Fatalf("shared %+v", o)
+		}
+	}
+	if n := count("203.0.113.2:443"); n != 6 {
+		t.Fatalf("dialled %d times", n)
+	}
+	// manual rounds do not move the schedule; they are stored
+	e.srv.ping.mu.Lock()
+	gotNext := e.srv.ping.next
+	e.srv.ping.mu.Unlock()
+	if !gotNext.Equal(next) {
+		t.Fatalf("schedule moved to %v", gotNext)
+	}
+	statusWait(t, "stored", func() bool {
+		rows, err := e.st.ServerPingRoundsSince(context.Background(), time.Time{})
+		return err == nil && len(rows) == 3 && rows[0].Manual && rows[2].Manual
+	})
+	// the wait is bounded
+	e.srv.ping.manualWait = 50 * time.Millisecond
+	clk.add(time.Minute)
+	ch2 := make(chan struct{})
+	block.Store(&ch2)
+	start := time.Now()
+	if out = post(map[string]any{"ids": []int64{a.ID}}); !out.Ping[itoa(a.ID)].Measuring || time.Since(start) > 2*time.Second {
+		t.Fatalf("bounded wait %+v", out)
+	}
+	close(ch2)
+	statusWait(t, "round done", func() bool {
+		rows, _ := e.st.ServerPingRoundsSince(context.Background(), time.Time{})
+		return len(rows) == 4
+	})
+	e.mustStatus(e.do("POST", "/api/servers/ping", "x"), 400)
+}
+
+func mustRelays(t *testing.T, e *testEnv) []model.Relay {
+	t.Helper()
+	rls, err := e.st.ListRelays(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rls
+}
+
+func TestServerPingSettingsAPI(t *testing.T) {
+	e, _ := newPingEnv(t)
+	var c struct {
+		EveryMin int `json:"everyMin"`
+	}
+	e.mustStatus(e.do("GET", "/api/servers/ping/settings", nil), 200).json(t, &c)
+	if c.EveryMin != 30 {
+		t.Fatalf("default %+v", c)
+	}
+	for _, bad := range []any{map[string]any{"everyMin": 45}, map[string]any{"everyMin": 0}, map[string]any{}} {
+		e.mustStatus(e.do("PUT", "/api/servers/ping/settings", bad), 400)
+	}
+	e.mustStatus(e.do("PUT", "/api/servers/ping/settings", map[string]any{"everyMin": 60}), 200).json(t, &c)
+	if c.EveryMin != 60 {
+		t.Fatalf("put %+v", c)
+	}
+	e.mustStatus(e.do("GET", "/api/servers/ping/settings", nil), 200).json(t, &c)
+	e.srv.ping.mu.Lock()
+	every := e.srv.ping.every
+	e.srv.ping.mu.Unlock()
+	if c.EveryMin != 60 || every != time.Hour {
+		t.Fatalf("stored %+v, monitor %v", c, every)
+	}
+}
+
+// The live topic serverPing: a snapshot on subscribe, then the measuring
+// flag and the result of a round.
+func TestServerPingLiveTopic(t *testing.T) {
+	e, _ := newPingEnv(t)
+	ch := make(chan struct{})
+	e.srv.ping.probe = func(ctx context.Context, _, _ string, _ time.Duration) (time.Duration, error) {
+		<-ch
+		return 15 * time.Millisecond, nil
+	}
+	a := mkPingServer(t, e, "a", "203.0.113.1", nil)
+	c, _, err := e.dialLive(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readFrame(t, c) // hello
+	send(t, c, map[string]any{"op": "sub", "topics": []string{"serverPing"}})
+	var p struct {
+		Ping map[string]serverPingView `json:"ping"`
+	}
+	f := readUntil(t, c, "serverPing")
+	if err := json.Unmarshal(f.Data, &p); err != nil || len(p.Ping) != 1 || p.Ping[itoa(a.ID)].Kind != pingKindInbound {
+		t.Fatalf("snapshot %s", f.Data)
+	}
+	done := make(chan struct{})
+	go func() { e.srv.pingRound(context.Background()); close(done) }()
+	f = readUntil(t, c, "serverPing")
+	_ = json.Unmarshal(f.Data, &p)
+	if v := p.Ping[itoa(a.ID)]; !v.Measuring || len(v.Rounds) != 0 {
+		t.Fatalf("start %s", f.Data)
+	}
+	close(ch)
+	<-done
+	f = readUntil(t, c, "serverPing")
+	_ = json.Unmarshal(f.Data, &p)
+	if v := p.Ping[itoa(a.ID)]; v.Measuring || len(v.Rounds) != 1 || *v.MS != 15 {
+		t.Fatalf("end %s", f.Data)
+	}
+	// an edit shows without a round (RunServerPing checks every tick)
+	runPing(t, e)
+	r, _ := e.st.GetRelay(context.Background(), a.ID)
+	r.Enabled = false
+	if _, err := e.st.UpdateRelay(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		f = readUntil(t, c, "serverPing")
+		p.Ping = nil
+		_ = json.Unmarshal(f.Data, &p)
+		if _, ok := p.Ping[itoa(a.ID)]; !ok {
+			break
+		}
+	}
 }
 
 func TestServerPingConcurrencyAndCancel(t *testing.T) {
@@ -550,8 +828,9 @@ func TestServerPingSkipsAndAPI(t *testing.T) {
 		t.Fatalf("ping keys %v", p)
 	}
 	pa := p[itoa(a.ID)]
-	if string(pa["kind"]) != `"inbound"` || string(pa["port"]) != "443" || string(pa["every"]) != "30" ||
-		string(pa["ms"]) != "null" || string(pa["loss"]) != "null" || string(pa["rounds"]) != "[]" || pa["error"] != nil {
+	if string(pa["kind"]) != `"inbound"` || string(pa["port"]) != "443" || string(pa["every"]) != "1800" || string(pa["window"]) != "86400" ||
+		string(pa["ms"]) != "null" || string(pa["loss"]) != "null" || string(pa["rounds"]) != "[]" || pa["error"] != nil ||
+		pa["nextAt"] != nil || pa["measuring"] != nil {
 		t.Fatalf("server a before a round: %v", pa)
 	}
 	if ps := p[itoa(ssh.ID)]; string(ps["kind"]) != `"ssh"` || string(ps["port"]) != "2222" {
@@ -641,5 +920,44 @@ func TestPingDialSSHIdent(t *testing.T) {
 	ln.Close()
 	if _, err := pingDial(context.Background(), addr, pingKindInbound, 2*time.Second); !pingRefused(err) {
 		t.Fatalf("closed port: %v", err)
+	}
+}
+
+// The schedule stays on its grid: a round seen up to a tick late does not
+// push every later round back (the page puts each round in its slot).
+func TestPingDueNoDrift(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	m := newPingMon()
+	m.now = clk.now
+	m.every = 30 * time.Minute
+	t0 := clk.now()
+	m.next = t0
+	for k := range 100 {
+		// the first tick at or after the booked time, up to 2 s late
+		clk.add(time.Duration(k%3) * 700 * time.Millisecond)
+		at, ok := m.due()
+		if !ok || at.Before(t0.Add(time.Duration(k)*m.every)) {
+			t.Fatalf("round %d: %v %v", k, at, ok)
+		}
+		want := t0.Add(time.Duration(k+1) * m.every)
+		if !m.next.Equal(want) {
+			t.Fatalf("round %d: next %v, want %v", k, m.next, want)
+		}
+		clk.t = want.Add(-time.Second)
+		if _, ok := m.due(); ok {
+			t.Fatalf("round %d early", k)
+		}
+		clk.t = want
+	}
+	// hours late (a suspended machine): one round, then on the grid again
+	clk.t = m.next.Add(2*time.Hour + time.Minute)
+	if _, ok := m.due(); !ok {
+		t.Fatal("overdue round")
+	}
+	if !m.next.After(clk.now()) || m.next.Sub(t0)%m.every != 0 {
+		t.Fatalf("next %v after overdue", m.next)
+	}
+	if _, ok := m.due(); ok {
+		t.Fatal("two rounds for one overdue slot")
 	}
 }

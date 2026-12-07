@@ -2,7 +2,7 @@
 // the filter chips, the cards and the table; number formatting; the 「从家里到这台服务器」 strip.
 // Pure: no Vue, no API calls (unit-tested in tests/probeDashboard.test.ts).
 
-import type { QuotaLevel, Relay, ServerInfo, ServerLiveStatus, ServerPing, ServerPingRound, UsageServerRow } from '../api/types.ts'
+import type { QuotaLevel, Relay, ServerInfo, ServerLiveStatus, ServerPing, ServerPingRound, ServerReportState, UsageServerRow } from '../api/types.ts'
 import type { BarLevel, ProbeBadge, ProbeState } from './serverStatus.ts'
 import type { Currency, ParsedPrice, RemainingResult } from './serverPrice.ts'
 import { daysLeft } from './serverInfo.ts'
@@ -111,10 +111,116 @@ export function pingTone(r: ServerPingRound | null | undefined): PingTone {
   return r.ms >= 150 ? 'warn' : 'ok'
 }
 
-/** the last n rounds, right-aligned (newest at the right), missing slots null */
-export function pingSlots(p: ServerPing | null | undefined, n = 30): (ServerPingRound | null)[] {
-  const rounds = (p?.rounds ?? []).slice(-n)
-  return [...Array.from<null>({ length: n - rounds.length }).fill(null), ...rounds]
+// v0.33: a round every 30 minutes (or every hour), the last 24 hours kept; the strip is one slot per
+// scheduled round over that time, not 「the last N rounds」
+
+/** seconds between scheduled rounds when the backend sends nothing usable */
+export const PING_EVERY_DEFAULT = 1800
+/** seconds of history when the backend sends no window */
+export const PING_WINDOW_DEFAULT = 86400
+/** never more ticks than this (24 h of half hours) */
+export const PING_MAX_SLOTS = 48
+/** a scheduled round recorded up to this much before its time still belongs to its own slot */
+export const PING_SLOT_GRACE_MS = 60_000
+
+/** seconds per slot: the schedule (`every`); an older backend's 30 s rounds get the default half hour */
+export function pingStepSec(p: Pick<ServerPing, 'every'> | null | undefined): number {
+  const e = p?.every
+  return typeof e === 'number' && Number.isFinite(e) && e >= 60 ? e : PING_EVERY_DEFAULT
+}
+
+/** seconds of history shown */
+export function pingWindowSec(p: Pick<ServerPing, 'window'> | null | undefined): number {
+  const w = p?.window
+  return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : PING_WINDOW_DEFAULT
+}
+
+/** 「24 小时」 / 「90 分钟」: the window in words */
+export function pingWindowText(p: Pick<ServerPing, 'window'> | null | undefined): string {
+  const w = pingWindowSec(p)
+  return w % 3600 === 0 ? `${w / 3600} 小时` : `${Math.round(w / 60)} 分钟`
+}
+
+/** 「这半小时」 / 「这一小时」 / 「这 20 分钟」: one slot in words */
+export function pingSlotWord(p: Pick<ServerPing, 'every'> | null | undefined): string {
+  const s = pingStepSec(p)
+  if (s === 1800)
+    return '这半小时'
+  if (s === 3600)
+    return '这一小时'
+  return s % 3600 === 0 ? `这 ${s / 3600} 小时` : `这 ${Math.round(s / 60)} 分钟`
+}
+
+export interface PingSlot {
+  /** the newest round inside the slot; null = nothing measured then (a grey stub) */
+  round: ServerPingRound | null
+  /** rounds inside the slot (manual ones add to the scheduled one) */
+  count: number
+  /** ms: the slot's time span (for the tooltip of an empty slot) */
+  from: number
+  to: number
+}
+
+function ms(iso: string | null | undefined): number {
+  const t = iso ? Date.parse(iso) : Number.NaN
+  return Number.isFinite(t) ? t : Number.NaN
+}
+
+/**
+ * The strip as time slots: `window` / `every` of them (48 half hours, or 24 hours when measured
+ * hourly), the newest at the right ending now. The slots follow the schedule (each scheduled
+ * round starts its own slot; `nextAt` ends the newest one) so a round that ran a few seconds late
+ * does not share a slot with its neighbour; without a usable `nextAt` the newest slot ends now.
+ * Each slot shows its newest round; rounds older than the window are left out, newer than the
+ * newest slot (clock skew) go into it. `last`: only the newest `last` slots (the table).
+ */
+export function pingTimeSlots(p: ServerPing | null | undefined, now: number, last?: number): PingSlot[] {
+  const step = pingStepSec(p) * 1000
+  const n = Math.min(PING_MAX_SLOTS, Math.max(1, Math.round(pingWindowSec(p) * 1000 / step)))
+  const next = ms(p?.nextAt)
+  const anchored = Number.isFinite(next) && next >= now - PING_SLOT_GRACE_MS && next <= now + step + PING_SLOT_GRACE_MS
+  // anchored: the boundaries sit a minute before each scheduled time (the labels say the scheduled time)
+  const end = anchored ? next - PING_SLOT_GRACE_MS : now
+  const shift = anchored ? PING_SLOT_GRACE_MS : 0
+  const start = end - n * step
+  const slots: PingSlot[] = Array.from({ length: n }, (_, i) => ({ round: null, count: 0, from: start + i * step + shift, to: start + (i + 1) * step + shift }))
+  const newest: number[] = Array.from({ length: n }, () => Number.NEGATIVE_INFINITY)
+  const put = (i: number, t: number, r: ServerPingRound) => {
+    const sl = slots[i]!
+    sl.count++
+    if (t >= newest[i]!) {
+      newest[i] = t
+      sl.round = r
+    }
+  }
+  const timed = (p?.rounds ?? []).map(r => ({ r, t: ms(r.at) })).filter(x => Number.isFinite(x.t))
+  // manual rounds (立即测): the slot their time falls in
+  for (const { r, t } of timed) {
+    if (r.manual && t >= start)
+      put(Math.min(n - 1, Math.floor((t - start) / step)), t, r)
+  }
+  // scheduled rounds: the newest by its time, every older one counted back from its newer
+  // neighbour (one slot per interval between them, at least one). A round that started a little
+  // late (or a schedule restarted at another minute) never shares a slot with its neighbour, and
+  // lateness does not add up over 24 h into a false 「没有数据」 gap.
+  const sched = timed.filter(x => !x.r.manual).sort((a, b) => b.t - a.t)
+  let i = -1
+  let prev = Number.NaN
+  for (const { r, t } of sched) {
+    if (i < 0) {
+      if (t < start)
+        break
+      i = Math.min(n - 1, Math.floor((t - start) / step))
+    }
+    else {
+      i -= Math.max(1, Math.round((prev - t) / step))
+      if (i < 0)
+        break
+    }
+    prev = t
+    put(i, t, r)
+  }
+  return typeof last === 'number' && last > 0 && last < n ? slots.slice(-last) : slots
 }
 
 /** the round was not measured (sent 0, kind via: no connection to the relay, forwarding not allowed) */
@@ -140,23 +246,42 @@ export function pingTickHeight(r: ServerPingRound | null | undefined, max = 18):
   return lo + (max - lo) * Math.min(1, Math.max(0, (r.ms ?? 0) / 300))
 }
 
-function hms(iso: string): string {
-  const d = new Date(iso)
+/** 「10:30」 (local time) */
+export function pingHm(t: number | string): string {
+  const d = new Date(t)
   if (Number.isNaN(d.getTime()))
     return ''
   const p = (n: number) => String(n).padStart(2, '0')
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+  return `${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+function dayIndex(d: Date): number {
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000)
+}
+
+/** 「10:30」 today, 「昨天 23:30」 yesterday, 「12月3日 10:30」 before (local time) */
+export function pingWhen(t: number | string, now: number): string {
+  const d = new Date(t)
+  if (Number.isNaN(d.getTime()))
+    return ''
+  const hm = pingHm(d.getTime())
+  const days = dayIndex(new Date(now)) - dayIndex(d)
+  if (days <= 0)
+    return hm
+  if (days === 1)
+    return `昨天 ${hm}`
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
 }
 
 /**
- * tooltip of one tick: 「10:00:00 · 58 ms · 丢包 0/3」; through a relay (kind via) also
- * 「家里到中转 160 ms · 中转到出口 211 ms」 (the second is the total minus the first); a skipped
- * round 「10:00:00 · 没测 · <why>」
+ * tooltip of one round: 「10:00 · 58 ms · 丢包 0/3」 (「昨天 23:30」 before today, 「手动测」 after
+ * the time for a 立即测 round); through a relay (kind via) also 「家里到中转 160 ms · 中转到出口
+ * 211 ms」 (the second is the total minus the first); a skipped round 「10:00 · 没测 · <why>」
  */
-export function pingTickText(r: ServerPingRound | null | undefined): string {
+export function pingTickText(r: ServerPingRound | null | undefined, now: number = Date.now()): string {
   if (!r)
     return '没有数据'
-  const parts = [hms(r.at)]
+  const parts = [pingWhen(r.at, now), r.manual ? '手动测' : '']
   if (pingSkipped(r)) {
     parts.push('没测', r.error ?? '')
     return parts.filter(Boolean).join(' · ')
@@ -181,6 +306,46 @@ export function pingTickText(r: ServerPingRound | null | undefined): string {
     else parts.push(`丢包 ${r.lost}/${r.sent}`)
   }
   return parts.filter(Boolean).join(' · ')
+}
+
+/**
+ * tooltip of one slot: its newest round (pingTickText) and, when more than one round fell into it,
+ * 「这半小时测了 3 次，显示最后一次」; an empty slot 「10:00–10:30 · 没有数据」
+ */
+export function pingSlotText(sl: PingSlot | null | undefined, p: Pick<ServerPing, 'every'> | null | undefined, now: number = Date.now()): string {
+  if (!sl)
+    return '没有数据'
+  if (!sl.round)
+    return `${pingWhen(sl.from, now)}–${pingHm(sl.to)} · 没有数据`
+  const t = pingTickText(sl.round, now)
+  return sl.count > 1 ? `${t} · ${pingSlotWord(p)}测了 ${sl.count} 次，显示最后一次` : t
+}
+
+/** 「每 30 分钟」 / 「每 1 小时」 */
+export function pingEveryText(p: Pick<ServerPing, 'every'> | null | undefined): string {
+  const s = pingStepSec(p)
+  return s % 3600 === 0 ? `每 ${s / 3600} 小时` : `每 ${Math.round(s / 60)} 分钟`
+}
+
+/**
+ * how and when the strip is measured (the help of the strip and of the 我的服务器 page):
+ * 「每 30 分钟测一轮（可改成每 1 小时），后台一直在测，不用开着这个页面；保留最近 24 小时；点「立即测」会马上多测一次」
+ */
+export function pingScheduleText(p: Pick<ServerPing, 'every' | 'window'> | null | undefined): string {
+  const other = pingStepSec(p) >= 3600 ? '每 30 分钟' : '每 1 小时'
+  return `${pingEveryText(p)}测一轮（可改成${other}），后台一直在测，不用开着这个页面；保留最近 ${pingWindowText(p)}；点「立即测」会马上多测一次`
+}
+
+/** 「下次 10:30」: the next scheduled round ('' when unknown) */
+export function pingNextText(p: Pick<ServerPing, 'nextAt'> | null | undefined): string {
+  const t = ms(p?.nextAt)
+  return Number.isFinite(t) ? `下次 ${pingHm(t)}` : ''
+}
+
+/** no round yet: 「等第一轮（10:30）」 (the time of the first scheduled round when known) */
+export function pingWaitText(p: Pick<ServerPing, 'nextAt'> | null | undefined): string {
+  const t = ms(p?.nextAt)
+  return Number.isFinite(t) ? `等第一轮（${pingHm(t)}）` : '等第一轮'
 }
 
 /** 「12.5%」 / 「0%」 */
@@ -213,6 +378,27 @@ export function pingViaName(p: Pick<ServerPing, 'viaRelayName'>): string {
   return p.viaRelayName?.trim() || '中转'
 }
 
+/**
+ * v0.33 the strip's help for kind via. `name`: the 主中转; `what`: 「的 TCP 443」 or ''; `schedule`:
+ * pingScheduleText. The 主中转's 上报程序 dials this server (report 'ok'); without 状态上报
+ * ('none' / 'off' / 'waiting') the panel can only borrow an SSH connection to it that happens to be open.
+ * Unknown (an older backend, the relay has no live entry): the 上报程序 way, with one line on the fallback.
+ */
+export function pingViaHelp(name: string, what: string, schedule: string, report?: ServerReportState): string {
+  const path = `这台的节点经主中转「${name}」连接，所以延迟也按这条路测：家里 → ${name} → 这台。`
+  const tail = '鼠标停在竖条上（手机上点一下竖条）能看到每一轮的数字。'
+  if (report === 'none' || report === 'off' || report === 'waiting') {
+    const why = report === 'none'
+      ? `「${name}」还没装状态上报程序（重新部署「${name}」一次就会装上）`
+      : report === 'off'
+        ? `「${name}」还没装状态上报程序（先在「系统设置」里填好 https 的订阅地址，再重新部署「${name}」一次就会装上）`
+        : `「${name}」上的上报程序连不上订阅地址`
+    return `${path}${why}，所以现在只能在面板和「${name}」之间正好登录着 SSH 连接时（比如有人开着这个页面），借用这条连接（不另外登录）让它去连这台服务器${what}，每轮最多 3 次，超时一次就停；没有这条连接的那一轮跳过，不算丢包。${schedule}。数字是全程；「家里到中转」用 SSH 心跳单独测，「中转到出口」是两者之差。${tail}`
+  }
+  const fallback = report ? '' : `「${name}」还没装状态上报程序时，只能借用面板和它之间正好登录着的 SSH 连接去测。`
+  return `${path}「${name}」上的上报程序去连这台服务器${what}（只建立连接，不发数据），每轮最多 3 次；面板自己直接连「${name}」的中转端口，测「家里到中转」。${schedule}。数字是两段相加（填的是域名时，还包括「${name}」解析域名的时间）。${fallback}${tail}`
+}
+
 /** the strip's header: 「经 搬瓦工美国加州 · TCP 26727」 for kind via, else pingPortLabel */
 export function pingPathLabel(p: Pick<ServerPing, 'kind' | 'port' | 'viaRelayName'>): string {
   const port = pingPortLabel(p)
@@ -227,11 +413,80 @@ export function pingAria(p: ServerPing): string {
   if (p.kind === 'none')
     return `${what}：${p.error || '没有可以测的端口'}`
   if (!p.rounds.length)
-    return `${what}：测量中`
+    return `${what}：${p.measuring ? '测量中' : pingWaitText(p)}`
   if (pingSkipped(p.rounds.at(-1)))
     return `${what}：最近一轮没测${p.error ? `（${p.error}）` : ''}`
   const now = p.ms === null ? '无应答' : `${p.ms} 毫秒`
-  return `${what}：现在 ${now}，最近 15 分钟丢包 ${lossText(p.loss)}`
+  return `${what}：最近一轮 ${now}，最近 ${pingWindowText(p)}丢包 ${lossText(p.loss)}`
+}
+
+/** the answer of a 「立即测」 (POST /api/servers/ping) and when it arrived */
+export interface PingPatch {
+  at: number
+  ping: Record<string, ServerPing>
+}
+
+/**
+ * v0.33: the latency the page shows: the `serverPing` live topic, with the answer of a 「立即测」
+ * laid over it for the servers it names until a newer push arrives (`pushedAt` = when the topic's
+ * value arrived), so the new round shows the moment the request returns.
+ */
+export function pingView(pushed: Record<string, ServerPing> | null | undefined, patch: PingPatch | null | undefined, pushedAt: number): Map<number, ServerPing> {
+  const out = new Map(Object.entries(pushed ?? {}).map(([id, v]) => [Number(id), v]))
+  if (patch && patch.at > pushedAt) {
+    for (const [id, v] of Object.entries(patch.ping ?? {}))
+      out.set(Number(id), v)
+  }
+  return out
+}
+
+/** how far before the 「立即测」 request a round may have started and still be its answer (a server measured less than 10 s ago is not dialled again) */
+export const PING_NOW_FRESH_MS = 20_000
+
+export interface PingNowNote {
+  level: 'success' | 'warning' | 'info'
+  text: string
+}
+
+/**
+ * v0.33: what to say after 「立即测」 (`ids` = one server) or 「全部测一次」 (`ids` undefined), from
+ * the answer of POST /api/servers/ping. The backend stops waiting after 30 s and then answers
+ * with servers still `measuring`; a skipped round (sent 0) says why; a round older than the
+ * request is not 「测完了」. null: nothing to say (the server cannot be measured).
+ */
+export function pingNowNote(ping: Record<string, ServerPing> | null | undefined, ids: number[] | undefined, sentAt: number): PingNowNote | null {
+  const still = '还在测，结果出来会自动显示'
+  const list = ids ? ids.map(id => ping?.[String(id)]).filter((x): x is ServerPing => !!x) : Object.values(ping ?? {})
+  if (!ids || ids.length !== 1) {
+    const n = list.filter(p => p.measuring).length
+    if (n)
+      return { level: 'info', text: list.length > 1 ? `有 ${n} 台${still}` : still }
+    return { level: 'success', text: ids ? '测完了' : '全部测完了' }
+  }
+  const p = list[0]
+  if (!p || p.kind === 'none')
+    return null
+  if (p.measuring)
+    return { level: 'info', text: still }
+  const last = p.rounds.at(-1)
+  const t = last ? Date.parse(last.at) : Number.NaN
+  if (!last || !Number.isFinite(t) || t < sentAt - PING_NOW_FRESH_MS)
+    return { level: 'info', text: '这次没测出新结果，下一轮会自动显示' }
+  if (pingSkipped(last))
+    return { level: 'warning', text: `这一轮没测成：${last.error || p.error || '原因不明'}` }
+  if (pingAllLost(last))
+    return { level: 'warning', text: '测完了：没有应答' }
+  return { level: 'success', text: `测完了：${last.ms} ms` }
+}
+
+/** v0.33: the interval (minutes) the pushed latency says the rounds run at; null = none / not 30 or 60 */
+export function pingEveryMinOf(ping: Record<string, ServerPing> | null | undefined): number | null {
+  for (const p of Object.values(ping ?? {})) {
+    const m = typeof p.every === 'number' ? p.every / 60 : Number.NaN
+    if (m === 30 || m === 60)
+      return m
+  }
+  return null
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +504,8 @@ export interface ServerRowModel {
   remaining: RemainingResult | null
   daysLeft: number | null
   fav: boolean
+  /** v0.33 kind via: the 主中转's 状态上报 (the strip's help) */
+  viaReport?: ServerReportState
 }
 
 export interface RowInput {
@@ -259,6 +516,8 @@ export interface RowInput {
   ping?: ServerPing
   fav: boolean
   today?: Date
+  /** v0.33 the live entries of every server: the 主中转's 状态上报 is read from it */
+  liveOf?: (id: number) => ServerLiveStatus | undefined
 }
 
 export function buildRow(server: Relay, i: RowInput): ServerRowModel {
@@ -274,6 +533,7 @@ export function buildRow(server: Relay, i: RowInput): ServerRowModel {
     remaining: remainingValue(server.info, i.today),
     daysLeft: daysLeft(server.info?.expiresAt, i.today),
     fav: i.fav,
+    viaReport: i.ping?.kind === 'via' && i.ping.viaRelayId ? i.liveOf?.(i.ping.viaRelayId)?.report : undefined,
   }
 }
 
