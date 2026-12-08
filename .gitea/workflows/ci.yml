@@ -49,17 +49,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Node first, then pnpm: the pnpm of web/package.json (packageManager) must come
+      # first on PATH. The runner's shared tool cache may hold a Node whose bin has
+      # corepack shims (another project ran `corepack enable` in it); behind them
+      # setup-node's own pnpm cache asked a different pnpm for the store path and
+      # then failed the job saving a directory that did not exist.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Set up pnpm
         uses: pnpm/action-setup@v4  # version from web/package.json packageManager
         with:
           package_json_file: web/package.json
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - name: pnpm store path
+        id: pnpm-store
+        run: |
+          pnpm --version
+          echo "dir=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: pnpm cache
+        uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+          path: ${{ steps.pnpm-store.outputs.dir }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
 
       - name: Install
         run: pnpm install --frozen-lockfile
