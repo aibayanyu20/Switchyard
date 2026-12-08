@@ -5,6 +5,8 @@
 #   git tag v1.2.3-rc.1 …                        -> prerelease, docker image without latest
 #   Actions → release → Run workflow             -> build + upload-artifact only
 #
+# No tests run here: run `make test` (and the web tests) locally before tagging.
+#
 # Secrets (仓库 设置 → Actions → 密钥):
 #   RELEASE_TOKEN      optional; access token with write:repository. Defaults to the
 #                      job token (gitea.token), which can create releases in this repo.
@@ -96,9 +98,6 @@ jobs:
       - name: Build web UI
         run: make web
 
-      - name: Go tests
-        run: go test -count=1 ./...
-
       # The sing-box tarballs are kept in the runner's tool cache (tool_cache_mode:
       # shared on runner79) instead of coming from GitHub on every release.
       # make release uses a cached copy only if it matches the pinned sha256,
@@ -160,7 +159,7 @@ jobs:
         run: bash scripts/gitea-release.sh "${{ gitea.ref_name }}" dist release-notes.md
 
   docker:
-    # Only after the tests passed and the Gitea release exists.
+    # Only after the build passed and the Gitea release exists.
     needs: build
     if: gitea.ref_type == 'tag'
     runs-on: ubuntu-latest

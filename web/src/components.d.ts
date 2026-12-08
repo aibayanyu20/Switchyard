@@ -24,7 +24,6 @@ declare module 'vue' {
     ADatePicker: typeof import('antdv-next')['DatePicker']
     ADescriptions: typeof import('antdv-next')['Descriptions']
     ADescriptionsItem: typeof import('antdv-next')['DescriptionsItem']
-    ADivider: typeof import('antdv-next')['Divider']
     ADrawer: typeof import('antdv-next')['Drawer']
     ADropdown: typeof import('antdv-next')['Dropdown']
     AEmpty: typeof import('antdv-next')['Empty']
