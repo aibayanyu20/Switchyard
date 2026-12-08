@@ -557,7 +557,7 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 
 ## 发布
 
-发布由 Gitea Actions 完成（`.gitea/workflows/`）：
+发布由 Gitea Actions 完成（`.gitea/workflows/`）。所有任务都是 `runs-on: ubuntu-24.04`，runner 需要把这个标签映射到自带 docker CLI 和 buildx 的镜像，比如 `ubuntu-24.04:docker://gitea/runner-images:ubuntu-24.04`（Go 由 `setup-go` 安装）：
 
 - `ci.yml`：推送到 `main` 和每个 PR 时运行 Go `vet` + `test`、前端 `typecheck` + `test` + `build`，以及 `install.sh` 的 ShellCheck。
 - `release.yml`：推送 `v*.*.*` 标签时，构建一次前端 → `make release` 交叉编译 linux/amd64 + linux/arm64 → 上传构建产物 → 创建 Gitea Release 并上传 `switchyard_<版本>_linux_<架构>.tar.gz` 和 `checksums.txt`（Release 已存在时复用并替换同名附件，可重复运行）。标签带 `-`（如 `v0.4.0-rc.1`）发布为预发布版本，`install.sh` 默认的“最新版”不会选到它。手动 *Run workflow* 只构建并上传产物，不发布。发布流程不跑测试：打标签前先在本地跑通 `make test` 和前端测试。

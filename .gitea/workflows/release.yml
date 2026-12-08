@@ -29,7 +29,7 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # gitea/runner-images:ubuntu-24.04 on runner79 (see ci.yml)
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -162,7 +162,7 @@ jobs:
     # Only after the build passed and the Gitea release exists.
     needs: build
     if: gitea.ref_type == 'tag'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # gitea/runner-images:ubuntu-24.04 on runner79 (see ci.yml)
     steps:
       - name: Check registry credentials
         id: check
@@ -180,24 +180,13 @@ jobs:
         if: steps.check.outputs.enabled == 'true'
         uses: actions/checkout@v4
 
-      # The job image (node:16-bullseye) has no docker CLI; only the host's
-      # /var/run/docker.sock is mounted.
-      # Kept in the runner's tool cache, downloaded once.
-      - name: Install Docker CLI
+      # The job image ships the docker CLI and buildx; they talk to the runner
+      # host's daemon through the docker.sock the runner mounts into the job.
+      - name: Docker
         if: steps.check.outputs.enabled == 'true'
         run: |
-          if ! command -v docker >/dev/null; then
-            dir="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/docker-cli/27.5.1/$(uname -m)"
-            if [ ! -x "$dir/docker" ]; then
-              mkdir -p "$(dirname "$dir")"
-              tmp="$(mktemp -d "$(dirname "$dir")/.dl.XXXXXX")"
-              curl -fsSL "https://download.docker.com/linux/static/stable/$(uname -m)/docker-27.5.1.tgz" \
-                | tar -xz -C "$tmp" --strip-components=1 docker/docker
-              rm -rf "$dir" && mv "$tmp" "$dir"
-            fi
-            ln -sf "$dir/docker" /usr/local/bin/docker
-          fi
           docker version
+          docker buildx version
 
       - name: Image tags
         if: steps.check.outputs.enabled == 'true'

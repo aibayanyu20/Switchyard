@@ -1,6 +1,10 @@
 # CI: Go vet + test, web typecheck + test + build.
 # Runs on pushes to main and on pull requests. Tests that need the sing-box
 # binary skip themselves when it is not installed.
+#
+# ubuntu-24.04 is runner79's label for gitea/runner-images:ubuntu-24.04 (Ubuntu
+# with docker/buildx, Node and Python; no Go). ubuntu-latest there is still the
+# shared node:16-bullseye image other repositories use.
 name: ci
 
 on:
@@ -10,7 +14,7 @@ on:
 
 jobs:
   go:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,7 +45,7 @@ jobs:
         run: go test -count=1 ./...
 
   web:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: web
@@ -90,7 +94,7 @@ jobs:
         run: pnpm build
 
   install-script:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -98,19 +102,18 @@ jobs:
       - name: Syntax check
         run: bash -n install.sh && sh -n scripts/docker-entrypoint.sh
 
-      # Kept in the runner's tool cache (tool_cache_mode: shared on runner79), so
-      # it is downloaded once, not on every run.
+      # A pinned ShellCheck (not whatever the job image may ship), kept in the
+      # runner's tool cache (tool_cache_mode: shared on runner79), so it is
+      # downloaded once, not on every run.
       - name: ShellCheck
         run: |
-          if ! command -v shellcheck >/dev/null; then
-            dir="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/shellcheck/v0.10.0/$(uname -m)"
-            if [ ! -x "$dir/shellcheck" ]; then
-              mkdir -p "$(dirname "$dir")"
-              tmp="$(mktemp -d "$(dirname "$dir")/.dl.XXXXXX")"
-              curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.$(uname -m).tar.xz" \
-                | tar -xJ -C "$tmp" --strip-components=1
-              rm -rf "$dir" && mv "$tmp" "$dir"
-            fi
-            export PATH="$dir:$PATH"
+          dir="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/shellcheck/v0.10.0/$(uname -m)"
+          if [ ! -x "$dir/shellcheck" ]; then
+            mkdir -p "$(dirname "$dir")"
+            tmp="$(mktemp -d "$(dirname "$dir")/.dl.XXXXXX")"
+            curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.$(uname -m).tar.xz" \
+              | tar -xJ -C "$tmp" --strip-components=1
+            rm -rf "$dir" && mv "$tmp" "$dir"
           fi
-          shellcheck install.sh scripts/*.sh
+          "$dir/shellcheck" --version | sed -n 2p
+          "$dir/shellcheck" install.sh scripts/*.sh
