@@ -64,6 +64,7 @@ const (
 	KindGWDNSFallback      = "gateway_dns_fallback"
 	KindDNSDirectPlain     = "dns_direct_plaintext"
 	KindDNSNodeHostname    = "dns_node_hostname"
+	KindGWLocalDNSPublic   = "dns_gw_local_public" // v0.34 本地解析 points at a non-LAN IPv4
 )
 
 // Setting actions (POST /api/config-check/apply).

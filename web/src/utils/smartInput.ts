@@ -140,7 +140,7 @@ export function isDomain(s: string): boolean {
 }
 
 /** Converts a Unicode host (例子.中国) to punycode via the URL parser; ASCII passes through. */
-function toAsciiHost(s: string): string | null {
+export function toAsciiHost(s: string): string | null {
   // eslint-disable-next-line no-control-regex
   if (/^[\x00-\x7F]*$/.test(s))
     return s

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -592,6 +593,9 @@ func gatewayFindings(in *Input) []Finding {
 			Detail: "sing-box 重启或升级的那几秒，旁路由设备会直接上网，真实 IP 和 DNS 都会暴露。",
 			Fix:    "在旁路由设置里打开「断网保护」。"})
 	}
+	if f, ok := localDNSPublicFinding(g.LocalDNS); ok {
+		add(f)
+	}
 	if !in.Gateway.Active {
 		add(Finding{Kind: KindGWDNSFallback, Severity: Info,
 			Title:  "旁路由开着但没在运行，DNS 由本地直接解析",
@@ -606,6 +610,40 @@ func gatewayFindings(in *Input) []Finding {
 			Category: CatDNS})
 	}
 	return out
+}
+
+// cgnat is 100.64.0.0/10 (Tailscale and other CGNAT-range LANs).
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// localDNSPublicFinding (v0.34) is the aggregate dns_gw_local_public warning
+// over the 本地解析 records with an IPv4 that is not a LAN address (RFC 1918
+// or 100.64/10): the user probably typed the public IP. At most 5 listed.
+func localDNSPublicFinding(recs []model.LocalDNSRecord) (Finding, bool) {
+	var items []string
+	for _, r := range recs {
+		var pub []string
+		for _, s := range r.IPs {
+			a, err := netip.ParseAddr(s)
+			if err != nil || !a.Is4() || a.IsPrivate() || cgnat.Contains(a) {
+				continue
+			}
+			pub = append(pub, a.String())
+		}
+		if len(pub) > 0 {
+			items = append(items, fmt.Sprintf("「%s」指向的 %s", r.Domain, strings.Join(pub, "、")))
+		}
+	}
+	if len(items) == 0 {
+		return Finding{}, false
+	}
+	detail := strings.Join(head(items, 5), "、") + " 不是局域网地址。"
+	if len(items) > 5 {
+		detail = strings.Join(head(items, 5), "、") + fmt.Sprintf(" 等 %d 条不是局域网地址。", len(items))
+	}
+	return Finding{Kind: KindGWLocalDNSPublic, Severity: Warn,
+		Title:  "本地解析指向了外网地址",
+		Detail: detail,
+		Fix:    "如果那台机器在局域网里，改成它的内网 IP（通常 192.168.、10. 或 172.16–31. 开头）；故意的可以忽略。"}, true
 }
 
 // nodeHostnameFinding is the aggregate dns_node_hostname note over the

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"switchyard/internal/configcheck"
@@ -86,9 +87,20 @@ func TestConfigCheckEndpoints(t *testing.T) {
 	if c.Apply != nil {
 		t.Fatal("a profile needs no apply")
 	}
+	// v0.34: the one-click fix re-validates the stored gateway settings and
+	// must keep the 本地解析 records exactly.
+	recs := []model.LocalDNSRecord{{Domain: "git.lingyu.org.cn", IPs: []string{"10.10.10.107"}, Note: "Gitea"},
+		{Domain: "*.home.example.com", IPs: []string{"192.168.1.20", "192.168.1.21"}, Note: ""}}
+	st0, _ := e.st.GetSettings(ctx)
+	st0.Gateway.LocalDNS = recs
+	if err := e.st.SaveSettings(ctx, st0); err != nil {
+		t.Fatal(err)
+	}
 	e.mustStatus(e.do("POST", "/api/config-check/apply", map[string]any{"action": "gateway.dnsIPv4Only"}), 200).json(t, &c)
 	if st, _ := e.st.GetSettings(ctx); !st.Gateway.DNSIPv4Only {
 		t.Fatal("gateway setting not saved")
+	} else if !reflect.DeepEqual(st.Gateway.LocalDNS, recs) {
+		t.Fatalf("local dns records changed: %+v", st.Gateway.LocalDNS)
 	}
 	if c.Apply == nil {
 		t.Fatal("gateway setting applies the config")

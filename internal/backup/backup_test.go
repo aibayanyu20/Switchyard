@@ -139,6 +139,7 @@ func newInstance(t *testing.T, host, admin string) *instance {
 	set.TrustedProxies = []string{"127.0.0.1"}
 	set.Gateway.LANInterface = "eth-" + host
 	set.Gateway.Enabled = true
+	set.Gateway.LocalDNS = []model.LocalDNSRecord{{Domain: "git." + host, IPs: []string{"10.10.10.107"}, Note: host}}
 	set.Upgrade.AutoUpgrade = host == "b.example"
 	set.LogLevel = "info-" + host
 	if err := st.SaveSettings(ctx, set); err != nil {
@@ -385,6 +386,10 @@ func TestStageAndApply(t *testing.T) {
 			}
 			if set.LogLevel != "info-a.example" {
 				t.Fatalf("other settings come from the backup: %q", set.LogLevel)
+			}
+			// v0.34 本地解析 records come from the backup even with keepLocal.
+			if ld := set.Gateway.LocalDNS; len(ld) != 1 || ld[0].Domain != "git.a.example" || ld[0].Note != "a.example" {
+				t.Fatalf("keep=%v: local DNS records %+v, want the backup's", keep, ld)
 			}
 			if s, _ := b.st.ClashSecret(ctx); s != secretB {
 				t.Fatal("clash secret of this machine not kept")

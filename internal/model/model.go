@@ -1067,6 +1067,12 @@ type GatewaySettings struct {
 	// addresses only (sing-box strategy ipv4_only on the tun DNS), so a
 	// dual-stack client cannot bypass the gateway over native IPv6.
 	DNSIPv4Only bool `json:"dnsIpv4Only"`
+	// LocalDNS (v0.34 本地解析): names the gateway DNS answers itself with
+	// LAN IPs for captured clients (in-tun, and in-dns-fallback while the
+	// tun cannot run), before every other DNS rule. Canonical (see
+	// NormalizeLocalDNS); [] = none, never nil after FillGatewayDefaults.
+	// Never applied to in-proxy users. A PUT without the key keeps it.
+	LocalDNS []LocalDNSRecord `json:"localDns"`
 }
 
 // KillSwitchOn reports the effective 断网保护 switch (nil = on).
@@ -1083,11 +1089,12 @@ func DefaultGatewaySettings() GatewaySettings {
 		RemoteDNS:       GatewayDefaultRemoteNS,
 		TunAddress:      GatewayDefaultTunAddr,
 		KillSwitch:      new(true),
+		LocalDNS:        []LocalDNSRecord{},
 	}
 }
 
 // FillGatewayDefaults sets every zero field of g from DefaultGatewaySettings
-// (LANCIDRs nil → []).
+// (LANCIDRs / LocalDNS / a record's IPs nil → []).
 func FillGatewayDefaults(g *GatewaySettings) {
 	def := DefaultGatewaySettings()
 	if g.LANCIDRs == nil {
@@ -1107,6 +1114,21 @@ func FillGatewayDefaults(g *GatewaySettings) {
 	}
 	if g.KillSwitch == nil {
 		g.KillSwitch = def.KillSwitch
+	}
+	if g.LocalDNS == nil {
+		g.LocalDNS = []LocalDNSRecord{}
+	}
+	for i, r := range g.LocalDNS {
+		if r.IPs == nil {
+			// Copy first: g is often a copy sharing the caller's array.
+			g.LocalDNS = slices.Clone(g.LocalDNS)
+			for j := i; j < len(g.LocalDNS); j++ {
+				if g.LocalDNS[j].IPs == nil {
+					g.LocalDNS[j].IPs = []string{}
+				}
+			}
+			break
+		}
 	}
 }
 

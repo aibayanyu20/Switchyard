@@ -104,6 +104,10 @@ type sbDNSRule struct {
 	// Rcode of a predefined answer (v0.19 dnsIPv4Only: "NOERROR" with no
 	// answers = no AAAA record).
 	Rcode string `json:"rcode,omitempty"`
+	// Answer of a predefined rule (v0.34 本地解析): zone-file RRs, e.g.
+	// "*. 120 IN A 10.0.0.7" (sing-box rewrites the "*." owner to the
+	// question name).
+	Answer []string `json:"answer,omitempty"`
 }
 
 type sbDNSServer struct {
@@ -266,6 +270,21 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 	// v0.16 failover selectors, recorded as the routes are built.
 	groups := failoverGroups{}
 	split := newUserSets(in)
+	// v0.34 本地解析: the emitters below get the canonical list. Problems
+	// fail only the tun config (apply then falls back without it); the DNS
+	// fallback config is the fallback itself, so there a stored record that
+	// does not validate (a backup from a newer version, say) is left out
+	// instead of failing proxy mode too. Saved settings are validated with
+	// the same rules on PUT.
+	if gwActive || in.Gateway.DNSFallback != "" {
+		recs, problems := model.NormalizeLocalDNS(in.Settings.Gateway.LocalDNS)
+		if gwActive {
+			for _, p := range problems {
+				v.add("旁路由: %s", p)
+			}
+		}
+		in.Settings.Gateway.LocalDNS = recs
+	}
 	var gw *gatewayPlan
 	if gwActive {
 		gw = planGateway(v, in, emittedByID, nodesByID, split, groups)
@@ -495,6 +514,9 @@ func compileFull(in Input) ([]byte, []FailoverGroup, error) {
 			cfg.Inbounds = append(cfg.Inbounds, sbInbound{Type: "direct", Tag: GatewayDNSFallbackTag,
 				Listen: a.Unmap().String(), ListenPort: 53})
 			cfg.Route.Rules = append([]sbRule{{Inbound: []string{GatewayDNSFallbackTag}, Action: "hijack-dns"}}, cfg.Route.Rules...)
+			// v0.34 本地解析: LAN clients keep their local names while the
+			// tun is down (this branch has no other DNS rules).
+			cfg.DNS.Rules = localDNSRules(in.Settings.Gateway.LocalDNS, GatewayDNSFallbackTag)
 		}
 	}
 

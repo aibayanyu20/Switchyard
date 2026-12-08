@@ -490,6 +490,7 @@ FORWARD rules match it), IPv6 tun address `fdfe:dcba:9876::1/126`, MTU 9000.
 | `unknownOutbound` | OutboundRef | `"direct"` | fallback for unknown clients under `allow`; a node ref blocks deleting that node |
 | `remoteDns` | string | `"tcp://1.1.1.1"` | resolver used **through a node** for queries whose domain is routed to that node (anti-pollution). `1.1.1.1` (= tcp), `tcp://`, `tls://`, `https://…`; `udp://` rejected |
 | `tunAddress` | string | `"198.18.0.1/30"` | IPv4 prefix of `sy-tun0`, bits 24–30; not 172.19/30 because Docker uses 172.17–31 |
+| `localDns` | [LocalDnsRecord] | `[]` | (v0.34) names the gateway DNS answers itself with LAN IPs for captured clients; always present in a GET; see 本地解析 below |
 
 DNS hijack and sniffing are always on for captured traffic (not settings —
 turning them off would silently break every domain rule).
@@ -503,17 +504,23 @@ must not clobber a concurrent gateway change).
 | Method & path | Body | Response |
 |---|---|---|
 | `GET /api/gateway/settings` | – | `{"settings": GatewaySettings}` |
-| `PUT /api/gateway/settings` | `GatewaySettings` (whole object; missing/empty fields → defaults) | `{"settings", "preflight": GatewayPreflight, "apply"}` |
+| `PUT /api/gateway/settings` | `GatewaySettings` (whole object; missing/empty fields → defaults, **except** a missing / `null` `localDns` keeps the stored records; `[]` clears them) | `{"settings", "preflight": GatewayPreflight, "apply"}` |
 
 Validation (400 `problems`, prefix `旁路由: `): `lanInterface` "" or
 `^[A-Za-z0-9_.:@-]{1,15}$`; `lanCidrs` ≤ 32 entries, each a valid prefix
 (canonicalised to masked form, deduped; IPv4 bits ≥ 8, IPv6 bits ≥ 32);
 `unknownPolicy` in {allow, block}; `unknownOutbound` valid and existing;
 `remoteDns` parseable as above; `tunAddress` IPv4 prefix 24–30 bits, not
-overlapping `lanCidrs` (configured or detected) or any device `sourceIps`.
+overlapping `lanCidrs` (configured or detected) or any device `sourceIps`;
+`localDns` ≤ 200 records, each a valid exact name or `*.example.com` (≥ 2
+labels, not `.local`, not an IP), 1–4 plain IPv4 addresses (no CIDR, no
+unspecified / loopback / multicast / link-local, IPv6 not yet supported), a
+note ≤ 200 characters without line breaks, no name twice (record problems
+are reported even when `tunAddress` is invalid).
 Saving `enabled:true` while preflight fails is **allowed** (200): the setting
 is stored, the config is applied without tun and `apply.gateway` explains.
-Apply reason: `开启旁路由` / `关闭旁路由` / `修改旁路由设置`.
+Apply reason: `开启旁路由` / `关闭旁路由` / `修改旁路由设置` / `修改本地解析`
+(v0.34: only `localDns` changed).
 
 Compiler-side validation (on every compile, active or not): when gateway is
 **active**, any emitted node outbound containing `routing_mark` is a problem
@@ -701,13 +708,79 @@ MAC, one global rule `example.org → node-3`, policy allow → direct):
 
 `GatewaySettings.dnsIpv4Only` (boolean, default `false`; absent in a PUT =
 `false`), saved with `PUT /api/gateway/settings` like the other fields.
-When on and the tun is active, the first DNS rule answers every AAAA query
-from the tun with an empty answer:
+When on and the tun is active, the first DNS rule after the 本地解析 records
+(v0.34) answers every AAAA query from the tun with an empty answer:
 `{"inbound":["in-tun"],"query_type":["AAAA"],"action":"predefined","rcode":"NOERROR"}`
 (sing-box 1.12+). Captured dual-stack clients then only get IPv4 addresses
 and cannot reach proxied sites over native IPv6 around the gateway
 (preflight `ipv6_leak` warns about such networks). It does not stop a
 client that has its own IPv6 DNS from the main router.
+
+### 本地解析 / localDns (v0.34)
+
+`GatewaySettings.localDns`: up to 200 records
+
+```jsonc
+{"domain": "git.example.com", "ips": ["10.10.10.107"], "note": "Gitea"}
+```
+
+- `domain`: an exact name (`git.example.com`) or `*.example.com` = every
+  subdomain at any depth, **not** `example.com` itself (add a second record
+  for it). Stored lowercase, IDN as punycode, without the trailing dot;
+  `.example.com` and `+.example.com` are accepted as `*.example.com`. At
+  least two labels; `*example.com`, `a.*.b`, `*.com`, an IP and names under
+  `.local` (Apple devices ask mDNS, never this DNS) are rejected.
+- `ips`: 1–4 plain IPv4 addresses, canonical, deduped, in the order given.
+  The field is a list of strings so IPv6 can be added later; an IPv6
+  address is rejected for now, and so are addresses that are never a LAN
+  host (0.0.0.0, 127/8, 169.254/16, 224/4 multicast, 240/4 with
+  255.255.255.255).
+- `note`: optional text, ≤ 200 characters, no line breaks.
+- There is no `enabled` flag: delete a record to turn it off (an unknown
+  key in a PUT is ignored).
+
+A PUT without `localDns` (or with `null`) keeps the stored records; `[]`
+clears them. The response returns the canonical list. `PUT /api/settings`
+never changes them. Backups carry them; a restore takes them from the
+backup even with `keepLocal=1`. An older version drops `localDns` the next
+time it saves the gateway settings (downgrade).
+
+Compiled (whenever the tun is active, and for the `in-dns-fallback`
+listener while the tun cannot run): the **first** DNS rules, before
+`dnsIpv4Only`, devices, rule profiles, global rules and the unknown-client
+layer, scoped only by inbound (registered, disabled and unknown LAN
+clients alike). Exact names come first (stored order), then wildcards with
+the longest suffix first. Per record:
+
+```json
+{"inbound":["in-tun"],"domain":["git.example.com"],"query_type":["A"],"action":"predefined","rcode":"NOERROR","answer":["*. 120 IN A 10.10.10.107"]},
+{"inbound":["in-tun"],"domain":["git.example.com"],"query_type":["AAAA","HTTPS","SVCB"],"action":"predefined","rcode":"NOERROR"}
+```
+
+A wildcard record matches `"domain_suffix":[".example.com"]` (leading dot =
+subdomains only). The answer owner `*.` is rewritten by sing-box to the
+question name (case kept), TTL 120 s. AAAA, HTTPS and SVCB get an empty
+NOERROR so clients take neither the public IPv6 nor the public
+`ipv4hint` / `ipv6hint`. Other query types (MX, TXT, CNAME, …) go upstream
+as before. The compiler re-validates the records whenever it emits them.
+For the tun config it reports problems like the PUT (apply then falls back
+to the DNS fallback config); the DNS fallback config never fails on them:
+a stored record that does not validate (say, from a newer version's
+backup) is emitted with only its usable IPv4 addresses, or left out when
+it has none or its name is not valid.
+
+Not affected: `in-proxy` users (proxy accounts), subscription clients,
+server exits, sing-box's own lookups, and devices that do not use this DNS
+(Android 私人 DNS, iOS encrypted DNS profiles, browser secure DNS, IPv6 DNS
+from the main router). Answers cached by clients stay until their TTL ends.
+
+Limitation: there is **no route rule** for the record IPs. Connections to
+them follow the user's rules like any other destination (a sniffed domain
+rule such as `domain_suffix example.com → node` still sends the connection
+to that node, and a LAN IP cannot be reached through an exit). A client in
+the same subnet as the target talks to it directly and never touches the
+tun. Config check `dns_gw_local_public` warns about a record IP that is
+not a LAN address (RFC 1918 or 100.64.0.0/10).
 
 ### DNS mirror of direct / block rules with dropped conditions (v0.19)
 
@@ -1605,7 +1678,9 @@ Kinds (severity):
   (warn), `gateway_dns_fallback` (info, enabled but not running),
   `dns_direct_plaintext` (info, gateway active and DNSDirect is udp / tcp),
   `dns_node_hostname` (info, nodes in use whose server is a hostname,
-  chained nodes excepted).
+  chained nodes excepted), `dns_gw_local_public` (v0.34, warn, gateway
+  enabled: 本地解析 records with an IPv4 that is not RFC 1918 / 100.64/10;
+  one aggregate finding listing up to 5, link to `/gateway`).
 
 `GET /api/config-check` → `{findings: Finding[], summary: {danger, warn,
 info}, checkedAt}` over the global rules, every enabled device, the
@@ -3336,7 +3411,7 @@ All `/api/system/backup/*` routes need login. Upload routes take `multipart/form
 
 **POST /api/system/backup/restore** fields `adminPassword` (the current admin password, required, sent before `file`; 403 `bad_admin_password`, rate limited like export), `password`, `keepLocal` ("1" default / "0"), `keepAccount` ("1" default / "0"), `file` (last)
 - Checks the backup like inspect (same errors; also 400 `incompatible`, 409 `busy`) and stages it in `<data>/restore-staging/`. The next start of Switchyard applies it.
-- `keepLocal=1` keeps this machine's proxy listen address, public host, subscription address, trusted proxies, 旁路由 settings, auto-upgrade and web listen address. Everything else (servers, nodes, devices, rules, subscriptions, usage history, other settings) comes from the backup. The Clash API secret of this machine is always kept, and so is its 本机流量 (v0.16: the `host_traffic_hourly` rows, the host quota settings of `/api/traffic/host/settings` and the NIC counter state): it meters this machine's own network card, so neither another VPS's figures nor an older copy of this one's replace it. A restore into an empty data dir keeps the backup's.
+- `keepLocal=1` keeps this machine's proxy listen address, public host, subscription address, trusted proxies, 旁路由 settings (except the 本地解析 records, v0.34, which come from the backup), auto-upgrade and web listen address. Everything else (servers, nodes, devices, rules, subscriptions, usage history, other settings) comes from the backup. The Clash API secret of this machine is always kept, and so is its 本机流量 (v0.16: the `host_traffic_hourly` rows, the host quota settings of `/api/traffic/host/settings` and the NIC counter state): it meters this machine's own network card, so neither another VPS's figures nor an older copy of this one's replace it. A restore into an empty data dir keeps the backup's.
 - `keepAccount=1` keeps this machine's admin username and password.
 - 202 `{"restarting":bool,"mode":"panel"|"docker"|"systemd-legacy"|"manual","message":"…"}`. With `restarting:true`, Switchyard exits shortly after the response (exit code 75) and systemd or Docker starts it again; all browsers have to log in again. With `restarting:false`, the user must restart Switchyard; nothing changes until then.
 

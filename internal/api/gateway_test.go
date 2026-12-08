@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -273,6 +276,131 @@ func TestGatewayDeviceAPI(t *testing.T) {
 	e.mustStatus(e.do("PUT", "/api/devices/"+strconv.FormatInt(plain.ID, 10), map[string]any{"name": "laptop", "sourceIps": []string{"192.168.1.30"}}), 200).json(t, &dr)
 	if dr.Device.Access != model.AccessSOCKS5 || strings.Join(dr.Device.SourceIPs, ",") != "192.168.1.30" {
 		t.Fatalf("proxy device with identifier = %+v", dr.Device)
+	}
+}
+
+// v0.34 本地解析: GatewaySettings.localDns.
+func TestGatewayLocalDNSAPI(t *testing.T) {
+	e := newAuthedEnv(t)
+	h, _, _ := fakeLinuxHost()
+	e.srv.host = h
+	ctx := context.Background()
+	// Always present, [] on a fresh store.
+	r := e.mustStatus(e.do("GET", "/api/gateway/settings", nil), 200)
+	if !bytes.Contains(r.body, []byte(`"localDns":[]`)) {
+		t.Fatalf("fresh GET: %s", r.body)
+	}
+	rec := func(d string, ips ...string) map[string]any { return map[string]any{"domain": d, "ips": ips} }
+	many := make([]map[string]any, 201)
+	for i := range many {
+		many[i] = rec(fmt.Sprintf("h%d.lan", i), "10.0.0.1")
+	}
+	bad := []struct {
+		recs any
+		want string
+	}{
+		{[]any{rec("bad_name.com", "10.0.0.1")}, "本地解析第 1 条：域名「bad_name.com」无效"},
+		{[]any{rec("10.10.10.107", "10.10.10.107")}, "本地解析第 1 条：左边填域名，IP 填右边"},
+		{[]any{rec("nas.home", "10.0.0.0/24")}, "本地解析「nas.home」：「10.0.0.0/24」是网段，这里只能填一个 IP"},
+		{[]any{rec("nas.home", "127.0.0.1")}, "本地解析「nas.home」：127.0.0.1 不能用"},
+		{[]any{rec("nas.home", "fd00::1")}, "本地解析「nas.home」：暂时只支持 IPv4 地址"},
+		{[]any{rec("nas.local", "10.0.0.1")}, "本地解析「nas.local」：.local 结尾的域名"},
+		{[]any{rec("Nas.home", "10.0.0.1"), rec("nas.home.", "10.0.0.2")}, "本地解析第 1、2 条都是「nas.home.」，删掉一条"},
+		{many, "本地解析最多 200 条"},
+	}
+	for _, b := range bad {
+		// Reported even next to a bad tun address (which returns early).
+		r := e.do("PUT", "/api/gateway/settings", map[string]any{"localDns": b.recs, "tunAddress": "bad"})
+		if r.status != 400 || !strings.Contains(string(r.body), "旁路由: "+b.want) || !strings.Contains(string(r.body), "tun 地址") {
+			t.Errorf("PUT %v: %d %s", b.want, r.status, r.body)
+		}
+	}
+	// Canonical list returned; an unknown "enabled" key is ignored.
+	var pr struct {
+		Settings json.RawMessage `json:"settings"`
+	}
+	e.mustStatus(e.do("PUT", "/api/gateway/settings", map[string]any{"localDns": []map[string]any{
+		{"domain": "Git.Lingyu.org.cn.", "ips": []string{"10.10.10.107", " 10.10.10.107"}, "enabled": true},
+		{"domain": "+.Home.example.com", "ips": []string{"192.168.1.20"}, "note": " NAS "},
+	}}), 200).json(t, &pr)
+	const canon = `"localDns":[{"domain":"git.lingyu.org.cn","ips":["10.10.10.107"],"note":""},{"domain":"*.home.example.com","ips":["192.168.1.20"],"note":"NAS"}]`
+	if !bytes.Contains(pr.Settings, []byte(canon)) {
+		t.Fatalf("PUT settings: %s", pr.Settings)
+	}
+	r = e.mustStatus(e.do("GET", "/api/gateway/settings", nil), 200)
+	if !bytes.Contains(r.body, []byte(canon)) {
+		t.Fatalf("GET: %s", r.body)
+	}
+	// A PUT without localDns, or with null, keeps the records.
+	for _, body := range []map[string]any{{"unknownPolicy": "block"}, {"unknownPolicy": "allow", "localDns": nil}} {
+		e.mustStatus(e.do("PUT", "/api/gateway/settings", body), 200).json(t, &pr)
+		if !bytes.Contains(pr.Settings, []byte(canon)) {
+			t.Fatalf("PUT %v dropped the records: %s", body, pr.Settings)
+		}
+	}
+	// PUT /api/settings does not clobber them.
+	var sr struct {
+		Settings map[string]any `json:"settings"`
+	}
+	e.mustStatus(e.do("GET", "/api/settings", nil), 200).json(t, &sr)
+	sr.Settings["gateway"] = map[string]any{"localDns": []any{}}
+	e.mustStatus(e.do("PUT", "/api/settings", sr.Settings), 200)
+	if st, _ := e.st.GetSettings(ctx); len(st.Gateway.LocalDNS) != 2 {
+		t.Fatalf("PUT /api/settings changed the records: %+v", st.Gateway.LocalDNS)
+	}
+	// [] clears them.
+	e.mustStatus(e.do("PUT", "/api/gateway/settings", map[string]any{"localDns": []any{}}), 200).json(t, &pr)
+	if !bytes.Contains(pr.Settings, []byte(`"localDns":[]`)) {
+		t.Fatalf("[] did not clear: %s", pr.Settings)
+	}
+	if st, _ := e.st.GetSettings(ctx); st.Gateway.LocalDNS == nil || len(st.Gateway.LocalDNS) != 0 {
+		t.Fatalf("stored: %#v", st.Gateway.LocalDNS)
+	}
+}
+
+// v0.34 本地解析: a stored record that does not validate (restored from a
+// newer version's backup, say) fails only the tun config; the DNS fallback
+// config still applies, with the usable part of the records.
+func TestGatewayLocalDNSInvalidStoredKeepsProxyMode(t *testing.T) {
+	e := newGwWatchEnv(t)
+	e.enable()
+	ctx := context.Background()
+	st, _ := e.st.GetSettings(ctx)
+	st.Gateway.LocalDNS = []model.LocalDNSRecord{
+		{Domain: "nas.home", IPs: []string{"10.0.0.2", "fd00::2"}},
+		{Domain: "v6.home", IPs: []string{"fd00::3"}},
+	}
+	if err := e.st.SaveSettings(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	res := e.srv.Apply(ctx, "启动")
+	if !res.OK || res.Status != "applied" || res.Gateway == nil || res.Gateway.Active ||
+		!strings.Contains(res.Gateway.Error, "暂时只支持 IPv4 地址") {
+		t.Fatalf("apply = %+v %+v", res, res.Gateway)
+	}
+	cfg, _ := e.srv.rt.CurrentConfig()
+	if !strings.Contains(string(cfg), compiler.GatewayDNSFallbackTag) || strings.Contains(string(cfg), `"in-tun"`) ||
+		!strings.Contains(string(cfg), "IN A 10.0.0.2") || strings.Contains(string(cfg), "fd00::") || strings.Contains(string(cfg), "v6.home") {
+		t.Fatalf("applied config: %s", cfg)
+	}
+	if e.srv.gw.dnsFallbackBad("192.168.1.5") {
+		t.Error("DNS fallback marked bad")
+	}
+}
+
+func TestLocalDNSOnlyChange(t *testing.T) {
+	a := model.DefaultGatewaySettings()
+	b := a
+	if localDNSOnlyChange(a, b) {
+		t.Fatal("nothing changed")
+	}
+	b.LocalDNS = []model.LocalDNSRecord{{Domain: "nas.home", IPs: []string{"10.0.0.1"}}}
+	if !localDNSOnlyChange(a, b) {
+		t.Fatal("only records changed")
+	}
+	b.UnknownPolicy = model.UnknownBlock
+	if localDNSOnlyChange(a, b) {
+		t.Fatal("policy changed too")
 	}
 }
 

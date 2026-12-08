@@ -30,7 +30,7 @@ defineExpose({ open: () => (open.value = true), close: () => (open.value = false
 <template>
   <section :id="id" class="sy-sc" :class="[`sy-sc--${variant}`, { 'sy-sc--closed': collapsible && !open }]">
     <div v-if="loading" class="sy-sc-progress" role="progressbar" aria-label="加载中" />
-    <header v-if="title || $slots.extra" class="sy-sc-head">
+    <header v-if="title || $slots.title || $slots.extra" class="sy-sc-head">
       <component
         :is="collapsible ? 'button' : 'div'"
         class="sy-sc-titlebox"
@@ -41,7 +41,7 @@ defineExpose({ open: () => (open.value = true), close: () => (open.value = false
       >
         <DownOutlined v-if="collapsible" class="sy-sc-chev" :class="{ 'sy-sc-chev--open': open }" aria-hidden="true" />
         <span class="sy-sc-titles">
-          <span v-if="title" class="text-title sy-sc-title">{{ title }}</span>
+          <span v-if="title || $slots.title" class="text-title sy-sc-title"><slot name="title">{{ title }}</slot></span>
           <span v-if="description" class="text-body-sm sy-sc-desc">{{ description }}</span>
         </span>
       </component>
@@ -49,7 +49,7 @@ defineExpose({ open: () => (open.value = true), close: () => (open.value = false
         <slot name="extra" />
       </div>
     </header>
-    <div v-show="!collapsible || open" :id="bodyId" class="sy-sc-body" :class="{ 'sy-sc-body--flush': !title && !$slots.extra }">
+    <div v-show="!collapsible || open" :id="bodyId" class="sy-sc-body" :class="{ 'sy-sc-body--flush': !title && !$slots.title && !$slots.extra }">
       <slot />
     </div>
     <footer v-if="$slots.footer && (!collapsible || open)" class="sy-sc-foot">

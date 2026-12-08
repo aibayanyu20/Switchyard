@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -218,6 +219,13 @@ func (s *Server) validateGatewaySettings(g *model.GatewaySettings, devs []model.
 		cidrs = []string{}
 	}
 	g.LANCIDRs = cidrs
+	// v0.34 本地解析: before the early return on a bad tun address below,
+	// so record problems are never hidden.
+	recs, recProblems := model.NormalizeLocalDNS(g.LocalDNS)
+	for _, msg := range recProblems {
+		add("%s", msg)
+	}
+	g.LocalDNS = recs
 	g.UnknownPolicy = model.GatewayUnknownPolicy(strings.TrimSpace(string(g.UnknownPolicy)))
 	g.UnknownOutbound = model.OutboundRef(strings.TrimSpace(string(g.UnknownOutbound)))
 	g.RemoteDNS = strings.TrimSpace(g.RemoteDNS)
@@ -267,10 +275,18 @@ func (s *Server) validateGatewaySettings(g *model.GatewaySettings, devs []model.
 }
 
 func (s *Server) handlePutGatewaySettings(w http.ResponseWriter, r *http.Request) {
-	var g model.GatewaySettings
-	if !decodeJSON(w, r, maxBodyBytes, &g) {
+	// Whole-object replace, except localDns (v0.34): absent or null keeps
+	// the stored records ([] clears them), so a stale tab or a script that
+	// knows nothing about records cannot wipe them. The shallower LocalDNS
+	// field wins over the embedded one in encoding/json.
+	var body struct {
+		model.GatewaySettings
+		LocalDNS *[]model.LocalDNSRecord `json:"localDns"`
+	}
+	if !decodeJSON(w, r, maxBodyBytes, &body) {
 		return
 	}
+	g := body.GatewaySettings
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx := ctxNoCancel(r)
@@ -278,6 +294,11 @@ func (s *Server) handlePutGatewaySettings(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		s.writeStoreErr(w, err)
 		return
+	}
+	if body.LocalDNS != nil {
+		g.LocalDNS = *body.LocalDNS
+	} else {
+		g.LocalDNS = in.Settings.Gateway.LocalDNS
 	}
 	nodes := make(map[int64]model.Node, len(in.Nodes))
 	for _, n := range in.Nodes {
@@ -305,6 +326,8 @@ func (s *Server) handlePutGatewaySettings(w http.ResponseWriter, r *http.Request
 		reason = "开启旁路由"
 	case !g.Enabled && prev.Enabled:
 		reason = "关闭旁路由"
+	case localDNSOnlyChange(prev, g):
+		reason = "修改本地解析"
 	}
 	s.gw.clearDNSFallbackBad()
 	apply := s.applyLocked(ctx, reason)
@@ -477,4 +500,16 @@ func (s *Server) checkDevice(ctx context.Context, d model.Device, st model.Setti
 		return s.gatewayCheck(ctx, d, st)
 	}
 	return s.runCheck(ctx, d, st)
+}
+
+// localDNSOnlyChange reports that only the 本地解析 records differ between
+// the stored (prev) and the new gateway settings (v0.34; apply log reason).
+func localDNSOnlyChange(prev, next model.GatewaySettings) bool {
+	model.FillGatewayDefaults(&prev)
+	model.FillGatewayDefaults(&next)
+	if reflect.DeepEqual(prev.LocalDNS, next.LocalDNS) {
+		return false
+	}
+	prev.LocalDNS, next.LocalDNS = nil, nil
+	return reflect.DeepEqual(prev, next)
 }

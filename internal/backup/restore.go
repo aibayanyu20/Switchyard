@@ -600,6 +600,9 @@ func openAndApply(ctx context.Context, dbPath, beforeDB string, lv localValues, 
 		default:
 			gw.UnknownOutbound = cur.Gateway.UnknownOutbound
 		}
+		// 本地解析 records are content, not machine-local (v0.34): they
+		// always come from the backup, like devices' source IPs.
+		gw.LocalDNS = cur.Gateway.LocalDNS
 		cur.Gateway = gw
 		cur.Upgrade = l.Upgrade
 		if err := st.SaveSettings(ctx, cur); err != nil {

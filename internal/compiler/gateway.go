@@ -308,6 +308,13 @@ func planGateway(v *validator, in Input, emittedByID map[int64][]model.Rule, nod
 		p.dnsRules = append([]sbDNSRule{{Inbound: []string{tunTag}, QueryType: []string{"AAAA"},
 			Action: "predefined", Rcode: "NOERROR"}}, p.dnsRules...)
 	}
+	// v0.34 本地解析: the records' answers come before everything else
+	// (dnsIpv4Only, device / profile mirrors, unknown-client layer). They
+	// have no server, so the trailing dns-direct trim above is unaffected.
+	// g.LocalDNS is canonical here (compileFull normalised it).
+	if loc := localDNSRules(g.LocalDNS, tunTag); len(loc) > 0 {
+		p.dnsRules = append(loc, p.dnsRules...)
+	}
 	ids := make([]int64, 0, len(usedNodes))
 	for id := range usedNodes {
 		ids = append(ids, id)

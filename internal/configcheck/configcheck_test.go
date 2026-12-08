@@ -2,6 +2,7 @@ package configcheck
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -387,6 +388,33 @@ func TestDNSChecks(t *testing.T) {
 			in.Settings.DNSDirect = "https://223.5.5.5/dns-query"
 			*in = withGateway(t, *in)
 		}, KindDNSDirectPlain, "", 0},
+		{"local dns public ip", func(t *testing.T, in *Input) {
+			in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{{Domain: "git.example.com", IPs: []string{"1.2.3.4"}}}
+			*in = withGateway(t, *in)
+		}, KindGWLocalDNSPublic, Warn, 1},
+		{"local dns public ip, gateway not running", func(t *testing.T, in *Input) {
+			in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{{Domain: "git.example.com", IPs: []string{"1.2.3.4"}}}
+			*in = withGateway(t, *in)
+			in.Gateway.Active = false
+		}, KindGWLocalDNSPublic, Warn, 1},
+		{"local dns public ip, gateway off", func(t *testing.T, in *Input) {
+			in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{{Domain: "git.example.com", IPs: []string{"1.2.3.4"}}}
+		}, KindGWLocalDNSPublic, "", 0},
+		{"local dns lan ips", func(t *testing.T, in *Input) {
+			in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{
+				{Domain: "git.example.com", IPs: []string{"10.10.10.107", "192.168.1.2", "172.16.0.1"}},
+				{Domain: "*.ts.example.com", IPs: []string{"100.64.1.2"}}}
+			*in = withGateway(t, *in)
+		}, KindGWLocalDNSPublic, "", 0},
+		{"local dns rules shadow nothing", func(t *testing.T, in *Input) {
+			in.Devices[0] = gwDevice(1, model.OutboundDirect, rule(10, model.NodeRef(2), model.RuleMatch{DomainSuffix: []string{"google.com"}}))
+			in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{
+				{Domain: "mail.google.com", IPs: []string{"10.0.0.7"}}, {Domain: "*.google.com", IPs: []string{"10.0.0.8"}}}
+			*in = withGateway(t, *in)
+			if !strings.Contains(string(in.GatewayConfig), `"predefined"`) {
+				t.Fatal("no local dns rules compiled")
+			}
+		}, KindGWMirrorShadow, "", 0},
 		{"node hostname in use", func(t *testing.T, in *Input) { in.Nodes[0].Server = "hk.example.com" }, KindDNSNodeHostname, Info, 1},
 		{"node hostname unused", func(t *testing.T, in *Input) {
 			in.Nodes = append(in.Nodes, node(3, "x"))
@@ -397,6 +425,30 @@ func TestDNSChecks(t *testing.T) {
 			in.Relays = []model.Relay{{ID: 7, Name: "r", Status: model.RelayReady, Enabled: true}}
 		}, KindDNSNodeHostname, "", 0},
 	})
+}
+
+func TestLocalDNSPublicFinding(t *testing.T) {
+	in := cleanInput()
+	in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{{Domain: "git.example.com", IPs: []string{"192.168.1.2", "1.2.3.4"}}}
+	in = withGateway(t, in)
+	fs := byKind(Run(in), KindGWLocalDNSPublic)
+	if len(fs) != 1 {
+		t.Fatalf("%+v", fs)
+	}
+	f := fs[0]
+	if f.Title != "本地解析指向了外网地址" || f.Detail+f.Fix != "「git.example.com」指向的 1.2.3.4 不是局域网地址。如果那台机器在局域网里，改成它的内网 IP（通常 192.168.、10. 或 172.16–31. 开头）；故意的可以忽略。" ||
+		f.Action == nil || f.Action.Type != "link" || f.Action.To != "/gateway" || f.Scope.Type != ScopeGateway {
+		t.Fatalf("%+v", f)
+	}
+	// Aggregate: at most 5 listed.
+	in.Settings.Gateway.LocalDNS = nil
+	for i := range 7 {
+		in.Settings.Gateway.LocalDNS = append(in.Settings.Gateway.LocalDNS, model.LocalDNSRecord{Domain: fmt.Sprintf("h%d.example.com", i), IPs: []string{"8.8.8.8"}})
+	}
+	fs = byKind(Run(in), KindGWLocalDNSPublic)
+	if len(fs) != 1 || strings.Count(fs[0].Detail, "指向的") != 5 || !strings.Contains(fs[0].Detail, " 等 7 条不是局域网地址。") {
+		t.Fatalf("%+v", fs)
+	}
 }
 
 func TestSettingActions(t *testing.T) {

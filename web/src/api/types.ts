@@ -618,6 +618,21 @@ export interface GatewaySettings {
   killSwitch?: boolean
   /** v0.19: DNS answers for captured clients are IPv4 only (no IPv6 bypass). Absent = off. */
   dnsIpv4Only?: boolean
+  /**
+   * v0.34 本地解析: names the gateway DNS answers itself with LAN IPs. Absent on older servers;
+   * [] = none. In a PUT, absent keeps the stored records and [] clears them.
+   */
+  localDns?: LocalDnsRecord[]
+}
+
+/** v0.34 本地解析: one name the gateway DNS answers itself (delete the row to turn it off). */
+export interface LocalDnsRecord {
+  /** lowercase ASCII (punycode), no trailing dot: "git.example.com" or "*.example.com" (subdomains only) */
+  domain: string
+  /** 1–4 plain IPv4 addresses (a list so IPv6 can come later) */
+  ips: string[]
+  /** ≤ 200 characters, one line */
+  note: string
 }
 
 export type PreflightStatus = 'ok' | 'warn' | 'fail'

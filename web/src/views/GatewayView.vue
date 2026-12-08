@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Device, GatewaySettings, GatewayUnknownPolicy, OutboundRef } from '@/api/types'
+import type { LocalDnsRow } from '@/utils/localDns'
 import { ApartmentOutlined, CheckOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
@@ -7,6 +8,7 @@ import CopyField from '@/components/common/CopyField.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
+import LocalDnsField from '@/components/gateway/LocalDnsField.vue'
 import PreflightList from '@/components/gateway/PreflightList.vue'
 import AdvancedSection from '@/components/ui/AdvancedSection.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -25,6 +27,7 @@ import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 import { confirm, feedback } from '@/utils/feedback'
 import { KILL_SWITCH_HINT, killSwitchCanRetry, killSwitchStatus, parseLanCidrs } from '@/utils/gateway'
+import { localDnsProblem, localDnsRecords, localDnsRows } from '@/utils/localDns'
 
 const gateway = useGatewayStore()
 const { settings, preflight, checking, status, serverIp, unsupportedOs, supported } = storeToRefs(gateway)
@@ -124,7 +127,7 @@ const steps = computed(() => [
   { key: 'add', done: gatewayDevices.value.length > 0 },
 ])
 
-// ---- 高级: unknown-device policy + network (useDraft + UnsavedBar + leave guard) ----
+// ---- 高级 + 本地解析: unknown-device policy, network, local names (useDraft + UnsavedBar + leave guard) ----
 interface FormModel {
   unknownPolicy: GatewayUnknownPolicy
   unknownOutbound: OutboundRef
@@ -134,6 +137,8 @@ interface FormModel {
   tunAddress: string
   /** v0.19: DNS answers IPv4 only (no IPv6 bypass) */
   dnsIpv4Only: boolean
+  /** v0.34 本地解析: the rows as typed, fully empty ones already dropped */
+  localDns: LocalDnsRow[]
 }
 function toForm(s: GatewaySettings | null): FormModel {
   return {
@@ -144,8 +149,17 @@ function toForm(s: GatewaySettings | null): FormModel {
     remoteDns: s?.remoteDns ?? '',
     tunAddress: s?.tunAddress ?? '',
     dnsIpv4Only: s?.dnsIpv4Only === true,
+    localDns: localDnsRows(s?.localDns ?? []),
   }
 }
+
+// ---- 本地解析 (v0.34): its own card, same draft + UnsavedBar ----
+/** older servers have no localDns key: hide the card */
+const hasLocalDns = computed(() => !!settings.value && 'localDns' in settings.value)
+/** a save was attempted with a problem: show every problem of the rows */
+const localDnsTouched = ref(false)
+const LOCAL_DNS_TIP = '只对网关和 DNS 都指向本服务器的设备有效（包括还没添加的局域网设备）。代理账号、订阅用户和开了“私人 DNS”/加密 DNS 的设备不受影响。一般几分钟内生效；不生效就断开 Wi‑Fi 重连或重启浏览器。'
+
 const savedForm = ref<FormModel>(toForm(settings.value))
 watch(settings, s => (savedForm.value = toForm(s)))
 
@@ -161,14 +175,26 @@ const { draft, dirty, count, saving, reset, commit } = useDraft(savedForm, async
     remoteDns: v.remoteDns.trim(),
     tunAddress: v.tunAddress.trim(),
     dnsIpv4Only: v.dnsIpv4Only,
+    // v0.34: only to a server that knows 本地解析 (an absent key keeps the stored records)
+    ...(hasLocalDns.value ? { localDns: localDnsRecords(v.localDns) } : {}),
   })
 })
 useLeaveGuard(dirty)
 
 async function saveForm() {
+  if (localDnsProblem(draft.value.localDns)) {
+    localDnsTouched.value = true
+    feedback.message.error('本地解析有填写不对的地方，改好后再保存')
+    document.getElementById('gw-local-dns')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    return
+  }
   try {
     await commit()
+    // the draft is clean now: take the server's canonical form (本地解析 rows as stored,
+    // not as typed), so a later reload of the settings does not show them as changed
+    savedForm.value = toForm(settings.value)
     cidrErrors.value = []
+    localDnsTouched.value = false
     feedback.message.success('旁路由设置已保存')
   }
   catch {}
@@ -176,6 +202,7 @@ async function saveForm() {
 function resetForm() {
   reset()
   cidrErrors.value = []
+  localDnsTouched.value = false
 }
 
 const CIDR_SEP = [',', '，', ' ']
@@ -327,6 +354,22 @@ function onAdded(d: Device) {
       </li>
     </ol>
 
+    <SectionCard
+      v-if="hasLocalDns"
+      id="gw-local-dns"
+      class="sy-gw-ldns"
+      title="本地解析"
+      description="在家用域名访问自己的服务（Gitea、NAS…）时，直接连它的内网 IP，不绕外网。只对网关和 DNS 都指向本服务器的设备有效。"
+    >
+      <template #title>
+        <span class="sy-row gap-1.5">本地解析 <a-tag :bordered="false" class="m-0! text-caption px-1.5!">可选</a-tag><InfoTip :text="LOCAL_DNS_TIP" /></span>
+      </template>
+      <div v-if="!enabled" class="text-caption text-sy-muted mb-2">
+        旁路由开启后生效
+      </div>
+      <LocalDnsField v-model="draft.localDns" :touched="localDnsTouched" />
+    </SectionCard>
+
     <AdvancedSection storage-key="gateway" title="高级" :count="advCount">
       <div class="sy-stack">
         <SectionCard title="陌生设备怎么处理" description="网关指向本服务器、但还没添加成设备的局域网设备">
@@ -466,6 +509,10 @@ function onAdded(d: Device) {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--sy-line);
+}
+.sy-gw-ldns {
+  margin-bottom: 16px;
+  scroll-margin-top: 72px;
 }
 .sy-gw-list {
   display: grid;

@@ -86,6 +86,27 @@ func TestGatewaySettingsDefaultsAndNodeRef(t *testing.T) {
 	if !reflect.DeepEqual(st.Gateway, want) {
 		t.Fatalf("gateway = %+v want %+v", st.Gateway, want)
 	}
+	if st.Gateway.LocalDNS == nil || len(st.Gateway.LocalDNS) != 0 {
+		t.Fatalf("v0.34 localDns missing in stored JSON → %#v", st.Gateway.LocalDNS)
+	}
+	// v0.34 本地解析 records round-trip; a record without ips reads [].
+	if _, err := s.db.Exec(`UPDATE settings SET data=? WHERE id=1`,
+		`{"proxyPort":3000,"gateway":{"enabled":true,"localDns":[{"domain":"nas.home","ips":["10.0.0.1"],"note":"n"},{"domain":"x.lan"}]}}`); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = s.GetSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wantRecs := []model.LocalDNSRecord{{Domain: "nas.home", IPs: []string{"10.0.0.1"}, Note: "n"}, {Domain: "x.lan", IPs: []string{}}}
+	if !reflect.DeepEqual(st.Gateway.LocalDNS, wantRecs) {
+		t.Fatalf("localDns = %#v", st.Gateway.LocalDNS)
+	}
+	if err := s.SaveSettings(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	if st2, _ := s.GetSettings(ctx); !reflect.DeepEqual(st2.Gateway.LocalDNS, wantRecs) {
+		t.Fatalf("after save: %#v", st2.Gateway.LocalDNS)
+	}
 	n := mkNode(t, s, "n1", "")
 	st.Gateway.UnknownOutbound = model.NodeRef(n.ID)
 	if err := s.SaveSettings(ctx, st); err != nil {
