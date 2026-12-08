@@ -19,7 +19,20 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false  # actions/cache below: setup-go only restores on an exact go.sum match
+
+      # Modules + build cache. Saved only when go.mod / go.sum change (a new Go
+      # version included); after a change the previous entry is restored
+      # (restore-keys) so the deps don't all recompile. Only main writes caches
+      # every later run can see; release.yml reads this entry too.
+      - name: Go cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-
 
       - name: Vet
         run: go vet ./...
@@ -69,11 +82,19 @@ jobs:
       - name: Syntax check
         run: bash -n install.sh && sh -n scripts/docker-entrypoint.sh
 
+      # Kept in the runner's tool cache (tool_cache_mode: shared on runner79), so
+      # it is downloaded once, not on every run.
       - name: ShellCheck
         run: |
           if ! command -v shellcheck >/dev/null; then
-            curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.$(uname -m).tar.xz" \
-              | tar -xJ -C /tmp
-            export PATH="/tmp/shellcheck-v0.10.0:$PATH"
+            dir="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/shellcheck/v0.10.0/$(uname -m)"
+            if [ ! -x "$dir/shellcheck" ]; then
+              mkdir -p "$(dirname "$dir")"
+              tmp="$(mktemp -d "$(dirname "$dir")/.dl.XXXXXX")"
+              curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.$(uname -m).tar.xz" \
+                | tar -xJ -C "$tmp" --strip-components=1
+              rm -rf "$dir" && mv "$tmp" "$dir"
+            fi
+            export PATH="$dir:$PATH"
           fi
           shellcheck install.sh scripts/*.sh

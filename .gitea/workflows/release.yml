@@ -50,7 +50,19 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false  # actions/cache below: setup-go only restores on an exact go.sum match
+
+      # Restore only: the ci workflow saves this entry on main. A cache saved by a
+      # tag run is visible to that tag alone, so saving here would only upload
+      # an entry no later release can read.
+      - name: Go cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4  # version from web/package.json packageManager
@@ -70,7 +82,21 @@ jobs:
       - name: Go tests
         run: go test -count=1 ./...
 
+      # The sing-box tarballs are kept in the runner's tool cache (tool_cache_mode:
+      # shared on runner79) instead of coming from GitHub on every release.
+      # make release uses a cached copy only if it matches the pinned sha256,
+      # and stores a freshly downloaded one only after it passed that check.
+      - name: sing-box cache dir
+        id: singbox
+        run: |
+          dir="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/sing-box"
+          mkdir -p "$dir"
+          ls -l "$dir" || true
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
       - name: Build release tarballs
+        env:
+          SING_BOX_CACHE: ${{ steps.singbox.outputs.dir }}
         run: make release VERSION="${{ steps.version.outputs.version }}" GITHUB_MIRROR="${{ vars.GITHUB_MIRROR }}" SING_BOX_VERSION="${{ env.SING_BOX_VERSION }}"
 
       # Gitea Actions only supports the v3 artifact protocol (v4 fails with
@@ -140,12 +166,20 @@ jobs:
 
       # The job image (node:16-bullseye) has no docker CLI; only the host's
       # /var/run/docker.sock is mounted.
+      # Kept in the runner's tool cache, downloaded once.
       - name: Install Docker CLI
         if: steps.check.outputs.enabled == 'true'
         run: |
           if ! command -v docker >/dev/null; then
-            curl -fsSL "https://download.docker.com/linux/static/stable/$(uname -m)/docker-27.5.1.tgz" \
-              | tar -xz -C /usr/local/bin --strip-components=1 docker/docker
+            dir="${RUNNER_TOOL_CACHE:-/opt/hostedtoolcache}/docker-cli/27.5.1/$(uname -m)"
+            if [ ! -x "$dir/docker" ]; then
+              mkdir -p "$(dirname "$dir")"
+              tmp="$(mktemp -d "$(dirname "$dir")/.dl.XXXXXX")"
+              curl -fsSL "https://download.docker.com/linux/static/stable/$(uname -m)/docker-27.5.1.tgz" \
+                | tar -xz -C "$tmp" --strip-components=1 docker/docker
+              rm -rf "$dir" && mv "$tmp" "$dir"
+            fi
+            ln -sf "$dir/docker" /usr/local/bin/docker
           fi
           docker version
 
@@ -170,9 +204,26 @@ jobs:
         if: steps.check.outputs.enabled == 'true'
         uses: docker/setup-qemu-action@v3
 
+      # A named builder whose state volume (buildx_buildkit_proxy-router-ci0_state on
+      # the runner host) survives the job: base images, unchanged layers and the
+      # Go cache mounts of the Dockerfile are reused by the next release.
       - name: Set up Docker Buildx
         if: steps.check.outputs.enabled == 'true'
         uses: docker/setup-buildx-action@v3
+        with:
+          name: proxy-router-ci
+          keep-state: true
+          # BuildKit's default GC drops cache mounts unused for 48 h and lets the
+          # state grow to 80 % of the disk; keep a month, at most 10 GB.
+          buildkitd-config-inline: |
+            [worker.oci]
+              gc = true
+              [[worker.oci.gcpolicy]]
+                keepDuration = "720h"
+                maxUsedSpace = "8GB"
+              [[worker.oci.gcpolicy]]
+                all = true
+                maxUsedSpace = "10GB"
 
       - name: Login to registry
         if: steps.check.outputs.enabled == 'true'

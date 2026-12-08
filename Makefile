@@ -19,6 +19,9 @@
 #   SING_BOX_SHA256_arm64=…   (pinned for the default version; set both when
 #                             changing SING_BOX_VERSION, the build fails otherwise)
 #   GITHUB_MIRROR=https://ghfast.top/   optional prefix for the GitHub download URL
+#   SING_BOX_CACHE=/some/dir  keeps the sing-box tarballs: a copy there is used only
+#                             if it matches the pinned sha256 (otherwise downloaded
+#                             again and replaced); a verified download is stored there
 #   RELEASE_ARCHES="amd64 arm64"
 
 GO       ?= go
@@ -32,7 +35,8 @@ SING_BOX_VERSION ?= 1.14.6
 GITHUB_MIRROR    ?=
 RELEASE_ARCHES   ?= amd64 arm64
 # sha256 of the official GitHub release assets of sing-box 1.14.6 (GitHub
-# release asset digests). A mirror / SING_BOX_CACHE copy must match these.
+# release asset digests). A mirror download must match these; a SING_BOX_CACHE
+# copy that does not is downloaded again.
 SING_BOX_SHA256_amd64 ?= 273e16c1c7881bee94d71e2e38f5bbb5e14971995fd8dd4e145394bf6d23311b
 SING_BOX_SHA256_arm64 ?= 7c38264607307de3d2d715f231833b329d84720da4cfd820400ff7ec7ca0d5ea
 
@@ -106,13 +110,19 @@ release: agent
 		sb=$(DIST)/.cache/sing-box-$(SING_BOX_VERSION)-linux-$$arch.tar.gz; \
 		url="$(GITHUB_MIRROR)https://github.com/SagerNet/sing-box/releases/download/v$(SING_BOX_VERSION)/sing-box-$(SING_BOX_VERSION)-linux-$$arch.tar.gz"; \
 		cached=$${SING_BOX_CACHE:-}/sing-box-$(SING_BOX_VERSION)-linux-$$arch.tar.gz; \
-		if [ -n "$${SING_BOX_CACHE:-}" ] && [ -f "$$cached" ]; then cp "$$cached" $$sb; \
-		else echo "   downloading $$url"; curl -fL --retry 3 --connect-timeout 20 -o $$sb "$$url"; fi; \
 		case $$arch in amd64) want="$(SING_BOX_SHA256_amd64)";; arm64) want="$(SING_BOX_SHA256_arm64)";; *) want="";; esac; \
 		[ -n "$$want" ] || { echo "no pinned sha256 for sing-box linux-$$arch: set SING_BOX_SHA256_$$arch" >&2; exit 1; }; \
+		fromcache=0; \
+		if [ -n "$${SING_BOX_CACHE:-}" ] && [ -f "$$cached" ]; then \
+			if [ "$$($(SHA256) "$$cached" | cut -d' ' -f1)" = "$$want" ]; then fromcache=1; echo "   using $$cached"; cp "$$cached" $$sb; \
+			else echo "   ignoring $$cached (sha256 mismatch), downloading again"; fi; \
+		fi; \
+		if [ $$fromcache = 0 ]; then echo "   downloading $$url"; curl -fL --retry 3 --connect-timeout 20 -o $$sb "$$url"; fi; \
 		got=$$($(SHA256) $$sb | cut -d' ' -f1); \
 		if [ "$$got" != "$$want" ]; then echo "sha256 mismatch for $$sb: got $$got, want $$want (SING_BOX_SHA256_$$arch)" >&2; exit 1; fi; \
 		echo "   sha256 ok $$got"; \
+		if [ -n "$${SING_BOX_CACHE:-}" ] && [ $$fromcache = 0 ]; then \
+			mkdir -p "$${SING_BOX_CACHE}" && cp $$sb "$$cached.part" && mv -f "$$cached.part" "$$cached" && echo "   saved to $$cached"; fi; \
 		tar -xzf $$sb -C $(DIST)/.cache; \
 		cp $(DIST)/.cache/sing-box-$(SING_BOX_VERSION)-linux-$$arch/sing-box $$stage/sing-box; \
 		if [ -f $(DIST)/.cache/sing-box-$(SING_BOX_VERSION)-linux-$$arch/libcronet.so ]; then \

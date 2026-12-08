@@ -576,7 +576,7 @@ make release VERSION=v0.3.0                       # 产物在 dist/
 make release GITHUB_MIRROR=https://ghfast.top/    # 通过镜像下载 sing-box
 ```
 
-- 下载的 sing-box 压缩包必须和 Makefile 里固定的官方 sha256（`SING_BOX_SHA256_amd64` / `SING_BOX_SHA256_arm64`）一致，镜像或缓存（`SING_BOX_CACHE`）被篡改会直接失败；升级 `SING_BOX_VERSION` 时同时更新这两个值（取自 GitHub Release 附件的 digest）。
+- 下载的 sing-box 压缩包必须和 Makefile 里固定的官方 sha256（`SING_BOX_SHA256_amd64` / `SING_BOX_SHA256_arm64`）一致，镜像下载的文件被篡改会直接失败；缓存目录（`SING_BOX_CACHE`）里不匹配的文件不会被使用，会重新下载并替换，校验通过的下载会存进缓存目录；升级 `SING_BOX_VERSION` 时同时更新这两个值（取自 GitHub Release 附件的 digest）。
 - 打包可复现：GNU tar 固定文件顺序、属主（0/0）和时间（`SOURCE_DATE_EPOCH`，默认取最后一次提交时间），gzip 用 `-n`，同一提交重复运行得到相同的 sha256。macOS 上需要 `brew install gnu-tar`（自动使用 `gtar`），否则只打印警告、产物不可复现。
 - 重复运行发布时，内容没变的附件直接跳过，`checksums.txt` 最后上传，安装脚本不会读到和安装包对不上的校验文件。
 

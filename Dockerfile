@@ -41,24 +41,31 @@ RUN pnpm build
 
 # ---- Go binary (cross-compiled, no QEMU needed) ----
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
-ARG TARGETOS=linux
-ARG TARGETARCH
-ARG VERSION=dev
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV CGO_ENABLED=0 GOPROXY=${GOPROXY}
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+# Go module + build caches live in BuildKit cache mounts: a builder that keeps its
+# state (the release workflow does) recompiles only what changed.
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 RUN mkdir -p internal/webui/dist \
  && find internal/webui/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
 COPY --from=web /src/web/dist/ internal/webui/dist/
 # usage agent for self-hosted servers (both server arches, embedded)
-RUN for a in amd64 arm64; do \
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    for a in amd64 arm64; do \
       GOOS=linux GOARCH=$a go build -trimpath -ldflags "-s -w" -o internal/relay/agentbin/sy-agent-linux-$a ./cmd/sy-agent \
       && gzip -n -9 -f internal/relay/agentbin/sy-agent-linux-$a; \
     done
-RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+# Declared only here: every declared ARG is part of the cache key of each later
+# RUN, so the steps above stay cached across versions and are shared by both
+# target platforms.
+ARG TARGETOS=linux
+ARG TARGETARCH
+ARG VERSION=dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION}" -o /out/switchyard ./cmd/switchyard
 
 # ---- sing-box ----
@@ -66,14 +73,15 @@ FROM ${SING_BOX_IMAGE} AS singbox
 
 # ---- runtime ----
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="switchyard" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.source="https://git.lingyu.org.cn/yanyu/proxy-router"
 RUN apk add --no-cache ca-certificates tzdata su-exec iptables nftables \
  && addgroup -S -g 10001 switchyard \
  && adduser -S -D -H -u 10001 -G switchyard -h /data -s /sbin/nologin switchyard \
  && mkdir -p /data && chown switchyard:switchyard /data && chmod 0700 /data
+# after the RUN above, so a new version does not invalidate it
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="switchyard" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://git.lingyu.org.cn/yanyu/proxy-router"
 COPY --from=singbox /usr/local/bin/sing-box /usr/local/bin/sing-box
 COPY --from=build /out/switchyard /usr/local/bin/switchyard
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
