@@ -76,7 +76,7 @@ func TestNATServer(t *testing.T) {
 	}
 	// the relay role off and on again: its old port may be taken or unlisted by now
 	e.mustStatus(e.do("PUT", path, map[string]any{"roleRelay": false}), 200)
-	if r := e.do("POST", path+"/deploy", map[string]any{"credentials": map[string]string{"password": "ssh-pw-123"}, "listenPort": 0}); r.status != 202 {
+	if r := e.do("POST", path+"/deploy", map[string]any{"credentials": map[string]string{"password": "ssh-pw-123"}, "listenPort": 0, "binarySource": "remote"}); r.status != 202 {
 		t.Fatalf("exit only deploy %d %s", r.status, r.body)
 	} else {
 		r.json(t, &jj)
