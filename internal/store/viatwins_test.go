@@ -319,7 +319,7 @@ func TestMigrationViaExtra(t *testing.T) {
 		`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`,
 		`ALTER TABLE relays DROP COLUMN via_extra`,
 		`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound, direct_twin) WHERE server_id IS NOT NULL`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-5)) {
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-6)) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}

@@ -201,7 +201,7 @@ func TestMigration14Backups(t *testing.T) {
 		`DROP TABLE subscriber_nodes`, `ALTER TABLE subscribers DROP COLUMN pick_nodes`,
 		`DROP INDEX nodes_server_inbound`, `ALTER TABLE nodes DROP COLUMN via_twin`, `ALTER TABLE relays DROP COLUMN via_extra`, `ALTER TABLE nodes DROP COLUMN direct_twin`,
 		`CREATE UNIQUE INDEX nodes_server_inbound ON nodes(server_id, server_inbound) WHERE server_id IS NOT NULL`,
-		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-19)) {
+		fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-20)) {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
@@ -219,9 +219,9 @@ func TestMigration14Backups(t *testing.T) {
 	// and one more (保留直连节点), one more (我的网络有 IPv6); v0.30 one
 	// more (直连节点 on the gateway); v0.31 two more (额外中转, 选择节点);
 	// v0.32 one more (设备专用规则方案), then one more (家到服务器的延迟) and
-	// one more (状态上报).
-	if SchemaVersion() != 31 {
-		t.Fatalf("schema version %d, want 31", SchemaVersion())
+	// one more (状态上报); v0.36 one more (提醒静默).
+	if SchemaVersion() != 32 {
+		t.Fatalf("schema version %d, want 32", SchemaVersion())
 	}
 	var ver int
 	if err := s2.db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != SchemaVersion() {

@@ -33,8 +33,9 @@ export const useAlertsStore = defineStore('alerts', () => {
     }
   }
 
-  async function resolve(id: number) {
-    await alertsApi.resolve(id)
+  /** 标记已处理: the checks leave the same reminder alone for quietHours (default 24) */
+  async function resolve(id: number, quietHours?: number) {
+    await alertsApi.resolve(id, quietHours)
     alerts.value = alerts.value.filter(a => a.id !== id)
   }
 

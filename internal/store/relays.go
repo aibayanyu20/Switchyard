@@ -628,9 +628,11 @@ func (s *Store) deleteRelay(ctx context.Context, id int64, detach bool) error {
 		// v0.11: its open alerts (server_expiring, server_quota, agent_stale,
 		// cert_expiring "server:N/<key>") can never clear on their own now
 		ref := fmt.Sprintf("server:%d", id)
-		_, err = tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE (ref=? OR ref LIKE ?) AND resolved_at IS NULL`,
-			fmtTime(now()), ref, ref+"/%")
-		return err
+		if _, err = tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE (ref=? OR ref LIKE ?) AND resolved_at IS NULL`,
+			fmtTime(now()), ref, ref+"/%"); err != nil {
+			return err
+		}
+		return dropAlertQuiet(ctx, tx, ref)
 	})
 }
 

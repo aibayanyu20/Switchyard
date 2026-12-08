@@ -89,11 +89,11 @@ func TestMigrationServerPing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrations[len(migrations)-2] != migrationServerPing || migrations[len(migrations)-1] != migrationReportHash {
+	if migrations[len(migrations)-3] != migrationServerPing || migrations[len(migrations)-2] != migrationReportHash || migrations[len(migrations)-1] != migrationAlertQuiet {
 		t.Skip("a later migration would re-run on top: undo it here too")
 	}
-	// (the 状态上报 migration after it is undone too, so it re-runs on top)
-	for _, q := range []string{`ALTER TABLE relays DROP COLUMN report_hash`, `DROP TABLE server_ping_rounds`, fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-2)} {
+	// (the 状态上报 and 提醒静默 migrations after it are undone too, so they re-run on top)
+	for _, q := range []string{`DROP TABLE alert_quiet`, `ALTER TABLE relays DROP COLUMN report_hash`, `DROP TABLE server_ping_rounds`, fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-3)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

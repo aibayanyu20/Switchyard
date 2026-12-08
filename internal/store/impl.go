@@ -269,6 +269,9 @@ var migrations = []string{
 	// v0.33 状态上报: the sha256 hex of the token a server's sy-agent reports
 	// its status with (NULL = not deployed with reporting). No data changes.
 	migrationReportHash,
+	// v0.36 提醒「标记已处理」: kind+ref kept quiet until a time
+	// (alertquiet.go). No data changes.
+	migrationAlertQuiet,
 }
 
 // migrationDirectTwins is the user_version that has nodes.direct_twin.

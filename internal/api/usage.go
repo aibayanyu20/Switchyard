@@ -4,11 +4,14 @@ package api
 // pauses, alerts, and the usage workbench endpoints.
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sort"
@@ -633,15 +636,36 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, l)
 }
 
+// POST /api/alerts/{id}/resolve 「标记已处理」: resolves the alert and keeps
+// the same reminder quiet for a while (store.ResolveAlert).
 func (s *Server) handleResolveAlert(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	if err := s.st.ResolveAlert(r.Context(), id); err != nil {
+	// v0.36: optional {"quietHours": n} — how long the checks keep this
+	// reminder (kind+ref) quiet; no body = 24 小时.
+	var in struct {
+		QuietHours int `json:"quietHours"`
+	}
+	if body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<10)); err != nil {
+		writeError(w, http.StatusRequestEntityTooLarge, "请求体过大")
+		return
+	} else if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &in); err != nil {
+			writeError(w, http.StatusBadRequest, "JSON 格式错误："+err.Error())
+			return
+		}
+	}
+	if in.QuietHours < 0 || time.Duration(in.QuietHours)*time.Hour > store.AlertQuietMax {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不再提醒的时长要在 1 到 %d 小时之间", int(store.AlertQuietMax.Hours())))
+		return
+	}
+	until, err := s.st.ResolveAlert(r.Context(), id, time.Duration(in.QuietHours)*time.Hour)
+	if err != nil {
 		s.writeStoreErr(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, map[string]any{"quietUntil": until})
 	s.publishAlertsIfChanged(ctxNoCancel(r))
 }

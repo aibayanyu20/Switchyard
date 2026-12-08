@@ -62,7 +62,8 @@ export const usageApi = {
 
 export const alertsApi = {
   list: (all = false) => http.get<Alert[]>(`/alerts${all ? '?all=1' : ''}`, { silent: true }),
-  resolve: (id: number) => http.post<void>(`/alerts/${id}/resolve`),
+  /** 「标记已处理」; quietHours = how long the same reminder stays quiet (server default 24) */
+  resolve: (id: number, quietHours?: number) => http.post<{ quietUntil: string } | null>(`/alerts/${id}/resolve`, quietHours ? { quietHours } : {}),
 }
 
 export const serverExtrasApi = {

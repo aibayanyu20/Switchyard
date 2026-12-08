@@ -66,14 +66,14 @@ func TestMigrationReportHash(t *testing.T) {
 	s, path := newStore(t)
 	r := mkRelay(t, s, "x")
 	s.Close()
-	if migrations[len(migrations)-1] != migrationReportHash {
+	if migrations[len(migrations)-2] != migrationReportHash || migrations[len(migrations)-1] != migrationAlertQuiet {
 		t.Skip("a later migration would re-run on top: undo it here too")
 	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`ALTER TABLE relays DROP COLUMN report_hash`, fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-1)} {
+	for _, q := range []string{`DROP TABLE alert_quiet`, `ALTER TABLE relays DROP COLUMN report_hash`, fmt.Sprintf(`PRAGMA user_version = %d`, len(migrations)-2)} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
 		}

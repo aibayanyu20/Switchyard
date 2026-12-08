@@ -61,7 +61,7 @@ func TestPublishAlertsNeverStale(t *testing.T) {
 	runRace(entered, release,
 		func() { e.srv.publishAlertsIfChanged(ctx) }, // read with the alert, then stalls
 		func() {
-			if err := e.st.ResolveAlert(ctx, al[0].ID); err != nil {
+			if _, err := e.st.ResolveAlert(ctx, al[0].ID, 0); err != nil {
 				t.Error(err)
 			}
 			e.srv.publishAlertsIfChanged(ctx)

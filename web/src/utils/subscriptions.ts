@@ -419,6 +419,30 @@ export function alertTone(level: Alert['level']): Tone {
   return level === 'crit' ? 'bad' : level === 'warn' ? 'warn' : 'info'
 }
 
+/**
+ * v0.36 「标记已处理」 keeps the same reminder (same kind, same 订阅用户 / 服务器) quiet for a while:
+ * the checks run every ~15 min and used to bring it straight back. It comes back sooner only when it
+ * turns more severe (提醒 → 严重). The first option is the plain 「标记已处理」 button; the server caps
+ * the period at 30 days (store.AlertQuietMax).
+ */
+export const ALERT_QUIET_OPTIONS: readonly { hours: number, label: string }[] = [
+  { hours: 24, label: '24 小时内不再提醒' },
+  { hours: 24 * 7, label: '7 天内不再提醒' },
+  { hours: 24 * 30, label: '30 天内不再提醒' },
+]
+export const ALERT_QUIET_DEFAULT_HOURS = 24
+
+/** 24 → 「24 小时」, 168 → 「7 天」 */
+export function alertQuietText(hours: number): string {
+  return hours >= 48 && hours % 24 === 0 ? `${hours / 24} 天` : `${hours} 小时`
+}
+
+/** the toast after 「标记已处理」 */
+export function alertResolvedText(hours: number, level: Alert['level']): string {
+  const base = `已标记处理，${alertQuietText(hours)}内不再提醒这一条`
+  return level === 'crit' ? base : `${base}（情况变严重时仍会提醒）`
+}
+
 export const ALERT_KIND_LABEL: Readonly<Record<string, string>> = {
   quota_near: '流量快用完',
   quota_used: '流量用完',

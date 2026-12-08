@@ -768,9 +768,11 @@ func (s *Store) DeleteSubscriber(ctx context.Context, id int64) error {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("%w: subscriber %d", ErrNotFound, id)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE ref=? AND resolved_at IS NULL`,
-			fmtTime(now()), "subscriber:"+strconv.FormatInt(id, 10))
-		return err
+		ref := "subscriber:" + strconv.FormatInt(id, 10)
+		if _, err = tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE ref=? AND resolved_at IS NULL`, fmtTime(now()), ref); err != nil {
+			return err
+		}
+		return dropAlertQuiet(ctx, tx, ref)
 	})
 }
 
@@ -1236,6 +1238,9 @@ func (s *Store) PruneUsage(ctx context.Context) error {
 		{`DELETE FROM sub_fetch_log WHERE at < ?`, fmtTime(n.Add(-90 * 24 * time.Hour))},
 		{`DELETE FROM ext_sub_usage WHERE day < ?`, n.Add(-30 * 24 * time.Hour).Unix()},
 		{`DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?`, fmtTime(n.Add(-30 * 24 * time.Hour))},
+		// quiet periods end within AlertQuietMax; until is RFC3339Nano, so
+		// compare with a day of slack rather than to the second
+		{`DELETE FROM alert_quiet WHERE until < ?`, fmtTime(n.Add(-24 * time.Hour))},
 	}, pruneTrafficQueries(n)...) {
 		if _, err := s.db.ExecContext(ctx, q.sql, q.arg); err != nil {
 			return err
@@ -1249,12 +1254,27 @@ func (s *Store) PruneUsage(ctx context.Context) error {
 // ---------------------------------------------------------------------------
 
 // RaiseAlert opens (or updates the message of) the open alert kind+ref.
+// v0.36: no new alert is opened while kind+ref is quiet after the admin
+// marked it handled (ResolveAlert), unless it is more severe now.
 func (s *Store) RaiseAlert(ctx context.Context, kind, ref, level, msg string) error {
-	t := fmtTime(now())
-	_, err := s.db.ExecContext(ctx, `INSERT INTO alerts (kind, ref, level, message, created_at, updated_at) VALUES (?,?,?,?,?,?)
-		ON CONFLICT(kind, ref) WHERE resolved_at IS NULL DO UPDATE SET level=excluded.level, message=excluded.message, updated_at=excluded.updated_at`,
-		kind, ref, level, msg, t, t)
-	return err
+	n := now()
+	t := fmtTime(n)
+	return s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE alerts SET level=?, message=?, updated_at=? WHERE kind=? AND ref=? AND resolved_at IS NULL`,
+			level, msg, t, kind, ref)
+		if err != nil {
+			return err
+		}
+		if c, _ := res.RowsAffected(); c > 0 {
+			return nil
+		}
+		if quiet, err := alertQuieted(ctx, tx, kind, ref, level, n); err != nil || quiet {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO alerts (kind, ref, level, message, created_at, updated_at) VALUES (?,?,?,?,?,?)`,
+			kind, ref, level, msg, t, t)
+		return err
+	})
 }
 
 // ClearAlert resolves the open alert kind+ref (no-op when none).
@@ -1263,16 +1283,34 @@ func (s *Store) ClearAlert(ctx context.Context, kind, ref string) error {
 	return err
 }
 
-// ResolveAlert resolves alert id.
-func (s *Store) ResolveAlert(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE id=? AND resolved_at IS NULL`, fmtTime(now()), id)
-	if err != nil {
+// ResolveAlert resolves alert id, marked handled by the admin, and keeps
+// its kind+ref quiet for `quiet` (<= 0: AlertQuietDefault; capped at
+// AlertQuietMax): the checks raise it again only after that, or sooner when
+// it turns more severe. Returns the end of the quiet period.
+func (s *Store) ResolveAlert(ctx context.Context, id int64, quiet time.Duration) (time.Time, error) {
+	if quiet <= 0 {
+		quiet = AlertQuietDefault
+	}
+	quiet = min(quiet, AlertQuietMax)
+	n := now()
+	until := n.Add(quiet)
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var kind, ref, level string
+		err := tx.QueryRowContext(ctx, `SELECT kind, ref, level FROM alerts WHERE id=? AND resolved_at IS NULL`, id).Scan(&kind, &ref, &level)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: alert %d", ErrNotFound, id)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE alerts SET resolved_at=? WHERE id=?`, fmtTime(n), id); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO alert_quiet (kind, ref, level, until) VALUES (?,?,?,?)
+			ON CONFLICT(kind, ref) DO UPDATE SET level=excluded.level, until=excluded.until`, kind, ref, level, fmtTime(until))
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: alert %d", ErrNotFound, id)
-	}
-	return nil
+	})
+	return until, err
 }
 
 // ListAlerts returns open alerts (and the last 100 resolved ones when all).
@@ -1481,8 +1519,10 @@ func (s *Store) DeleteExternalSub(ctx context.Context, id int64) ([]string, erro
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("%w: external subscription %d", ErrNotFound, id)
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM ext_sub_usage WHERE ext_id=?`, id)
-		return err
+		if _, err = tx.ExecContext(ctx, `DELETE FROM ext_sub_usage WHERE ext_id=?`, id); err != nil {
+			return err
+		}
+		return dropAlertQuiet(ctx, tx, "ext:"+strconv.FormatInt(id, 10))
 	})
 	return kept, err
 }
