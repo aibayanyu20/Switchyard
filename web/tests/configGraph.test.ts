@@ -247,7 +247,7 @@ test('edit links: the server link first, else a guess from the layer', () => {
   assert.equal(ruleEditLink(g, { layer: 'node', ruleId: 3 }), null)
   assert.deepEqual(ruleEditLink(g, { layer: 'external' }), { to: '/subscriptions?tab=external', text: '去看外部订阅' })
   const unknown: ConfigGraphResponse = { ...g, subject: { kind: 'unknown', name: 'x', via: ['gateway'] } }
-  assert.deepEqual(ruleEditLink(unknown, { layer: 'default' }), { to: { name: 'gateway' }, text: '去旁路由设置里修改' })
+  assert.deepEqual(ruleEditLink(unknown, { layer: 'default' }), { to: { name: 'gateway', query: { tab: 'devices' } }, text: '去旁路由设置里修改' })
   assert.deepEqual(ruleEditLink(unknown, { layer: 'global', ruleId: 1 })?.to, { name: 'rules', query: { rule: '1' } })
   const profile: ConfigGraphResponse = { ...g, subject: { kind: 'profile', id: 2, name: 'p', via: [] } }
   assert.deepEqual(ruleEditLink(profile, { layer: 'profile', ruleId: 8 }), { to: { name: 'rule-profile', params: { id: 2 }, query: { rule: '8' } }, text: '去规则方案里修改' })

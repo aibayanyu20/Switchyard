@@ -148,7 +148,7 @@ func NormMACs(hws []net.HardwareAddr) []string {
 }
 
 // ErrNoLAN means there is no IPv4 client network to protect.
-var ErrNoLAN = errors.New("没有检测到局域网 IPv4 网段，断网保护没有生效；请在「高级 → 网络」里填写局域网网段")
+var ErrNoLAN = errors.New("没有检测到局域网 IPv4 网段，断网保护没有生效；请在「旁路由 → 网络」里填写局域网网段")
 
 // Ruleset returns the `nft -f -` script that atomically (one transaction)
 // replaces the guard table, and the source prefixes it covers. "add table"

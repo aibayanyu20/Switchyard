@@ -343,7 +343,7 @@ func unknownSubject(in *Input, x *index) *subject {
 	}
 	s := globalRulesSubject(in, x, subUnknown, Scope{Type: ScopeUnknown, Name: "其他设备（默认策略）"}, g.UnknownOutbound)
 	s.Gateway = true
-	s.DefaultLink = "/gateway"
+	s.DefaultLink = "/gateway?tab=devices" // v0.35: 陌生设备怎么处理 is on the 接入设备 tab
 	return s
 }
 

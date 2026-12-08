@@ -729,3 +729,49 @@ export function gatewayCheckSuggestions(error: string, serverIp = ''): { text: s
     { text: GATEWAY_TIPS.ipv6, action: 'none' },
   ]
 }
+
+// ---------------------------------------------------------------------------
+// 旁路由 page tabs (v0.35): ?tab= on /gateway
+// ---------------------------------------------------------------------------
+
+/** '' = 检测与开启 (the default, no query): what a first visit and every old /gateway link land on */
+export type GatewayTab = '' | 'devices' | 'dns' | 'network'
+
+/** in this order; 本地解析 only on a server that knows the setting (see gatewayTabs) */
+export const GATEWAY_TABS: readonly { key: GatewayTab, label: string }[] = [
+  { key: '', label: '检测与开启' },
+  { key: 'devices', label: '接入设备' },
+  { key: 'dns', label: '本地解析' },
+  { key: 'network', label: '网络' },
+]
+
+/** the tabs this server has: an older one without 本地解析 has no 本地解析 tab */
+export function gatewayTabs(hasLocalDns: boolean): readonly { key: GatewayTab, label: string }[] {
+  return hasLocalDns ? GATEWAY_TABS : GATEWAY_TABS.filter(t => t.key !== 'dns')
+}
+
+/** ?tab= → tab; anything unknown (or ?tab=dns on an older server) is the default tab */
+export function gatewayTabFrom(q: unknown, hasLocalDns: boolean): GatewayTab {
+  const t = typeof q === 'string' ? q : ''
+  return gatewayTabs(hasLocalDns).some(x => x.key === t) ? t as GatewayTab : ''
+}
+
+/**
+ * The page's shared draft fields, by the tab that edits them (the 检测与开启 switches save at
+ * once and are not in the draft). A tab whose fields differ from the saved ones gets a dot.
+ */
+export const GATEWAY_TAB_FIELDS = {
+  devices: ['unknownPolicy', 'unknownOutbound'],
+  dns: ['localDns'],
+  network: ['lanCidrs', 'lanInterface', 'remoteDns', 'tunAddress', 'dnsIpv4Only'],
+} as const satisfies Record<Exclude<GatewayTab, ''>, readonly string[]>
+
+/** tabs with unsaved edits (same JSON comparison as useDraft) */
+export function gatewayDirtyTabs(draft: Record<string, unknown>, saved: Record<string, unknown>): Set<GatewayTab> {
+  const out = new Set<GatewayTab>()
+  for (const [tab, keys] of Object.entries(GATEWAY_TAB_FIELDS)) {
+    if (keys.some(k => JSON.stringify(draft[k]) !== JSON.stringify(saved[k])))
+      out.add(tab as GatewayTab)
+  }
+  return out
+}

@@ -349,10 +349,10 @@ func (h *hostEnv) preflight(ctx context.Context, g model.GatewaySettings, sbVers
 		add(model.CheckLAN, "局域网网段", model.PreflightOK, d, "")
 	case lan.iface != "" && !lan.found:
 		add(model.CheckLAN, "局域网网段", model.PreflightFail, "网卡 "+lan.iface+" 不存在",
-			"在旁路由设置里改成正确的网卡名，或留空自动检测；也可以手动填写局域网网段（如 192.168.1.0/24）")
+			"在「旁路由 → 网络」里改成正确的网卡名，或留空自动检测；也可以手动填写局域网网段（如 192.168.1.0/24）")
 	default:
 		add(model.CheckLAN, "局域网网段", model.PreflightFail, "没有检测到局域网 IPv4 网段",
-			"在旁路由设置里手动填写局域网网段（如 192.168.1.0/24）")
+			"在「旁路由 → 网络」里手动填写局域网网段（如 192.168.1.0/24）")
 	}
 
 	if lan.global6 {

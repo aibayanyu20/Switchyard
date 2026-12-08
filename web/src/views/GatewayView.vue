@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import type { Device, GatewaySettings, GatewayUnknownPolicy, OutboundRef } from '@/api/types'
+import type { GatewayTab } from '@/utils/gateway'
 import type { LocalDnsRow } from '@/utils/localDns'
-import { ApartmentOutlined, CheckOutlined } from '@antdv-next/icons'
+import { ApartmentOutlined, ArrowRightOutlined, CheckOutlined } from '@antdv-next/icons'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import CopyField from '@/components/common/CopyField.vue'
 import OutboundSelect from '@/components/common/OutboundSelect.vue'
 import DiscoveredClients from '@/components/gateway/DiscoveredClients.vue'
 import GatewayGuide from '@/components/gateway/GatewayGuide.vue'
 import LocalDnsField from '@/components/gateway/LocalDnsField.vue'
 import PreflightList from '@/components/gateway/PreflightList.vue'
-import AdvancedSection from '@/components/ui/AdvancedSection.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import InfoTip from '@/components/ui/InfoTip.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
@@ -19,6 +20,7 @@ import StatusBadge from '@/components/ui/StatusBadge.vue'
 import UnsavedBar from '@/components/ui/UnsavedBar.vue'
 import { useDraft } from '@/composables/useDraft'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
+import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useApplyStore } from '@/stores/apply'
 import { useDevicesStore } from '@/stores/devices'
 import { useGatewayStore } from '@/stores/gateway'
@@ -26,7 +28,7 @@ import { useOnboardingStore } from '@/stores/onboarding'
 import { useStatusStore } from '@/stores/status'
 import { useUiStore } from '@/stores/ui'
 import { confirm, feedback } from '@/utils/feedback'
-import { KILL_SWITCH_HINT, killSwitchCanRetry, killSwitchStatus, parseLanCidrs } from '@/utils/gateway'
+import { gatewayDirtyTabs, gatewayTabFrom, gatewayTabs, KILL_SWITCH_HINT, killSwitchCanRetry, killSwitchStatus, parseLanCidrs } from '@/utils/gateway'
 import { localDnsProblem, localDnsRecords, localDnsRows } from '@/utils/localDns'
 
 const gateway = useGatewayStore()
@@ -117,7 +119,7 @@ async function retryKillSwitch() {
     feedback.message.success('断网保护已生效')
 }
 
-// ---- steps ----
+// ---- steps (v0.35: ① ② on 检测与开启, ③ ④ are ① ② of 接入设备) ----
 const preflightOk = computed(() => !!preflight.value?.ok)
 const gatewayDevices = computed(() => devicesStore.devices.filter(d => (d.sourceIps?.length ?? 0) + (d.sourceMacs?.length ?? 0) > 0))
 const steps = computed(() => [
@@ -127,7 +129,7 @@ const steps = computed(() => [
   { key: 'add', done: gatewayDevices.value.length > 0 },
 ])
 
-// ---- 高级 + 本地解析: unknown-device policy, network, local names (useDraft + UnsavedBar + leave guard) ----
+// ---- 陌生设备 + 本地解析 + 网络: one draft for three tabs (useDraft + UnsavedBar + leave guard) ----
 interface FormModel {
   unknownPolicy: GatewayUnknownPolicy
   unknownOutbound: OutboundRef
@@ -153,8 +155,8 @@ function toForm(s: GatewaySettings | null): FormModel {
   }
 }
 
-// ---- 本地解析 (v0.34): its own card, same draft + UnsavedBar ----
-/** older servers have no localDns key: hide the card */
+// ---- 本地解析 (v0.34): its own card (v0.35: its own tab), same draft + UnsavedBar ----
+/** older servers have no localDns key: no 本地解析 tab */
 const hasLocalDns = computed(() => !!settings.value && 'localDns' in settings.value)
 /** a save was attempted with a problem: show every problem of the rows */
 const localDnsTouched = ref(false)
@@ -185,6 +187,9 @@ async function saveForm() {
   if (localDnsProblem(draft.value.localDns)) {
     localDnsTouched.value = true
     feedback.message.error('本地解析有填写不对的地方，改好后再保存')
+    // the save bar is on every tab: show the 本地解析 tab first, then the card
+    await selectTab('dns')
+    await nextTick()
     document.getElementById('gw-local-dns')?.scrollIntoView({ block: 'start', behavior: 'smooth' })
     return
   }
@@ -215,10 +220,61 @@ function onCidrs(v: unknown) {
 const detectedCidrs = computed(() => preflight.value?.lanCidrs?.join('、') || status.value?.lanCidrs?.join('、') || '')
 const detectedIface = computed(() => preflight.value?.lanInterface || status.value?.lanInterface || '')
 const cidrPlaceholder = computed(() => detectedCidrs.value ? `自动：${detectedCidrs.value}` : '例如 192.168.1.0/24')
-const advCount = computed(() => {
-  const d = draft.value
-  return [d.unknownPolicy !== 'allow', d.unknownOutbound !== 'direct', d.lanCidrs.length > 0, !!d.lanInterface, !!d.remoteDns, !!d.tunAddress, d.dnsIpv4Only].filter(Boolean).length
+
+// ---- tabs (v0.35): 检测与开启 | 接入设备 | 本地解析 | 网络, ?tab= ----
+// One long page made every setting a scroll away (本地解析 at the very bottom). The tabs only
+// switch what is shown: the draft above lives in this view, so switching never loses an edit
+// and never asks; the bodies stay mounted (v-show) except the polling 发现的设备 list.
+const route = useRoute()
+const router = useRouter()
+const mobile = useMediaQuery('(max-width: 767px)')
+const showTabs = computed(() => supported.value && !unsupportedOs.value)
+const tab = computed(() => gatewayTabFrom(route.query.tab, hasLocalDns.value))
+
+/** replace (no history per tab); keeps the other query keys; the default tab has no ?tab */
+function selectTab(k: string | number): Promise<unknown> {
+  const t = gatewayTabFrom(String(k), hasLocalDns.value)
+  if (t === tab.value)
+    return Promise.resolve()
+  return router.replace({ query: { ...route.query, tab: t || undefined } })
+}
+/**
+ * 「去接入设备」 sits below the steps: jump back up to the tab's first card. v-show hides the
+ * button that had focus, which drops focus to <body>; hand it to the now-selected tab so
+ * keyboard and screen-reader users land on 接入设备 instead of the top of the document.
+ */
+async function goDevices() {
+  await selectTab('devices')
+  await nextTick()
+  document.querySelector<HTMLElement>('.sy-gw-tabs [role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+/** the next-step caption: with the gateway off, changing a device's gateway would cut its internet */
+const nextStepHint = computed(() => {
+  if (gatewayDevices.value.length)
+    return `已添加 ${gatewayDevices.value.length} 台旁路由设备`
+  if (!enabled.value)
+    return '先完成上面两步、打开旁路由，再把设备接进来'
+  return '还没有设备：把手机、电视的网关改成本服务器，再一键添加'
 })
+
+const dirtyTabs = computed(() => gatewayDirtyTabs({ ...draft.value }, { ...savedForm.value }))
+const localDnsCount = computed(() => settings.value?.localDns?.length ?? 0)
+/** label + 本地解析 count + a dot (with its words for screen readers) on a tab with unsaved edits */
+function tabLabel(key: GatewayTab, label: string) {
+  const n = key === 'dns' ? localDnsCount.value : 0
+  const changed = dirtyTabs.value.has(key)
+  if (!n && !changed)
+    return label
+  return h('span', { class: 'sy-gw-tab' }, [
+    label,
+    n ? h('span', { 'class': 'sy-gw-tab-count text-caption', 'aria-label': `${n} 条` }, String(n)) : null,
+    changed ? h('span', { class: 'sy-gw-tab-dot', title: '有未保存的修改' }, [h('span', { class: 'sr-only' }, '（有未保存的修改）')]) : null,
+  ])
+}
+/** a-tabs gets a non-empty key for the default tab (its overflow menu keys by it); selectTab maps it back to '' */
+const START_KEY = 'start'
+const tabItems = computed(() => gatewayTabs(hasLocalDns.value).map(t => ({ key: t.key || START_KEY, label: tabLabel(t.key, t.label) })))
 
 function onAdded(d: Device) {
   devicesStore.upsert(d)
@@ -227,7 +283,22 @@ function onAdded(d: Device) {
 
 <template>
   <!-- v0.16: header and steps share the 880px column (the title lines up with the cards) -->
-  <PageHeader title="旁路由" sub="手机、电视改一下网关就能用，设备上不用装任何东西" narrow />
+  <PageHeader title="旁路由" sub="手机、电视改一下网关就能用，设备上不用装任何东西" narrow>
+    <!-- v0.35: the state on every tab (phones have no title row: beside the sub line) -->
+    <template v-if="showTabs && !mobile" #title-extra>
+      <StatusBadge v-if="!enabled" tone="neutral" label="未开启" />
+      <StatusBadge v-else-if="active" tone="ok" label="已生效" />
+      <StatusBadge v-else tone="warn" label="还没生效" />
+    </template>
+    <template v-if="showTabs && mobile" #primary>
+      <StatusBadge v-if="!enabled" tone="neutral" label="未开启" />
+      <StatusBadge v-else-if="active" tone="ok" label="已生效" />
+      <StatusBadge v-else tone="warn" label="还没生效" />
+    </template>
+    <template v-if="showTabs" #tabs>
+      <a-tabs :active-key="tab || START_KEY" :items="tabItems" class="sy-gw-tabs" @change="selectTab" />
+    </template>
+  </PageHeader>
 
   <div v-if="!supported" class="sy-narrow">
     <EmptyState framed :icon="ApartmentOutlined" tone="neutral" title="当前服务器版本不支持旁路由" description="请升级 Switchyard 到 v0.5 或更新版本。" />
@@ -244,204 +315,235 @@ function onAdded(d: Device) {
   </div>
 
   <div v-else class="sy-narrow">
-    <ol class="sy-gw-steps" aria-label="开启旁路由的步骤">
-      <!-- ① 主机检查 -->
-      <li class="sy-gw-step" :class="{ 'is-done': steps[0]!.done }">
-        <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[0]!.done" /><template v-else>1</template></span>
-        <PreflightList class="sy-gw-card" :preflight="preflight" :checking="checking" @recheck="gateway.runPreflight()" />
-      </li>
+    <!-- 检测与开启 (default tab) -->
+    <div v-show="tab === ''" class="sy-gw-pane">
+      <ol class="sy-gw-steps" aria-label="开启旁路由的步骤">
+        <!-- ① 主机检查 -->
+        <li class="sy-gw-step" :class="{ 'is-done': steps[0]!.done }">
+          <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[0]!.done" /><template v-else>1</template></span>
+          <PreflightList class="sy-gw-card" :preflight="preflight" :checking="checking" @recheck="gateway.runPreflight()" />
+        </li>
 
-      <!-- ② 开启旁路由 -->
-      <li class="sy-gw-step" :class="{ 'is-done': steps[1]!.done }">
-        <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[1]!.done" /><template v-else>2</template></span>
-        <SectionCard class="sy-gw-card" title="开启旁路由" description="开启后，网关指向本服务器的设备会自动按规则分流；代理账号不受影响">
-          <template #extra>
-            <a-switch
-              :checked="enabled"
-              :loading="toggling || (!settings && gateway.loading)"
-              :disabled="!settings || (!!preflight && !preflightOk && !enabled)"
-              aria-label="开启旁路由"
-              @change="(v: unknown) => toggle(!!v)"
+        <!-- ② 开启旁路由 -->
+        <li class="sy-gw-step" :class="{ 'is-done': steps[1]!.done }">
+          <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[1]!.done" /><template v-else>2</template></span>
+          <SectionCard class="sy-gw-card" title="开启旁路由" description="开启后，网关指向本服务器的设备会自动按规则分流；代理账号不受影响">
+            <template #extra>
+              <a-switch
+                :checked="enabled"
+                :loading="toggling || (!settings && gateway.loading)"
+                :disabled="!settings || (!!preflight && !preflightOk && !enabled)"
+                aria-label="开启旁路由"
+                @change="(v: unknown) => toggle(!!v)"
+              />
+            </template>
+            <div class="sy-stack">
+              <div class="sy-row flex-wrap">
+                <StatusBadge v-if="!enabled" tone="neutral" label="未开启" />
+                <StatusBadge v-else-if="active" tone="ok" label="已生效" />
+                <StatusBadge v-else tone="warn" label="还没生效" />
+                <span v-if="!enabled && !preflightOk && preflight" class="text-caption text-sy-faint">先通过上面的主机检查</span>
+              </div>
+              <a-alert v-if="enabled && status && !active" type="warning" show-icon title="旁路由还没生效">
+                <template #description>
+                  <div class="sy-break">
+                    {{ status.error || '主机检查有没通过的项目，处理后点「重试」。代理账号方式不受影响。' }}
+                  </div>
+                </template>
+                <template #action>
+                  <a-button size="small" type="primary" :loading="applyStore.reapplying" @click="retryApply">
+                    重试
+                  </a-button>
+                </template>
+              </a-alert>
+              <div class="sy-gw-ks">
+                <div class="sy-gw-ks-head">
+                  <div class="min-w-0">
+                    <div class="font-500">
+                      断网保护（推荐）
+                    </div>
+                    <div class="text-caption text-sy-faint">
+                      {{ KILL_SWITCH_HINT }}
+                    </div>
+                  </div>
+                  <a-switch
+                    :checked="killSwitchOn"
+                    :loading="ksSaving"
+                    :disabled="!settings"
+                    aria-label="断网保护"
+                    @change="(v: unknown) => setKillSwitch(!!v)"
+                  />
+                </div>
+                <div v-if="ksStatus.label" class="sy-row flex-wrap mt-2">
+                  <StatusBadge :tone="ksStatus.tone === 'off' ? 'neutral' : ksStatus.tone" :label="ksStatus.label" />
+                  <span v-if="ksStatus.detail" class="text-caption sy-break" :class="ksStatus.tone === 'warn' ? 'color-ant-warning' : 'text-sy-faint'">{{ ksStatus.detail }}</span>
+                  <a-button
+                    v-if="killSwitchCanRetry(ksStatus)"
+                    size="small"
+                    :loading="applyStore.reapplying"
+                    aria-label="重试断网保护"
+                    @click="retryKillSwitch"
+                  >
+                    重试
+                  </a-button>
+                </div>
+              </div>
+              <div v-if="serverIp" class="sy-gw-ip">
+                <CopyField label="服务器 IP" :value="serverIp" />
+              </div>
+              <span v-else class="text-body-sm color-ant-warning">还没检测到局域网 IP</span>
+            </div>
+          </SectionCard>
+        </li>
+      </ol>
+
+      <!-- v0.35: the next step lives on its own tab: say where -->
+      <SectionCard variant="inset" class="sy-gw-next">
+        <div class="sy-gw-next-row">
+          <div class="min-w-0">
+            <div class="font-500">
+              下一步：把设备接进来
+            </div>
+            <div class="text-caption text-sy-faint">
+              {{ nextStepHint }}
+            </div>
+          </div>
+          <a-button :type="enabled && active && !gatewayDevices.length ? 'primary' : 'default'" icon-placement="end" @click="goDevices">
+            去接入设备
+            <template #icon>
+              <ArrowRightOutlined />
+            </template>
+          </a-button>
+        </div>
+      </SectionCard>
+    </div>
+
+    <!-- 接入设备 -->
+    <div v-show="tab === 'devices'" class="sy-gw-pane">
+      <ol class="sy-gw-steps" aria-label="接入设备的步骤">
+        <!-- ① 改网关 -->
+        <li class="sy-gw-step" :class="{ 'is-done': steps[2]!.done }">
+          <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[2]!.done" /><template v-else>1</template></span>
+          <SectionCard class="sy-gw-card" :title="serverIp ? `把设备的网关改成 ${serverIp}` : '把设备的网关改成本服务器'" description="网关和 DNS 都填这个地址，改完设备就会出现在下一步">
+            <GatewayGuide plain title="" scope="device" />
+          </SectionCard>
+        </li>
+
+        <!-- ② 发现 → 添加 -->
+        <li class="sy-gw-step" :class="{ 'is-done': steps[3]!.done }">
+          <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[3]!.done" /><template v-else>2</template></span>
+          <SectionCard class="sy-gw-card" title="看到设备出现，一键添加" description="添加后可以单独给它选节点和规则">
+            <!-- it polls every 10 s: only while this tab is shown -->
+            <DiscoveredClients v-if="tab === 'devices'" plain :devices="devicesStore.devices" @added="onAdded" @customize="c => ui.openAddDevice({ client: c })" />
+            <div v-if="gatewayDevices.length" class="sy-gw-added">
+              <div class="text-caption text-sy-faint mb-1">
+                已添加的旁路由设备
+              </div>
+              <ul class="sy-gw-list">
+                <li v-for="d in gatewayDevices" :key="d.id">
+                  <RouterLink :to="{ name: 'device', params: { id: d.id } }" class="font-500">
+                    {{ d.name }}
+                  </RouterLink>
+                  <span class="mono text-caption text-sy-faint sy-break">{{ [...(d.sourceIps ?? []), ...(d.sourceMacs ?? [])].join('、') }}</span>
+                  <StatusBadge v-if="!d.enabled" tone="neutral" label="已停用" />
+                </li>
+              </ul>
+            </div>
+          </SectionCard>
+        </li>
+      </ol>
+
+      <SectionCard title="陌生设备怎么处理" description="网关指向本服务器、但还没添加成设备的局域网设备">
+        <a-radio-group v-model:value="draft.unknownPolicy" class="grid! gap-2">
+          <a-radio value="allow">
+            <span class="font-500">允许上网</span>
+            <span class="text-body-sm color-ant-text-tertiary ml-1">先按分流规则，其余走下面选的出口</span>
+          </a-radio>
+          <a-radio value="block">
+            <span class="font-500">禁止上网</span>
+            <span class="text-body-sm color-ant-text-tertiary ml-1">只有添加过的设备能上网</span>
+          </a-radio>
+        </a-radio-group>
+        <div v-if="draft.unknownPolicy === 'allow'" class="mt-4">
+          <div class="font-500 mb-1">
+            陌生设备的出口
+          </div>
+          <OutboundSelect v-model:value="draft.unknownOutbound" :warn-dead="false" class="w-full sm:max-w-[360px]" />
+          <div class="text-caption text-sy-faint mt-1">
+            一般选「直连」，确认是谁的设备后再单独给它选节点
+          </div>
+        </div>
+      </SectionCard>
+    </div>
+
+    <!-- 本地解析 (v0.34; v0.35 its own tab) -->
+    <div v-if="hasLocalDns" v-show="tab === 'dns'" class="sy-gw-pane">
+      <SectionCard
+        id="gw-local-dns"
+        class="sy-gw-ldns"
+        title="本地解析"
+        description="在家用域名访问自己的服务（Gitea、NAS…）时，直接连它的内网 IP，不绕外网。只对网关和 DNS 都指向本服务器的设备有效。"
+      >
+        <template #title>
+          <span class="sy-row gap-1.5">本地解析 <a-tag :bordered="false" class="m-0! text-caption px-1.5!">可选</a-tag><InfoTip :text="LOCAL_DNS_TIP" /></span>
+        </template>
+        <div v-if="!enabled" class="text-caption text-sy-muted mb-2">
+          旁路由开启后生效
+        </div>
+        <LocalDnsField v-model="draft.localDns" :touched="localDnsTouched" />
+      </SectionCard>
+    </div>
+
+    <!-- 网络 -->
+    <div v-show="tab === 'network'" class="sy-gw-pane">
+      <SectionCard title="网络" description="一般不用改，留空 = 自动检测">
+        <a-form layout="vertical" :model="draft" @submit.prevent>
+          <a-form-item>
+            <template #label>
+              <span class="sy-row">局域网网段 <InfoTip text="只有这些网段里的陌生设备会按「接入设备」里选的方式处理、出现在「发现的设备」里。" /></span>
+            </template>
+            <a-select
+              :value="draft.lanCidrs"
+              mode="tags"
+              :open="false"
+              :token-separators="CIDR_SEP"
+              class="w-full mono"
+              :placeholder="cidrPlaceholder"
+              aria-label="局域网网段"
+              @update:value="onCidrs"
             />
-          </template>
-          <div class="sy-stack">
-            <div class="sy-row flex-wrap">
-              <StatusBadge v-if="!enabled" tone="neutral" label="未开启" />
-              <StatusBadge v-else-if="active" tone="ok" label="已生效" />
-              <StatusBadge v-else tone="warn" label="还没生效" />
-              <span v-if="!enabled && !preflightOk && preflight" class="text-caption text-sy-faint">先通过上面的主机检查</span>
+            <div v-for="msg in cidrErrors" :key="msg" class="text-caption color-ant-error mt-1">
+              {{ msg }}
             </div>
-            <a-alert v-if="enabled && status && !active" type="warning" show-icon title="旁路由还没生效">
-              <template #description>
-                <div class="sy-break">
-                  {{ status.error || '主机检查有没通过的项目，处理后点「重试」。代理账号方式不受影响。' }}
-                </div>
-              </template>
-              <template #action>
-                <a-button size="small" type="primary" :loading="applyStore.reapplying" @click="retryApply">
-                  重试
-                </a-button>
-              </template>
-            </a-alert>
-            <div class="sy-gw-ks">
-              <div class="sy-gw-ks-head">
-                <div class="min-w-0">
-                  <div class="font-500">
-                    断网保护（推荐）
-                  </div>
-                  <div class="text-caption text-sy-faint">
-                    {{ KILL_SWITCH_HINT }}
-                  </div>
-                </div>
-                <a-switch
-                  :checked="killSwitchOn"
-                  :loading="ksSaving"
-                  :disabled="!settings"
-                  aria-label="断网保护"
-                  @change="(v: unknown) => setKillSwitch(!!v)"
-                />
-              </div>
-              <div v-if="ksStatus.label" class="sy-row flex-wrap mt-2">
-                <StatusBadge :tone="ksStatus.tone === 'off' ? 'neutral' : ksStatus.tone" :label="ksStatus.label" />
-                <span v-if="ksStatus.detail" class="text-caption sy-break" :class="ksStatus.tone === 'warn' ? 'color-ant-warning' : 'text-sy-faint'">{{ ksStatus.detail }}</span>
-                <a-button
-                  v-if="killSwitchCanRetry(ksStatus)"
-                  size="small"
-                  :loading="applyStore.reapplying"
-                  aria-label="重试断网保护"
-                  @click="retryKillSwitch"
-                >
-                  重试
-                </a-button>
-              </div>
-            </div>
-            <div v-if="serverIp" class="sy-gw-ip">
-              <CopyField label="服务器 IP" :value="serverIp" />
-            </div>
-            <span v-else class="text-body-sm color-ant-warning">还没检测到局域网 IP</span>
-          </div>
-        </SectionCard>
-      </li>
-
-      <!-- ③ 改网关 -->
-      <li class="sy-gw-step" :class="{ 'is-done': steps[2]!.done }">
-        <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[2]!.done" /><template v-else>3</template></span>
-        <SectionCard class="sy-gw-card" :title="serverIp ? `把设备的网关改成 ${serverIp}` : '把设备的网关改成本服务器'" description="网关和 DNS 都填这个地址，改完设备就会出现在下一步">
-          <GatewayGuide plain title="" scope="device" />
-        </SectionCard>
-      </li>
-
-      <!-- ④ 发现 → 添加 -->
-      <li class="sy-gw-step" :class="{ 'is-done': steps[3]!.done }">
-        <span class="sy-gw-num" aria-hidden="true"><CheckOutlined v-if="steps[3]!.done" /><template v-else>4</template></span>
-        <SectionCard class="sy-gw-card" title="看到设备出现，一键添加" description="添加后可以单独给它选节点和规则">
-          <DiscoveredClients plain :devices="devicesStore.devices" @added="onAdded" @customize="c => ui.openAddDevice({ client: c })" />
-          <div v-if="gatewayDevices.length" class="sy-gw-added">
-            <div class="text-caption text-sy-faint mb-1">
-              已添加的旁路由设备
-            </div>
-            <ul class="sy-gw-list">
-              <li v-for="d in gatewayDevices" :key="d.id">
-                <RouterLink :to="{ name: 'device', params: { id: d.id } }" class="font-500">
-                  {{ d.name }}
-                </RouterLink>
-                <span class="mono text-caption text-sy-faint sy-break">{{ [...(d.sourceIps ?? []), ...(d.sourceMacs ?? [])].join('、') }}</span>
-                <StatusBadge v-if="!d.enabled" tone="neutral" label="已停用" />
-              </li>
-            </ul>
-          </div>
-        </SectionCard>
-      </li>
-    </ol>
-
-    <SectionCard
-      v-if="hasLocalDns"
-      id="gw-local-dns"
-      class="sy-gw-ldns"
-      title="本地解析"
-      description="在家用域名访问自己的服务（Gitea、NAS…）时，直接连它的内网 IP，不绕外网。只对网关和 DNS 都指向本服务器的设备有效。"
-    >
-      <template #title>
-        <span class="sy-row gap-1.5">本地解析 <a-tag :bordered="false" class="m-0! text-caption px-1.5!">可选</a-tag><InfoTip :text="LOCAL_DNS_TIP" /></span>
-      </template>
-      <div v-if="!enabled" class="text-caption text-sy-muted mb-2">
-        旁路由开启后生效
-      </div>
-      <LocalDnsField v-model="draft.localDns" :touched="localDnsTouched" />
-    </SectionCard>
-
-    <AdvancedSection storage-key="gateway" title="高级" :count="advCount">
-      <div class="sy-stack">
-        <SectionCard title="陌生设备怎么处理" description="网关指向本服务器、但还没添加成设备的局域网设备">
-          <a-radio-group v-model:value="draft.unknownPolicy" class="grid! gap-2">
-            <a-radio value="allow">
-              <span class="font-500">允许上网</span>
-              <span class="text-body-sm color-ant-text-tertiary ml-1">先按分流规则，其余走下面选的出口</span>
-            </a-radio>
-            <a-radio value="block">
-              <span class="font-500">禁止上网</span>
-              <span class="text-body-sm color-ant-text-tertiary ml-1">只有添加过的设备能上网</span>
-            </a-radio>
-          </a-radio-group>
-          <div v-if="draft.unknownPolicy === 'allow'" class="mt-4">
-            <div class="font-500 mb-1">
-              陌生设备的出口
-            </div>
-            <OutboundSelect v-model:value="draft.unknownOutbound" :warn-dead="false" class="w-full sm:max-w-[360px]" />
-            <div class="text-caption text-sy-faint mt-1">
-              一般选「直连」，确认是谁的设备后再单独给它选节点
-            </div>
-          </div>
-        </SectionCard>
-
-        <SectionCard title="网络" description="一般不用改，留空 = 自动检测">
-          <a-form layout="vertical" :model="draft" @submit.prevent>
+          </a-form-item>
+          <div class="grid gap-x-4 grid-cols-1 sm:grid-cols-2">
+            <a-form-item label="局域网网卡" :extra="detectedIface ? `当前：${detectedIface}` : undefined">
+              <a-input v-model:value="draft.lanInterface" class="mono" :placeholder="detectedIface || 'eth0'" :maxlength="15" />
+            </a-form-item>
             <a-form-item>
               <template #label>
-                <span class="sy-row">局域网网段 <InfoTip text="只有这些网段里的陌生设备会按上面的方式处理、出现在「发现的设备」里。" /></span>
+                <span class="sy-row">防污染 DNS <InfoTip text="走节点的网站用它解析（经节点发出），防止 DNS 污染。支持 1.1.1.1、tcp://、tls://、https:// 开头的地址。" /></span>
               </template>
-              <a-select
-                :value="draft.lanCidrs"
-                mode="tags"
-                :open="false"
-                :token-separators="CIDR_SEP"
-                class="w-full mono"
-                :placeholder="cidrPlaceholder"
-                aria-label="局域网网段"
-                @update:value="onCidrs"
-              />
-              <div v-for="msg in cidrErrors" :key="msg" class="text-caption color-ant-error mt-1">
-                {{ msg }}
-              </div>
+              <a-input v-model:value="draft.remoteDns" class="mono" placeholder="tcp://1.1.1.1" />
             </a-form-item>
-            <div class="grid gap-x-4 grid-cols-1 sm:grid-cols-2">
-              <a-form-item label="局域网网卡" :extra="detectedIface ? `当前：${detectedIface}` : undefined">
-                <a-input v-model:value="draft.lanInterface" class="mono" :placeholder="detectedIface || 'eth0'" :maxlength="15" />
-              </a-form-item>
-              <a-form-item>
-                <template #label>
-                  <span class="sy-row">防污染 DNS <InfoTip text="走节点的网站用它解析（经节点发出），防止 DNS 污染。支持 1.1.1.1、tcp://、tls://、https:// 开头的地址。" /></span>
-                </template>
-                <a-input v-model:value="draft.remoteDns" class="mono" placeholder="tcp://1.1.1.1" />
-              </a-form-item>
-              <a-form-item label="虚拟网卡地址" extra="不能和局域网重叠，默认 198.18.0.1/30" class="mb-0">
-                <a-input v-model:value="draft.tunAddress" class="mono" placeholder="198.18.0.1/30" />
-              </a-form-item>
+            <a-form-item label="虚拟网卡地址" extra="不能和局域网重叠，默认 198.18.0.1/30" class="mb-0">
+              <a-input v-model:value="draft.tunAddress" class="mono" placeholder="198.18.0.1/30" />
+            </a-form-item>
+          </div>
+          <a-form-item id="gw-dns-ipv4" class="mb-0 mt-4">
+            <label class="sy-row cursor-pointer">
+              <a-switch v-model:checked="draft.dnsIpv4Only" size="small" />
+              <span class="text-body-sm">只返回 IPv4 地址（防止 IPv6 绕过）</span>
+            </label>
+            <div class="text-caption text-sy-faint mt-1">
+              设备查 DNS 只拿到 IPv4 地址，不会用 IPv6 绕过旁路由直接上网、暴露真实 IP。纯 IPv6 的网站会打不开（很少见）
             </div>
-            <a-form-item id="gw-dns-ipv4" class="mb-0 mt-4">
-              <label class="sy-row cursor-pointer">
-                <a-switch v-model:checked="draft.dnsIpv4Only" size="small" />
-                <span class="text-body-sm">只返回 IPv4 地址（防止 IPv6 绕过）</span>
-              </label>
-              <div class="text-caption text-sy-faint mt-1">
-                设备查 DNS 只拿到 IPv4 地址，不会用 IPv6 绕过旁路由直接上网、暴露真实 IP。纯 IPv6 的网站会打不开（很少见）
-              </div>
-            </a-form-item>
-          </a-form>
-        </SectionCard>
-      </div>
-    </AdvancedSection>
+          </a-form-item>
+        </a-form>
+      </SectionCard>
+    </div>
 
+    <!-- one bar for the three tabs' draft: shown on every tab while something is unsaved -->
     <UnsavedBar :count="count" :saving="saving" @undo="resetForm" @save="saveForm" />
   </div>
 </template>
@@ -511,8 +613,39 @@ function onAdded(d: Device) {
   border-top: 1px solid var(--sy-line);
 }
 .sy-gw-ldns {
-  margin-bottom: 16px;
   scroll-margin-top: 72px;
+}
+/* v0.35 tabs: the bar sits right under the header line; the 本地解析 count and unsaved dot
+   (global: the labels also render in the tabs' overflow menu on narrow screens) */
+.sy-gw-tabs :deep(.ant-tabs-nav) {
+  margin-bottom: 0;
+}
+:global(.sy-gw-tab) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:global(.sy-gw-tab-count) {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--sy-sunken);
+  color: var(--sy-muted);
+  line-height: 18px;
+  text-align: center;
+}
+:global(.sy-gw-tab-dot) {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--sy-warn);
+}
+.sy-gw-next-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
 }
 .sy-gw-list {
   display: grid;

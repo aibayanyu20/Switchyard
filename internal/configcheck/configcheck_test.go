@@ -437,7 +437,7 @@ func TestLocalDNSPublicFinding(t *testing.T) {
 	}
 	f := fs[0]
 	if f.Title != "本地解析指向了外网地址" || f.Detail+f.Fix != "「git.example.com」指向的 1.2.3.4 不是局域网地址。如果那台机器在局域网里，改成它的内网 IP（通常 192.168.、10. 或 172.16–31. 开头）；故意的可以忽略。" ||
-		f.Action == nil || f.Action.Type != "link" || f.Action.To != "/gateway" || f.Scope.Type != ScopeGateway {
+		f.Action == nil || f.Action.Type != "link" || f.Action.To != "/gateway?tab=dns" || f.Scope.Type != ScopeGateway {
 		t.Fatalf("%+v", f)
 	}
 	// Aggregate: at most 5 listed.
@@ -448,6 +448,32 @@ func TestLocalDNSPublicFinding(t *testing.T) {
 	fs = byKind(Run(in), KindGWLocalDNSPublic)
 	if len(fs) != 1 || strings.Count(fs[0].Detail, "指向的") != 5 || !strings.Contains(fs[0].Detail, " 等 7 条不是局域网地址。") {
 		t.Fatalf("%+v", fs)
+	}
+}
+
+// v0.35: the 旁路由 page has tabs; each gateway finding links to the one with its setting.
+func TestGatewayFindingLinks(t *testing.T) {
+	in := withGateway(t, cleanInput())
+	in.Gateway.IPv6Warn = true
+	in.Settings.Gateway.DNSIPv4Only = true // the Info variant (the Danger one has a setting action)
+	in.Settings.Gateway.RemoteDNS = "https://dns.google/dns-query"
+	in.Settings.Gateway.KillSwitch = new(false)
+	in.Settings.Gateway.LocalDNS = []model.LocalDNSRecord{{Domain: "git.example.com", IPs: []string{"1.2.3.4"}}}
+	fs := Run(in)
+	for kind, want := range map[string]string{
+		KindGWIPv6Bypass:     "/gateway?tab=network",
+		KindGWRemoteHostname: "/gateway?tab=network",
+		KindGWLocalDNSPublic: "/gateway?tab=dns",
+		KindKillSwitchOff:    "/gateway",
+	} {
+		got := byKind(fs, kind)
+		if len(got) != 1 || got[0].Action == nil || got[0].Action.Type != "link" || got[0].Action.To != want || got[0].Action.Label != "去旁路由设置" {
+			t.Fatalf("%s: %+v", kind, got)
+		}
+	}
+	in.Gateway.Active = false
+	if got := byKind(Run(in), KindGWDNSFallback); len(got) != 1 || got[0].Action == nil || got[0].Action.To != "/gateway" {
+		t.Fatalf("fallback: %+v", got)
 	}
 }
 
@@ -566,7 +592,7 @@ func TestGraphGatewayAndUnknown(t *testing.T) {
 		t.Fatalf("direct rule dns %+v", d)
 	}
 	u, ok := Graph(in, GraphUnknown, 0)
-	if !ok || u.Subject.Kind != "unknown" || len(u.Rules) != 2 || u.Rules[1].Exit != "direct" || u.Rules[1].Link != "/gateway" {
+	if !ok || u.Subject.Kind != "unknown" || len(u.Rules) != 2 || u.Rules[1].Exit != "direct" || u.Rules[1].Link != "/gateway?tab=devices" {
 		t.Fatalf("unknown %+v", u)
 	}
 }

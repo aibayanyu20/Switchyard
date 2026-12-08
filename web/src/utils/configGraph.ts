@@ -330,7 +330,7 @@ export function ruleEditLink(g: Pick<ConfigGraphResponse, 'subject'>, r: Pick<Gr
     return null // a node rule without the server's link: which node is unknown
   }
   if (s.kind === 'unknown')
-    return r.layer === 'default' ? { to: { name: 'gateway' }, text } : null
+    return r.layer === 'default' ? { to: { name: 'gateway', query: { tab: 'devices' } }, text } : null // v0.35: 陌生设备的出口 is on 接入设备
   if (s.kind === 'profile' && s.id)
     return { to: { name: 'rule-profile', params: { id: s.id }, query: ruleQ }, text }
   return null

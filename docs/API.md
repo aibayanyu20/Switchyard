@@ -906,7 +906,7 @@ evaluated as `fail` and the rest are omitted):
 | `forward_policy` | warn: a forward-hook base chain drops by default (policy drop/reject, or a final catch-all drop/reject rule as in firewalld) with no accept for `sy-tun0`. `iptables -S` and `nft list ruleset` are **both** read and combined (iptables-nft next to a native `inet filter` table: any dropping base chain drops); in the nft output, ip6 tables, `inet sing-box` and — when iptables works — the xtables built-in chains are skipped. warn "无法检测" when neither tool works | `iptables -I FORWARD -i sy-tun0 -j ACCEPT; iptables -I FORWARD -o sy-tun0 -j ACCEPT` (Docker hosts: DOCKER-USER chain; ufw: `ufw route allow in on sy-tun0` + out; nft: `iifname "sy-tun0" accept` / `oifname "sy-tun0" accept` in the forward chain) |
 | `input_policy` | warn: an input-hook base chain drops by default (ufw "deny incoming", firewalld, nft policy drop) with no accept for DNAT'ed connections (`--ctstate DNAT` / `ct status dnat`). auto_redirect redirects captured TCP to a random local port (nat prerouting `redirect`), so it goes through INPUT, not FORWARD: TCP times out while DNS still works. Same sources as forward_policy | `iptables -I INPUT -m conntrack --ctstate DNAT -j ACCEPT`；nft `ct status dnat accept`；ufw persistence via /etc/ufw/before.rules |
 | `singbox` | fail: binary unavailable or version < 1.14.0 | 安装/升级 sing-box 1.14.6 |
-| `lan` | fail: no LAN interface or no IPv4 prefix and `lanCidrs` empty | 在旁路由设置里手动填写局域网网段 |
+| `lan` | fail: no LAN interface or no IPv4 prefix and `lanCidrs` empty | 在「旁路由 → 网络」里手动填写局域网网段 |
 | `ipv6_leak` | warn: LAN interface has a global IPv6 address | 主路由开着 IPv6 时客户端可能绕过旁路由；关闭客户端/主路由 IPv6，或接受泄漏 |
 
 Preflight shells out only to `iptables`/`nft` (read-only, 3 s timeout, if
@@ -1674,13 +1674,17 @@ Kinds (severity):
   a direct / block rule whose mirror drops port / network — the v0.19
   compiler no longer produces it), `dns_gw_ipv6_bypass` (gateway
   active + LAN global IPv6: danger with setting action, info when
-  `dnsIpv4Only` is on), `dns_gw_remote_hostname` (warn), `killswitch_off`
+  `dnsIpv4Only` is on, link to `/gateway?tab=network`), `dns_gw_remote_hostname`
+  (warn, link to `/gateway?tab=network`), `killswitch_off`
   (warn), `gateway_dns_fallback` (info, enabled but not running),
   `dns_direct_plaintext` (info, gateway active and DNSDirect is udp / tcp),
   `dns_node_hostname` (info, nodes in use whose server is a hostname,
   chained nodes excepted), `dns_gw_local_public` (v0.34, warn, gateway
   enabled: 本地解析 records with an IPv4 that is not RFC 1918 / 100.64/10;
-  one aggregate finding listing up to 5, link to `/gateway`).
+  one aggregate finding listing up to 5, link to `/gateway?tab=dns`).
+  `killswitch_off` and `gateway_dns_fallback` link to `/gateway`. v0.35: the
+  links name the 旁路由 page tab (`?tab=devices|dns|network`); findings and
+  graph rules of the 其他设备 subject link to `/gateway?tab=devices`.
 
 `GET /api/config-check` → `{findings: Finding[], summary: {danger, warn,
 info}, checkedAt}` over the global rules, every enabled device, the

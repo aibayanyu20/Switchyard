@@ -220,7 +220,8 @@ const layerUsers = computed(() => layer.value ? props.data.clients.filter(c => c
         <a-button v-else-if="client.kind === 'discovered'" size="small" type="primary" @click="ui.openAddDevice({ client: wizardClient })">
           登记为设备
         </a-button>
-        <router-link v-else to="/gateway">
+        <!-- 其他设备 (the unknown-device policy): set on the 旁路由 page's 接入设备 tab (v0.35) -->
+        <router-link v-else to="/gateway?tab=devices">
           <a-button size="small">
             旁路由设置
           </a-button>

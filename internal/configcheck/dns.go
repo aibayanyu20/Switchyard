@@ -550,7 +550,10 @@ func gatewayFindings(in *Input) []Finding {
 		return nil
 	}
 	gw := Scope{Type: ScopeGateway, Name: "旁路由"}
+	// v0.35: the 旁路由 page has tabs (?tab=); a finding links to the one with its setting.
+	// The default tab (no query) has the switch, its status and 断网保护.
 	link := &Action{Type: "link", To: "/gateway", Label: "去旁路由设置"}
+	network := &Action{Type: "link", To: "/gateway?tab=network", Label: "去旁路由设置"}
 	direct := strings.TrimSpace(in.Settings.DNSDirect)
 	if direct == "" {
 		direct = "223.5.5.5"
@@ -578,14 +581,16 @@ func gatewayFindings(in *Input) []Finding {
 			add(Finding{Kind: KindGWIPv6Bypass, Severity: Info,
 				Title:  "局域网有 IPv6（已开启只返回 IPv4 地址）",
 				Detail: "旁路由已不再返回 IPv6 地址；但如果主路由给设备下发了 IPv6 DNS，设备仍可能绕过旁路由。",
-				Fix:    "需要完全分流时，在主路由或设备上关掉 IPv6。"})
+				Fix:    "需要完全分流时，在主路由或设备上关掉 IPv6。",
+				Action: network})
 		}
 	}
 	if d, err := dnsspec.Parse(g.RemoteDNS, "tcp", []string{"tcp", "tls", "https"}, ""); err == nil && d.IsName() {
 		add(Finding{Kind: KindGWRemoteHostname, Severity: Warn,
 			Title:  fmt.Sprintf("远程 DNS 用的是域名「%s」", d.Host),
 			Detail: fmt.Sprintf("解析这个域名本身要先问本地 DNS（%s），国内常被污染，可能让所有经节点的 DNS 查询都失败。", direct),
-			Fix:    "把远程 DNS 改成 IP 地址，例如 tcp://1.1.1.1 或 https://1.1.1.1/dns-query。"})
+			Fix:    "把远程 DNS 改成 IP 地址，例如 tcp://1.1.1.1 或 https://1.1.1.1/dns-query。",
+			Action: network})
 	}
 	if !g.KillSwitchOn() {
 		add(Finding{Kind: KindKillSwitchOff, Severity: Warn,
@@ -643,7 +648,8 @@ func localDNSPublicFinding(recs []model.LocalDNSRecord) (Finding, bool) {
 	return Finding{Kind: KindGWLocalDNSPublic, Severity: Warn,
 		Title:  "本地解析指向了外网地址",
 		Detail: detail,
-		Fix:    "如果那台机器在局域网里，改成它的内网 IP（通常 192.168.、10. 或 172.16–31. 开头）；故意的可以忽略。"}, true
+		Fix:    "如果那台机器在局域网里，改成它的内网 IP（通常 192.168.、10. 或 172.16–31. 开头）；故意的可以忽略。",
+		Action: &Action{Type: "link", To: "/gateway?tab=dns", Label: "去旁路由设置"}}, true
 }
 
 // nodeHostnameFinding is the aggregate dns_node_hostname note over the

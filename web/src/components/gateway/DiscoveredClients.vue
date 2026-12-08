@@ -65,8 +65,9 @@ async function add(c: DiscoveredClient) {
 
 <template>
   <SectionCard v-if="visible" :title="plain ? undefined : heading" :variant="plain ? 'plain' : 'default'">
+    <!-- v0.35: about devices → the 旁路由 page's 接入设备 tab; 去开启 → its default tab (the switch) -->
     <template v-if="!plain" #extra>
-      <RouterLink :to="{ name: 'gateway' }" class="text-body-sm">
+      <RouterLink :to="{ name: 'gateway', query: { tab: 'devices' } }" class="text-body-sm">
         旁路由设置
       </RouterLink>
     </template>
@@ -126,7 +127,7 @@ async function add(c: DiscoveredClient) {
       </li>
     </ul>
     <div v-if="more" class="text-body-sm color-ant-text-tertiary mt-2">
-      还有 {{ more }} 台，<RouterLink :to="{ name: 'gateway' }">
+      还有 {{ more }} 台，<RouterLink :to="{ name: 'gateway', query: { tab: 'devices' } }">
         查看全部
       </RouterLink>
     </div>
