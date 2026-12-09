@@ -730,7 +730,17 @@ func deployServer(ctx context.Context, run *Run, req DeployRequest) (_ DeployRes
 	case okCount == total:
 		run.End(StepVerify, StepDone, fmt.Sprintf("%d/%d 个协议可用，最快 %d ms", okCount, total, best))
 	case okCount > 0:
-		run.End(StepVerify, StepWarn, fmt.Sprintf("%d/%d 个协议可用（不可用的请看下方说明）", okCount, total))
+		msg := fmt.Sprintf("%d/%d 个协议可用（不可用的请看下方说明）", okCount, total)
+		failed := map[string]string{}
+		for _, ir := range res.Inbounds {
+			if ir.DelayMs < 0 {
+				failed[ir.Key] = ir.Error
+			}
+		}
+		if h := UDPBlockedHint(spec, failed); h != "" {
+			msg += "。" + h
+		}
+		run.End(StepVerify, StepWarn, msg)
 	case spec.ViaRelayID != nil && (anyTCP || chained):
 		msg := "本机可以直连这台出口服务器，但经过中转机就连不上"
 		if chained {

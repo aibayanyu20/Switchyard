@@ -381,7 +381,7 @@ async function test(ids: number[]) {
       if (serverTestOk(res))
         ok++
       if (ids.length === 1) {
-        const m = serverTestMessage(res)
+        const m = serverTestMessage(res, (res.server ?? res.relay)?.inbounds ?? [])
         feedback.message[m.type](m.text)
       }
     }

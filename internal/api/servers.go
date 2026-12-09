@@ -1070,6 +1070,17 @@ func (s *Server) checkServer(ctx context.Context, rl model.Relay) (tcp checkOutc
 			msg = "所有协议都连不上。请确认服务器在运行。" + relay.OpenPortsHint(rl)
 		default:
 			status, msg = model.RelayReady, fmt.Sprintf("%d/%d 个协议可用", ok, len(ms))
+			failed := map[string]string{}
+			for _, k := range keys {
+				if ms[k] < 0 {
+					failed[k] = errs[k]
+				}
+			}
+			// only next to a protocol that works: with none, the relay port
+			// answering says nothing about UDP
+			if h := relay.UDPBlockedHint(rl, failed); h != "" && ok > 0 {
+				msg += "。" + h
+			}
 		}
 	}
 	if w := naiveCertWarning(s, rl); w != "" && msg == "" {

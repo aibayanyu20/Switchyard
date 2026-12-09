@@ -36,6 +36,12 @@ test('server page: 检测 message', () => {
   const delay = { ok: false, error: 'timeout', latencyMs: 0 } as any
   assert.deepEqual(serverTestMessage({ tcp: tcpOk, delay, inbounds: [{ delayMs: 10 }, { delayMs: 20 }] } as any), { type: 'success', text: '服务器正常：2/2 个协议可用' })
   assert.deepEqual(serverTestMessage({ tcp: tcpOk, delay, inbounds: [{ delayMs: 10 }, { delayMs: -1 }] } as any), { type: 'warning', text: '部分可用：1/2 个协议可用' })
+  // a failed UDP-only protocol names the UDP port to open
+  const ibs = [{ key: 'r', label: 'VLESS Reality', port: 443, l4: ['tcp'] }, { key: 'h', label: 'Hysteria2', port: 443, l4: ['udp'] }] as any
+  assert.deepEqual(serverTestMessage({ tcp: tcpOk, delay, inbounds: [{ key: 'r', delayMs: 10 }, { key: 'h', delayMs: -1, error: 'delay test "node-1": Timeout' }] } as any, ibs).text, '部分可用：1/2 个协议可用。Hysteria2 只走 UDP，请确认安全组/防火墙（或端口映射）放行了 UDP 443')
+  // not a timeout (certificate…): no firewall advice
+  assert.deepEqual(serverTestMessage({ tcp: tcpOk, delay, inbounds: [{ key: 'r', delayMs: 10 }, { key: 'h', delayMs: -1, error: 'tls: certificate expired' }] } as any, ibs).text, '部分可用：1/2 个协议可用')
+  assert.deepEqual(serverTestMessage({ tcp: tcpOk, delay, inbounds: [{ key: 'r', delayMs: -1 }, { key: 'h', delayMs: 10 }] } as any, ibs).text, '部分可用：1/2 个协议可用')
   assert.deepEqual(serverTestMessage({ tcp: tcpBad, delay, inbounds: [{ delayMs: -1, error: 'eof' }] } as any), { type: 'error', text: '连不上：eof' })
   assert.deepEqual(serverTestMessage({ tcp: tcpBad, delay, inbounds: [] } as any), { type: 'error', text: '连不上中转机：refused' })
   assert.deepEqual(serverTestMessage({ tcp: tcpOk, delay: { ok: true, latencyMs: 88 }, inbounds: [] } as any), { type: 'success', text: '中转机正常：经中转 88 ms' })

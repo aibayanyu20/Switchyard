@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import RelayBadge from '@/components/nodes/RelayBadge.vue'
 import LatencyBadge from '@/components/ui/LatencyBadge.vue'
 import { useNodesStore } from '@/stores/nodes'
-import { failureLabel } from '@/utils/servers'
+import { failureLabel, timeoutLike, udpOnlyHint } from '@/utils/servers'
 
 /**
  * The exit protocols of a server and the node each one generated: 名称 / 协议 / 端口 / 延迟 / 分享.
@@ -21,24 +21,35 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ share: [nodeId: number, name: string] }>()
 const nodesStore = useNodesStore()
 
-const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
+const baseRows = computed(() => (props.server.inbounds ?? []).map((ib) => {
   const r = props.results.find(x => x.key === ib.key)
   const node = ib.nodeId ? nodesStore.nodes.find(n => n.id === ib.nodeId) : undefined
   const ms = r ? r.delayMs : node?.latencyMs ?? ib.lastDelayMs
+  const port = ib.publicPort || ib.port
   return {
     key: ib.key,
     label: ib.label,
-    port: ib.publicPort || ib.port,
+    port,
     l4: ib.l4.map(x => x.toUpperCase()).join('+'),
     nodeId: ib.nodeId,
     nodeName: node?.name ?? ib.nodeName,
     ms,
     error: r?.error ?? '',
+    l4List: ib.l4,
     vias: nodesStore.nodes
       .filter(n => n.viaTwin && n.serverId === props.server.id && n.serverInbound === ib.key)
       .sort((a, b) => a.id - b.id),
   }
 }))
+
+/** The UDP note only next to a protocol that works (with none, the cause is not UDP) and only on a timeout */
+const rows = computed(() => {
+  const anyOk = baseRows.value.some(x => x.nodeId && x.ms != null && x.ms >= 0)
+  return baseRows.value.map(x => ({
+    ...x,
+    udpHint: udpOnlyHint(x.l4List, x.port, anyOk && !!x.nodeId && x.ms != null && x.ms < 0 && timeoutLike(x.error)),
+  }))
+})
 </script>
 
 <template>
@@ -53,6 +64,9 @@ const rows = computed(() => (props.server.inbounds ?? []).map((ib) => {
         </div>
         <div v-if="r.error && r.ms !== null && r.ms < 0" class="text-caption text-sy-bad sy-break">
           {{ r.error }}
+        </div>
+        <div v-if="r.udpHint && !testing" class="text-caption text-sy-warn sy-break">
+          {{ r.udpHint }}
         </div>
       </div>
       <LatencyBadge :ms="r.nodeId ? r.ms : null" :testing="testing" :fail-text="r.error ? failureLabel(r.error) : undefined" />

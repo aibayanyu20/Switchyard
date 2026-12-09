@@ -1,8 +1,8 @@
 // v0.18 服务器详情 page (/servers/:id, was a drawer with modals on top). Pure helpers, no Vue
 // (unit-tested in tests/serverDetail.test.ts).
 
-import type { InboundInput, JobKind, Relay, RelayJob, ServerTestResponse } from '../api/types.ts'
-import { inboundsOkText } from './servers.ts'
+import type { InboundInput, JobKind, Relay, RelayJob, ServerInboundView, ServerTestResponse } from '../api/types.ts'
+import { inboundsOkText, timeoutLike } from './servers.ts'
 
 /** Sections of the page, in phone reading order (ids: `sec-<name>`; wide screens put deploy + overview in the side column) */
 export const SERVER_SECTIONS = ['deploy', 'protocols', 'relay', 'overview', 'settings', 'info'] as const
@@ -147,15 +147,24 @@ export function missedFinish(prev: string | null | undefined, next: string | nul
   return prev && !next && seen !== prev ? prev : null
 }
 
-/** The toast after 检测 of one server (exit protocols first, then the relay port) */
-export function serverTestMessage(res: Pick<ServerTestResponse, 'tcp' | 'delay' | 'inbounds'>): { type: 'success' | 'warning' | 'error', text: string } {
+/** The toast after 检测 of one server (exit protocols first, then the relay port). `inbounds` (the
+ *  server's) names the failed protocols that use UDP only: the usual cause is a TCP-only security group. */
+export function serverTestMessage(
+  res: Pick<ServerTestResponse, 'tcp' | 'delay' | 'inbounds'>,
+  inbounds: readonly Pick<ServerInboundView, 'key' | 'label' | 'port' | 'publicPort' | 'l4'>[] = [],
+): { type: 'success' | 'warning' | 'error', text: string } {
   const items = res.inbounds ?? []
   if (items.length) {
     const t = inboundsOkText(items)
     if (items.every(i => i.delayMs >= 0))
       return { type: 'success', text: `服务器正常：${t}` }
-    if (items.some(i => i.delayMs >= 0))
-      return { type: 'warning', text: `部分可用：${t}` }
+    if (items.some(i => i.delayMs >= 0)) {
+      const udp = inbounds.filter(ib => ib.l4.length === 1 && ib.l4[0] === 'udp' && items.some(i => i.key === ib.key && i.delayMs < 0 && timeoutLike(i.error)))
+      const note = udp.length
+        ? `。${udp.map(ib => ib.label).join('、')} 只走 UDP，请确认安全组/防火墙（或端口映射）放行了 ${udp.map(ib => `UDP ${ib.publicPort || ib.port}`).join('、')}`
+        : ''
+      return { type: 'warning', text: `部分可用：${t}${note}` }
+    }
     return { type: 'error', text: `连不上：${items.find(i => i.error)?.error || res.tcp.error || '所有协议测速都失败了'}` }
   }
   if (!res.tcp.ok)

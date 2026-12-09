@@ -104,7 +104,28 @@ export function formatPorts(set: readonly ServerPortL4[]): string {
 /** The always-shown security-group reminder. */
 export function securityGroupAlert(ports: string): string {
   const list = ports || '你选的协议端口'
-  return `云服务器通常还有一道「安全组」，Switchyard 改不了。请到云厂商控制台放行：${list}。阿里云/腾讯云叫「安全组」，AWS 叫 Security Group，Vultr/DigitalOcean 叫 Firewall。`
+  let s = `云服务器通常还有一道「安全组」，Switchyard 改不了。请到云厂商控制台放行：${list}。阿里云/腾讯云叫「安全组」，AWS 叫 Security Group，谷歌云叫「VPC 防火墙规则」，Vultr/DigitalOcean 叫 Firewall。`
+  if (/UDP/.test(ports))
+    s += 'UDP 要单独放行：只放行 TCP 的话，Hysteria2、TUIC 这类只走 UDP 的协议会一直超时。'
+  if (/UDP 443(?!\d)/.test(ports))
+    s += '谷歌云勾选的「允许 HTTPS 流量」只放行 TCP 443，UDP 443 要另加一条规则。'
+  return s
+}
+
+/** A failed delay test that got no reply (no error text counts too): what a blocked port looks like */
+export function timeoutLike(error: string | null | undefined): boolean {
+  return !error || failureLabel(error) === '超时'
+}
+
+/**
+ * The note under a protocol that uses UDP only (Hysteria2, TUIC…) whose delay test timed out while
+ * another protocol works: a security group that opens only TCP drops UDP silently ('' otherwise).
+ */
+export function udpOnlyHint(l4: readonly string[], port: number | null | undefined, failed: boolean): string {
+  if (!failed || l4.length !== 1 || l4[0] !== 'udp')
+    return ''
+  const p = port ? `UDP ${port}` : 'UDP 端口'
+  return `只走 UDP，别的协议能连通不代表 UDP 也放行了：请确认安全组/防火墙（或端口映射）放行了 ${p}${port === 443 ? '。谷歌云的「允许 HTTPS 流量」只放行 TCP 443' : ''}`
 }
 
 /**

@@ -334,7 +334,7 @@ async function test() {
   try {
     const res = await serversApi.test(s.value.id)
     relaysStore.upsert(res.server ?? res.relay)
-    const m = serverTestMessage(res)
+    const m = serverTestMessage(res, s.value.inbounds ?? [])
     feedback.message[m.type](m.text)
   }
   catch {}

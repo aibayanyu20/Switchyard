@@ -271,6 +271,60 @@ func OpenPortsHint(r model.Relay) string {
 	return "请到云厂商控制台的「安全组/防火墙」放行：" + SecurityGroupText(r) + rangeBlockedNote(r, ports)
 }
 
+// UDPBlockedHint explains the failed inbounds of r (key → delay test
+// error) that use UDP only (Hysteria2, TUIC…) while another protocol
+// works: TCP getting through says nothing about UDP, and a security group
+// that opens only TCP drops UDP without a reply, so the delay test just
+// times out. Other errors (TLS, certificate…) are not about the firewall.
+// "" when none of them is a UDP-only timeout.
+func UDPBlockedHint(r model.Relay, failed map[string]string) string {
+	var names, ports []string
+	in443, inRange := false, true
+	for _, sp := range SortedInbounds(r) {
+		l4 := L4Of(sp)
+		e, bad := failed[sp.Key]
+		if !bad || !timeoutLike(e) || !l4.UDP || l4.TCP || sp.Port <= 0 {
+			continue
+		}
+		pub := r.PublicPort(sp.Port)
+		names = append(names, InboundLabel(sp))
+		if r.IsNAT() {
+			ports = append(ports, fmt.Sprintf("外网 %d → 内网 %d（UDP）", pub, sp.Port))
+		} else {
+			ports = append(ports, fmt.Sprintf("UDP %d", sp.Port))
+		}
+		in443 = in443 || pub == 443
+		inRange = inRange && InPortRange(r, sp.Port)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	msg := strings.Join(names, "、") + " 只走 UDP，别的协议能连通不代表 UDP 也放行了。"
+	list := strings.Join(ports, "、")
+	switch {
+	case r.IsNAT():
+		return msg + "请到服务商后台的「端口映射 / NAT 转发」确认这些映射也转发了 UDP：" + list
+	case r.ViaRelayID != nil:
+		msg += "请确认这台服务器的安全组/防火墙允许中转机访问 " + list + "，中转机自己的端口也要放行 UDP"
+	default:
+		msg += "请到云厂商控制台的「安全组/防火墙」放行 " + list + "，来源 0.0.0.0/0"
+	}
+	if HasPortRange(r) && inRange {
+		msg += fmt.Sprintf("。这些端口在你放行的端口区间 %s 里，请确认那条规则也选了 UDP", r.PortRange)
+	}
+	if in443 {
+		msg += "。谷歌云建机器时勾选的「允许 HTTPS 流量」只放行 TCP 443，UDP 443 要在「VPC 网络 → 防火墙」里另加一条规则"
+	}
+	return msg
+}
+
+// timeoutLike: a delay test error that means "no reply" (or none was given).
+func timeoutLike(e string) bool {
+	e = strings.ToLower(e)
+	return e == "" || strings.Contains(e, "timeout") || strings.Contains(e, "timed out") ||
+		strings.Contains(e, "deadline") || strings.Contains(e, "超时")
+}
+
 // subUses: port p is the 订阅中转 or a 转发端口 of r, or kept for one.
 func subUses(r model.Relay, p int) bool {
 	if p > 0 && p == r.SubPort {

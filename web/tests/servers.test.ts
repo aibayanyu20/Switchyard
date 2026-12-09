@@ -33,6 +33,8 @@ import {
   portCheckSummary,
   failureLabel,
   securityGroupAlert,
+  timeoutLike,
+  udpOnlyHint,
   serverDeployUsable,
   serverDisplayAddress,
   serverErrorHelp,
@@ -82,6 +84,22 @@ test('security group text', () => {
   const t = securityGroupAlert('TCP 443、UDP 443')
   assert.ok(t.includes('放行：TCP 443、UDP 443。'))
   assert.ok(t.includes('Security Group'))
+  assert.ok(t.includes('UDP 要单独放行'))
+  assert.ok(t.includes('允许 HTTPS 流量'))
+  // TCP only: no UDP notes; UDP off 443: no Google note
+  assert.ok(!securityGroupAlert('TCP 443').includes('UDP'))
+  const u = securityGroupAlert('TCP 443、UDP 4430')
+  assert.ok(u.includes('UDP 要单独放行') && !u.includes('HTTPS'))
+})
+
+test('udpOnlyHint: failed UDP-only protocols only', () => {
+  assert.equal(udpOnlyHint(['udp'], 443, false), '')
+  assert.equal(udpOnlyHint(['tcp'], 443, true), '')
+  assert.equal(udpOnlyHint(['tcp', 'udp'], 31000, true), '')
+  assert.ok(udpOnlyHint(['udp'], 443, true).includes('UDP 443') && udpOnlyHint(['udp'], 443, true).includes('允许 HTTPS 流量'))
+  const h = udpOnlyHint(['udp'], 31443, true)
+  assert.ok(h.includes('UDP 31443') && !h.includes('HTTPS'))
+  assert.ok(timeoutLike('') && timeoutLike('delay test "node-1": Timeout') && !timeoutLike('connection refused'))
 })
 
 test('portProblems: per-L4 conflicts, ssh and relay ports, range', () => {
