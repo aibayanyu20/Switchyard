@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Node } from '@antv/x6'
 import type { GraphScene, View } from '@/utils/graphView'
-import { MinusOutlined, PlusOutlined } from '@antdv-next/icons'
+import { FullscreenExitOutlined, FullscreenOutlined, MinusOutlined, PlusOutlined } from '@antdv-next/icons'
 import { Edge, Graph } from '@antv/x6'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
@@ -70,9 +70,15 @@ const winH = ref(typeof window === 'undefined' ? 800 : window.innerHeight)
 const view = ref<View>({ s: 1, tx: 0, ty: 0 })
 /** the user moved the view: a resize or a data refresh keeps it (clamped) instead of re-homing */
 const userMoved = ref(false)
+/** 全屏: the diagram alone over the whole window (until Esc / 退出全屏) */
+const expanded = ref(false)
+/** the window less the expanded frame: 12 px padding top and bottom, the toolbar and its gap */
+const EXPANDED_CHROME = 12 * 2 + 30 + 6
 
 const content = computed(() => ({ w: props.scene.width, h: props.scene.height }))
 const height = computed(() => {
+  if (expanded.value)
+    return Math.max(props.minHeight, winH.value - EXPANDED_CHROME)
   const max = Math.max(props.minHeight, Math.min(props.maxHeight, Math.round(winH.value * props.maxVh - props.reserve)))
   return canvasHeight(content.value, vpWidth.value || 800, { min: props.minHeight, max, readable: props.readable })
 })
@@ -193,14 +199,20 @@ function userView(v: View) {
   setView(clampView(v, content.value, vpSize()))
 }
 
+/** 全屏 opens the whole graph enlarged to fill the window, up to this scale */
+const EXPANDED_MAX_SCALE = 1.5
 function home() {
   userMoved.value = false
+  if (expanded.value) {
+    setView(fitView(content.value, vpSize(), undefined, EXPANDED_MAX_SCALE))
+    return
+  }
   const a = props.anchor ? nodeById.value.get(props.anchor) : undefined
   setView(homeView(content.value, vpSize(), props.readable, undefined, a ? { y: a.y, h: a.h } : null))
 }
 function fit() {
   userMoved.value = true
-  setView(fitView(content.value, vpSize()))
+  setView(fitView(content.value, vpSize(), undefined, expanded.value ? EXPANDED_MAX_SCALE : 1))
 }
 function zoomBy(f: number) {
   const vp = vpSize()
@@ -214,6 +226,22 @@ function reveal(id: string) {
   const next = revealView(view.value, { x: n.x, y: n.y, w: n.w, h: n.h }, vpSize())
   if (!sameView(next, view.value))
     userView(next)
+}
+function setExpanded(on: boolean) {
+  if (expanded.value === on)
+    return
+  expanded.value = on
+  // the new size opens at its own home view (the whole graph, when it now fits)
+  userMoved.value = false
+  document.documentElement.classList.toggle('sy-graph-locked', on)
+  if (on)
+    viewport.value?.focus({ preventScroll: true })
+}
+function onWinKeydown(e: KeyboardEvent) {
+  if (expanded.value && e.key === 'Escape') {
+    e.preventDefault()
+    setExpanded(false)
+  }
 }
 defineExpose({ reveal, fit, home, focusNode })
 
@@ -251,11 +279,14 @@ onMounted(() => {
     ro.observe(vp)
   }
   window.addEventListener('resize', onWinResize)
+  window.addEventListener('keydown', onWinKeydown)
 })
 onBeforeUnmount(() => {
   clearTimeout(pressTimer)
   ro?.disconnect()
   window.removeEventListener('resize', onWinResize)
+  window.removeEventListener('keydown', onWinKeydown)
+  document.documentElement.classList.remove('sy-graph-locked')
   graph.value?.dispose()
   graph.value = null
   applied.clear()
@@ -424,6 +455,8 @@ function onKeydown(e: KeyboardEvent) {
     return
   }
   if (e.key === 'Escape') {
+    if (expanded.value)
+      return // the window listener closes 全屏 first
     emit('escape')
     return
   }
@@ -464,7 +497,7 @@ function onFocusOut(e: FocusEvent) {
 /** touch screens get the finger gestures, mouse / trackpad users the wheel */
 const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
 const hint = coarse ? '单指拖动平移 · 双指缩放' : '拖动平移 · Ctrl + 滚轮缩放（触控板可双指捏合）'
-const keysHelp = '方向键平移，加号和减号缩放，0 重置，F 适应画布'
+const keysHelp = '方向键平移，加号和减号缩放，0 重置，F 适应画布，Esc 退出全屏'
 const zoomLabel = computed(() => zoomText(view.value.s))
 /** the dot grid moves and scales with the graph (kept between 10 and 40 px apart) */
 const gridStyle = computed(() => {
@@ -479,7 +512,7 @@ const gridStyle = computed(() => {
 </script>
 
 <template>
-  <div class="sy-graph" :class="{ 'is-compact': compact }">
+  <div class="sy-graph" :class="{ 'is-compact': compact && !expanded, 'is-expanded': expanded }">
     <div class="sy-graph-bar">
       <span class="sy-graph-hint text-caption" aria-hidden="true">{{ hint }}</span>
       <div class="sy-graph-tools" role="toolbar" :aria-label="`${label}：缩放和位置`">
@@ -499,6 +532,18 @@ const gridStyle = computed(() => {
         </a-button>
         <a-button size="small" title="回到打开时的大小和位置（0）" @click="home">
           重置
+        </a-button>
+        <a-button
+          size="small"
+          :title="expanded ? '退出全屏（Esc）' : '全屏查看，只看这张图'"
+          :aria-label="expanded ? '退出全屏' : '全屏查看'"
+          :aria-pressed="expanded"
+          @click="setExpanded(!expanded)"
+        >
+          <template #icon>
+            <FullscreenExitOutlined v-if="expanded" />
+            <FullscreenOutlined v-else />
+          </template>
         </a-button>
       </div>
     </div>
@@ -579,6 +624,18 @@ const gridStyle = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 .is-compact .sy-graph-hint { display: none; }
+/* 全屏: fixed over the page (no teleport: the diagrams' scoped :deep styles hang off this root) */
+.sy-graph.is-expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  max-width: none;
+  padding: 12px;
+  background: var(--sy-bg, var(--sy-surface));
+}
+.sy-graph.is-expanded .sy-graph-bar { min-height: 30px; }
+:global(html.sy-graph-locked),
+:global(html.sy-graph-locked body) { overflow: hidden; }
 
 /* X6 cells: the diagrams style their own classes; these are shared */
 .sy-graph-host :deep(.x6-node) { cursor: inherit; }

@@ -171,9 +171,9 @@ export function viaLabel(via: TopoVia): string {
   return via === 'gateway' ? '旁路由' : '代理'
 }
 
-/** Line width for a number of live connections: 1.5 idle, growing logarithmically to 8. */
+/** Line width for a number of live connections: 1.5 idle, growing logarithmically to 3.5. */
 export function edgeWidth(conns: number): number {
-  return conns <= 0 ? 1.5 : Math.min(8, 2 + Math.log2(1 + conns) * 1.5)
+  return conns <= 0 ? 1.5 : Math.min(3.5, 1.75 + Math.log2(1 + conns) * 0.4)
 }
 
 const r5 = (n: number) => Math.round(n * 2) / 2

@@ -169,11 +169,11 @@ export function clampView(v: View, content: Size, vp: Size, pad = VIEW_PAD): Vie
   return { s: v.s, tx: Math.min(x1, Math.max(x0, v.tx)), ty: Math.min(y1, Math.max(y0, v.ty)) }
 }
 
-/** the whole graph in view, centred, never enlarged past 1 */
-export function fitView(content: Size, vp: Size, pad = VIEW_PAD): View {
+/** the whole graph in view, centred, never enlarged past `maxScale` (1: actual size) */
+export function fitView(content: Size, vp: Size, pad = VIEW_PAD, maxScale = 1): View {
   if (content.w <= 0 || content.h <= 0 || vp.w <= 0 || vp.h <= 0)
     return { s: 1, tx: pad, ty: pad }
-  const s = clampZoom(Math.min((vp.w - 2 * pad) / content.w, (vp.h - 2 * pad) / content.h, 1))
+  const s = clampZoom(Math.min((vp.w - 2 * pad) / content.w, (vp.h - 2 * pad) / content.h, maxScale))
   return { s, tx: (vp.w - content.w * s) / 2, ty: (vp.h - content.h * s) / 2 }
 }
 
