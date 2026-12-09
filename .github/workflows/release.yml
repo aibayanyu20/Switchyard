@@ -1,10 +1,10 @@
 # GitHub release (mirror: github.com/aibayanyu20/Switchyard).
 #
-# Gitea keeps using .gitea/workflows/ (when that folder exists Gitea Actions
-# ignores .github/workflows/), and GitHub never reads .gitea/, so each host runs
-# only its own workflows and publishes only to itself.
+# This file lives only on the github-main branch (pushed to GitHub's main);
+# the Gitea main has no .github/ folder. A GitHub release tag must point at a
+# github-main commit, or GitHub finds no workflow to run:
 #
-#   git tag v1.2.3 && git push github v1.2.3   -> GitHub release + assets + ghcr image
+#   git push github github-main:refs/tags/v1.2.3   -> GitHub release + assets + ghcr image
 #   tag with "-" (v1.2.3-rc.1)                 -> prerelease, image without latest
 #   Actions → release → Run workflow           -> build + upload-artifact only
 #

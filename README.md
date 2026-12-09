@@ -562,8 +562,13 @@ docker compose -f docker-compose.yml -f docker-compose.gateway.yml up -d
 - `ci.yml`：推送到 `main` 和每个 PR 时运行 Go `vet` + `test`、前端 `typecheck` + `test` + `build`，以及 `install.sh` 的 ShellCheck。
 - `release.yml`：推送 `v*.*.*` 标签时，构建一次前端 → `make release` 交叉编译 linux/amd64 + linux/arm64 → 上传构建产物 → 创建 GitHub Release 并上传 `switchyard_<版本>_linux_<架构>.tar.gz`、`install.sh` 和 `checksums.txt`（Release 已存在时复用并替换同名附件，可重复运行）→ 推送多架构镜像到 `ghcr.io/aibayanyu20/switchyard`。标签带 `-`（如 `v0.4.0-rc.1`）发布为预发布版本，`install.sh` 默认的“最新版”不会选到它，镜像也只打 `<版本>` 标签。手动 *Run workflow* 只构建并上传产物，不发布。发布流程不跑测试：打标签前先在本地跑通 `make test` 和前端测试。
 
+GitHub 的 `main` 是一条单独的分支（本地叫 `github-main`）：在主分支的基础上只多了 `.github/` 和这份 README。日常开发都在主分支上，同步到 GitHub 时把主分支合并进来再推送；发布时把标签打在 `github-main` 的提交上（标签里要有 `.github/workflows/`，GitHub 才会运行发布）：
+
 ```bash
-git tag v0.3.0 && git push github v0.3.0
+git checkout github-main && git merge main     # 同步主分支的改动
+git push github                                # 推到 GitHub 的 main
+git push github github-main:refs/tags/v0.3.0   # 发布 v0.3.0
+git checkout main
 ```
 
 不需要配置任何密钥：Release 和镜像都用 Actions 自带的 `GITHUB_TOKEN`。镜像任务依赖构建任务（`needs: build`）：构建失败或 Release 没发布成功时不会推镜像。镜像标签：`<版本>`、`<主.次>`、`latest`。
