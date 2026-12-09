@@ -104,7 +104,8 @@ jobs:
             if [ -n "$prev" ]; then
               git log --no-merges --pretty='- %s (%h)' "${prev}..${tag}"
             else
-              git log --no-merges --pretty='- %s (%h)' "${tag}"
+              # first release on GitHub: the earlier tags exist only on Gitea
+              git log --no-merges --pretty='- %s (%h)' -n 20 "${tag}"
             fi
           } > release-notes.md
           cat release-notes.md
