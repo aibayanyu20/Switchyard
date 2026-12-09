@@ -1,0 +1,190 @@
+# GitHub release (mirror: github.com/aibayanyu20/Switchyard).
+#
+# Gitea keeps using .gitea/workflows/ (when that folder exists Gitea Actions
+# ignores .github/workflows/), and GitHub never reads .gitea/, so each host runs
+# only its own workflows and publishes only to itself.
+#
+#   git tag v1.2.3 && git push github v1.2.3   -> GitHub release + assets + ghcr image
+#   tag with "-" (v1.2.3-rc.1)                 -> prerelease, image without latest
+#   Actions → release → Run workflow           -> build + upload-artifact only
+#
+# The build runs .github/scripts/use-github.sh first, so the binaries, the
+# bundled install.sh and the image check for upgrades on GitHub, not on Gitea.
+# No secrets needed: the job's GITHUB_TOKEN creates the release and pushes to ghcr.io.
+# No tests run here: run `make test` (and the web tests) locally before tagging.
+name: release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SING_BOX_VERSION: 1.14.6
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Point at GitHub
+        run: bash .github/scripts/use-github.sh "${{ github.repository }}"
+
+      - name: Version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version="${{ github.ref_name }}"
+          else
+            version="$(git describe --tags --always 2>/dev/null || echo dev)"
+            version="${version}-$(date -u +%Y%m%d)"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Building ${version}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4  # version from web/package.json packageManager
+        with:
+          package_json_file: web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web UI
+        run: make web
+
+      - name: Build release tarballs
+        run: make release VERSION="${{ steps.version.outputs.version }}" SING_BOX_VERSION="${{ env.SING_BOX_VERSION }}"
+
+      # The GitHub flavour of install.sh is also a release asset, so
+      # .../releases/latest/download/install.sh is the one-line installer.
+      - name: Add install.sh
+        run: install -m 0755 install.sh dist/install.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: switchyard-${{ steps.version.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Release notes
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${{ github.ref_name }}"
+          prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
+          image="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "## 安装"
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/install.sh | sudo bash -s -- --version ${tag}"
+            echo '```'
+            echo
+            echo "升级：同一命令加 \`--upgrade\`。Docker：\`${image}:${tag#v}\`"
+            echo
+            echo "## 变更"
+            echo
+            if [ -n "$prev" ]; then
+              git log --no-merges --pretty='- %s (%h)' "${prev}..${tag}"
+            else
+              git log --no-merges --pretty='- %s (%h)' "${tag}"
+            fi
+          } > release-notes.md
+          cat release-notes.md
+
+      # Idempotent: a re-run reuses the release and replaces same-name assets.
+      # checksums.txt goes last so an installer never reads sums that do not
+      # match the tarballs next to them.
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md "${flags[@]}"
+          else
+            gh release edit "$TAG" --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" --clobber dist/*.tar.gz dist/install.sh
+          gh release upload "$TAG" --clobber dist/checksums.txt
+
+  docker:
+    # Only after the build passed and the GitHub release exists.
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Point at GitHub
+        run: bash .github/scripts/use-github.sh "${{ github.repository }}"
+
+      - name: Image tags
+        id: tags
+        run: |
+          image="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          tag="${{ github.ref_name }}"
+          version="${tag#v}"
+          tags="${image}:${version}"
+          case "$version" in
+            *-*) ;;  # prerelease: only the exact version
+            *)
+              minor="$(echo "$version" | cut -d. -f1-2)"
+              tags="${tags},${image}:${minor},${image}:latest"
+              ;;
+          esac
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          echo "$tags"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            SING_BOX_IMAGE=ghcr.io/sagernet/sing-box:v${{ env.SING_BOX_VERSION }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

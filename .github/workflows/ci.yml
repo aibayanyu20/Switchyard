@@ -1,0 +1,73 @@
+# GitHub CI (mirror: github.com/aibayanyu20/Switchyard): Go vet + test, web
+# typecheck + test + build, install.sh ShellCheck. Gitea runs its own copy in
+# .gitea/workflows/ci.yml and ignores this folder.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+  web:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4  # version from web/package.json packageManager
+        with:
+          package_json_file: web/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  install-script:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax check
+        run: bash -n install.sh && sh -n scripts/docker-entrypoint.sh && bash -n .github/scripts/use-github.sh
+
+      # The rewrite must still find every Gitea URL it replaces.
+      - name: GitHub rewrite
+        run: bash .github/scripts/use-github.sh "${{ github.repository }}" && bash -n install.sh
+
+      - name: ShellCheck
+        run: shellcheck --version | sed -n 2p && shellcheck install.sh scripts/*.sh .github/scripts/*.sh
