@@ -10,10 +10,14 @@
 [![Release](https://img.shields.io/github/v/release/aibayanyu20/Switchyard?sort=semver)](https://github.com/aibayanyu20/Switchyard/releases)
 [![Go](https://img.shields.io/github/go-mod/go-version/aibayanyu20/Switchyard)](../go.mod)
 [![Platform](https://img.shields.io/badge/platform-linux%20amd64%20%7C%20arm64-informational)](#系统要求)
+[![License](https://img.shields.io/badge/license-%E4%BB%85%E9%99%90%E4%B8%AA%E4%BA%BA%E9%9D%9E%E5%95%86%E4%B8%9A%E4%BD%BF%E7%94%A8-red)](../LICENSE)
 
 [快速开始](#快速开始) · [功能](#功能) · [使用手册](../README.md) · [API](../docs/API.md) · [Releases](https://github.com/aibayanyu20/Switchyard/releases)
 
 </div>
+
+> [!WARNING]
+> 本项目**仅供个人学习与非商业用途的自用，禁止任何形式的商业使用**。本软件按“现状”提供，使用本软件产生的一切问题与后果（包括数据丢失、网络中断、账号封禁、经济损失或法律责任）均由使用者自行承担，作者概不负责。详见[许可与免责声明](#许可与免责声明)。
 
 ---
 
@@ -174,3 +178,14 @@ git push github github-main:refs/tags/v1.2.3
 ```
 
 发布标签必须指向 `github-main` 分支上的提交。
+
+## 许可与免责声明
+
+Copyright (c) 2026 aibayanyu20. 保留所有权利。
+
+- **仅限个人非商业使用**：本项目仅供个人学习、研究和非商业目的的自用。
+- **禁止商用**：未经作者书面许可，不得将本项目全部或部分用于任何商业用途，包括出售、出租或转授权，以本项目提供收费服务（代理、订阅、托管等），集成到商业产品或服务中，以及在营利性组织内部使用。
+- **合法使用**：使用者须遵守所在国家或地区的法律法规，不得用于任何违法用途。
+- **免责**：本项目按“现状”提供，不附带任何形式的保证。因使用、无法使用或误用本项目引起的任何直接或间接损失，作者概不负责。
+
+下载、安装或以任何方式使用本项目，即表示你已阅读并同意上述条款。完整条款见 [LICENSE](../LICENSE)。
