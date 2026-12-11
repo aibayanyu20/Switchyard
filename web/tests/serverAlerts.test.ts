@@ -125,11 +125,7 @@ test('alerts: a running job holds the deploy messages back (the job line says it
 test('alerts: live status — none (info), offline / no answer (error), connecting (nothing)', () => {
   const off = cardAlerts(row({ enabled: false }, { live: null }))
   assert.deepEqual(find(off, 'nolive'), { key: 'nolive', level: 'info', title: '已停用', text: '服务器已停用，不显示实时状态', sig: '服务器已停用，不显示实时状态' })
-  const nocred = find(cardAlerts(row({ hasCredentials: false }, { live: null })), 'nolive')!
-  // deployed: 状态上报 needs no saved login (v0.33)
-  assert.equal(nocred.text, '保存 SSH 凭据后显示实时状态；也可以重新部署一次，改成服务器主动上报（要先在「系统设置」里填好 https 的订阅地址）')
-  assert.deepEqual(nocred.action, { kind: 'edit', label: '编辑登录信息' })
-  assert.equal(nocred.level, 'info')
+  assert.equal(find(cardAlerts(row({ hasCredentials: false }, { live: null })), 'nolive'), undefined)
 
   const offline = find(cardAlerts(row({}, { live: live({ online: false, error: 'SSH 连接超时' }) })), 'offline')!
   assert.equal(offline.level, 'error')
@@ -145,7 +141,7 @@ test('alerts: live status — none (info), offline / no answer (error), connecti
   assert.equal(never.title, '已离线')
   assert.equal(never.text, '认证失败（还没有拿到过数据）')
 
-  // connecting (first poll, reconnecting): no message, the dot says 连接中
+  // No report yet and reconnection to the panel do not generate alerts.
   assert.deepEqual(cardAlerts(row({}, { live: null })), [])
   assert.deepEqual(cardAlerts(row({}, { live: live({ online: false, connecting: true }) })), [])
 })
@@ -236,7 +232,7 @@ test('alerts: sorted error > warning > info, the label names the first', () => {
   assert.equal(alertsLabel(a.slice(0, 1)), '1 条提示：已离线')
   // info only: never pulses
   const info = cardAlerts(row({ hasCredentials: false, status: 'new', deployedAt: null }, { live: null }))
-  assert.deepEqual(info.map(x => x.level), ['info', 'info'])
+  assert.deepEqual(info.map(x => x.level), ['info'])
   assert.equal(topLevel(info), 'info')
   assert.equal(alertsPulse(info, null), false)
 })
@@ -271,7 +267,7 @@ test('alerts: a message that goes away does not make the others pulse again', ()
   assert.equal(alertsPulse(later, seen), false)
   // an info message coming or going next to a read error: still read
   const failed = cardAlerts(row({ status: 'failed', statusMessage: 'x' }))
-  const withInfo = cardAlerts(row({ status: 'failed', statusMessage: 'x', hasCredentials: false }, { live: null }))
+  const withInfo = cardAlerts(row({ status: 'failed', statusMessage: 'x' }, { live: live({ report: 'none' }) }))
   assert.ok(withInfo.some(x => x.level === 'info'))
   assert.equal(alertsPulse(withInfo, mergeSeen(null, failed)), false)
   assert.equal(alertsPulse(failed, mergeSeen(null, withInfo)), false)

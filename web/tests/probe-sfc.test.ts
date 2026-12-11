@@ -140,7 +140,7 @@ test('v0.31.2 fix: a tooltip part longer than one line wraps inside the 340 px b
   assert.match(ps, /return pingViaHelp\(pingViaName\(p\), what, schedule, props\.viaReport\)/)
   const dash = read('src/utils/probeDashboard.ts')
   assert.match(dash, /「\$\{name\}」上的上报程序去连这台服务器/)
-  assert.match(dash, /借用这条连接（不另外登录）/)
+  assert.match(dash, /等主中转恢复上报后才会继续测/)
   assert.match(dash, /解析域名的时间/)
 })
 

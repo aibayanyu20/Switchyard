@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { buildRow, pingViaHelp } from '../src/utils/probeDashboard.ts'
 import { alertsPulse, cardAlerts } from '../src/utils/serverAlerts.ts'
-import { agoText, NO_LOGIN_REPORT_HINT, probeMissingReason, REPORT_NONE_TEXT, REPORT_OFF_TEXT, REPORT_OFF_TITLE, REPORT_WAITING_TITLE, reportTip, statusSourceHint } from '../src/utils/serverStatus.ts'
+import { agoText, REPORT_OFF_TEXT, REPORT_OFF_TITLE, REPORT_WAITING_TITLE, reportTip, statusSourceHint } from '../src/utils/serverStatus.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8')
@@ -74,24 +74,16 @@ test('agoText: seconds under a minute, never negative, then minutes / hours / da
   assert.equal(agoText('nope', T), '')
 })
 
-test('statusSourceHint: 服务器上报 · N 秒前 / SSH（打开页面时）, nothing without data', () => {
+test('statusSourceHint: 服务器上报 · N 秒前, only for a report', () => {
   const a = statusSourceHint(live({ source: 'agent', agent: '0.2.0', report: 'ok' }), T + 3_000)!
   assert.equal(a.source, 'agent')
   assert.equal(a.text, '服务器上报 · 3 秒前')
   assert.equal(a.short, '上报 · 3 秒前')
   assert.match(a.title, /上报程序（版本 0\.2\.0）/)
-  assert.match(a.title, /不用登录 SSH/)
   // no version: no 「（版本 ）」
   assert.doesNotMatch(statusSourceHint(live({ source: 'agent' }), T)!.title, /版本/)
 
-  const s = statusSourceHint(live({ source: 'ssh', report: 'none' }), T)!
-  assert.equal(s.source, 'ssh')
-  assert.equal(s.text, 'SSH（打开页面时）')
-  assert.equal(s.short, 'SSH 获取')
-  assert.match(s.title, /只在有人打开/)
-  assert.ok(s.title.includes(REPORT_NONE_TEXT))
-  assert.ok(statusSourceHint(live({ source: 'ssh', report: 'waiting' }), T)!.title.includes(REPORT_WAITING_TITLE))
-  assert.doesNotMatch(statusSourceHint(live({ source: 'ssh', report: 'ok' }), T)!.title, /重新部署|连不上/)
+  assert.equal(statusSourceHint(live({ source: 'ssh' }), T), null)
 
   // no entry, no sample yet, an older backend (no source): nothing to say
   assert.equal(statusSourceHint(undefined, T), null)
@@ -102,15 +94,12 @@ test('statusSourceHint: 服务器上报 · N 秒前 / SSH（打开页面时）, 
 test('beginner wording: 上报程序, never 「agent」 in visible text', () => {
   const hints = [
     statusSourceHint(live({ source: 'agent', agent: '1.0' }), T)!,
-    statusSourceHint(live({ source: 'ssh', report: 'none' }), T)!,
-    statusSourceHint(live({ source: 'ssh', report: 'waiting' }), T)!,
   ]
   const texts = hints.flatMap(h => [h.text, h.short, h.title])
   for (const r of ['none', 'waiting', 'off'] as const) {
     const t = reportTip(r, server())!
     texts.push(t.title, t.text)
   }
-  texts.push(statusSourceHint(live({ source: 'ssh', report: 'off' }), T)!.title, probeMissingReason({ ...server(), hasCredentials: false }))
   for (const r of [undefined, 'ok', 'none', 'waiting', 'off'] as const)
     texts.push(pingViaHelp('洛杉矶', '的 TCP 443', '每 30 分钟测一轮', r))
   for (const t of texts)
@@ -126,14 +115,14 @@ test('beginner wording: 上报程序, never 「agent」 in visible text', () => 
 test('reportTip: waiting = warning (address / 反代), none on a deployed server = info (redeploy)', () => {
   const w = reportTip('waiting', server())!
   assert.equal(w.level, 'warning')
-  assert.equal(w.title, '服务器上的上报程序连不上订阅地址')
+  assert.equal(w.title, '最近没有收到服务器的状态上报')
   assert.match(w.text, /订阅公网地址/)
   assert.match(w.text, /https/)
   assert.match(w.text, /反向代理/)
   assert.match(w.text, /\/sub\//)
   const n = reportTip('none', server())!
   assert.equal(n.level, 'info')
-  assert.equal(n.text, '重新部署一次就会改成服务器主动上报，打开页面不用再等 SSH 登录')
+  assert.equal(n.text, '重新部署一次即可启用服务器主动上报')
   // not deployed / disabled: redeploying is not the point; ok / older backend: nothing
   assert.equal(reportTip('none', server({ deployedAt: null })), null)
   assert.equal(reportTip('none', server({ enabled: false })), null)
@@ -142,7 +131,7 @@ test('reportTip: waiting = warning (address / 反代), none on a deployed server
 })
 
 test('reportTip / statusSourceHint: off = fill in the subscription address first, a redeploy alone would not help', () => {
-  const why = '先在设置里填订阅的公网地址（https）才能用状态上报，现在打开页面时用 SSH 获取'
+  const why = '先在设置里填订阅的公网地址（https）才能用状态上报'
   const o = reportTip('off', server(), why)!
   assert.equal(o.key, 'report-off')
   assert.equal(o.level, 'info')
@@ -153,9 +142,6 @@ test('reportTip / statusSourceHint: off = fill in the subscription address first
   assert.equal(reportTip('off', server())!.text, REPORT_OFF_TEXT)
   assert.equal(reportTip('off', server({ deployedAt: null })), null)
   assert.equal(reportTip('off', server({ enabled: false })), null)
-  const h = statusSourceHint(live({ source: 'ssh', report: 'off' }), T)!
-  assert.ok(h.title.includes(REPORT_OFF_TEXT))
-  assert.ok(!h.title.includes(REPORT_NONE_TEXT))
   // the card: no deploy link (deploying alone does nothing), the detail page links to 系统设置
   const off = alertsOf(live({ source: 'ssh', report: 'off', reportWhy: why })).find(a => a.key === 'report-off')!
   assert.equal(off.level, 'info')
@@ -164,13 +150,6 @@ test('reportTip / statusSourceHint: off = fill in the subscription address first
   const detail = read('src/views/ServerDetailView.vue')
   assert.match(detail, /reportTip\(liveEntry\.value\?\.report, s\.value, liveEntry\.value\?\.reportWhy\)/)
   assert.match(detail, /v-else-if="report\.key === 'report-off'" #action>\s*<RouterLink :to="\{ name: 'system', query: \{ focus: 'subscriptionBaseUrl' \} \}">/)
-})
-
-test('probeMissingReason: a deployed server without a saved login can also switch to 服务器主动上报', () => {
-  assert.equal(probeMissingReason({ ...server(), hasCredentials: false }), `保存 SSH 凭据后显示实时状态${NO_LOGIN_REPORT_HINT}`)
-  assert.match(NO_LOGIN_REPORT_HINT, /重新部署一次，改成服务器主动上报/)
-  assert.match(NO_LOGIN_REPORT_HINT, /https/)
-  assert.equal(probeMissingReason({ ...server(), hasCredentials: false, deployedAt: null }), '保存 SSH 凭据后显示实时状态')
 })
 
 test('cardAlerts: the 状态上报 messages (card and table share them)', () => {
@@ -194,7 +173,7 @@ test('cardAlerts: the 状态上报 messages (card and table share them)', () => 
   assert.equal(both.find(a => a.key === 'report-none')!.action, undefined)
 })
 
-test('pingViaHelp: the 主中转\'s 上报程序 dials the exit; SSH only as the fallback', () => {
+test('pingViaHelp: the 主中转\'s 上报程序 dials the exit when reporting', () => {
   const ok = pingViaHelp('洛杉矶', '的 TCP 443', '每 30 分钟测一轮', 'ok')
   assert.match(ok, /家里 → 洛杉矶 → 这台/)
   assert.match(ok, /「洛杉矶」上的上报程序去连这台服务器的 TCP 443/)
@@ -202,18 +181,18 @@ test('pingViaHelp: the 主中转\'s 上报程序 dials the exit; SSH only as the
   assert.doesNotMatch(ok, /SSH/)
   for (const r of ['none', 'off', 'waiting'] as const) {
     const fb = pingViaHelp('洛杉矶', '', '每 30 分钟测一轮', r)
-    assert.match(fb, /借用这条连接（不另外登录）/)
-    assert.match(fb, /SSH 心跳/)
+    assert.match(fb, /恢复上报后才会继续测/)
+    assert.doesNotMatch(fb, /SSH/)
     assert.doesNotMatch(fb, /上报程序去连/)
   }
   assert.match(pingViaHelp('洛杉矶', '', '', 'none'), /重新部署「洛杉矶」一次就会装上/)
   assert.match(pingViaHelp('洛杉矶', '', '', 'off'), /先在「系统设置」里填好 https 的订阅地址，再重新部署「洛杉矶」一次就会装上/)
   assert.doesNotMatch(pingViaHelp('洛杉矶', '', '', 'none'), /系统设置/)
-  assert.match(pingViaHelp('洛杉矶', '', '', 'waiting'), /连不上订阅地址/)
-  // unknown (older backend, no live entry for the relay): the push way plus one line on the fallback
+  assert.match(pingViaHelp('洛杉矶', '', '', 'waiting'), /没有发来状态上报/)
+  // No live entry: describe how reporting measures the route.
   const unknown = pingViaHelp('洛杉矶', '', '', undefined)
   assert.match(unknown, /上报程序去连这台服务器/)
-  assert.match(unknown, /只能借用面板和它之间正好登录着的 SSH 连接/)
+  assert.doesNotMatch(unknown, /SSH/)
 })
 
 test('buildRow: the 主中转\'s 状态上报 for kind via only', () => {

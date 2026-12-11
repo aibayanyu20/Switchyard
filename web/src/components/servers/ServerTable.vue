@@ -16,7 +16,7 @@ import { relayCardState } from '@/utils/relay'
 import { serverDeployLabel, serverDetailLocation } from '@/utils/serverDetail'
 import { cardAlerts } from '@/utils/serverAlerts'
 import { formatMoney } from '@/utils/serverPrice'
-import { statusSourceHint } from '@/utils/serverStatus'
+import { canCheckServerSSH, statusSourceHint } from '@/utils/serverStatus'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip } from '@/utils/servers'
 
 /**
@@ -29,12 +29,14 @@ import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip } from
 const props = defineProps<{
   rows: ServerRowModel[]
   testing: Set<number>
+  sshChecking: Set<number>
   /** v0.33: servers with a 「立即测」 request out */
   pinging?: Set<number>
 }>()
 const selected = defineModel<number[]>('selected', { required: true })
 const emit = defineEmits<{
   test: [r: Relay]
+  sshCheck: [r: Relay]
   deploy: [r: Relay]
   protocols: [r: Relay]
   detail: [r: Relay]
@@ -116,10 +118,10 @@ const STATE = {
 function stateOf(r: ServerRowModel) {
   const k = r.badge ?? 'none'
   const text = k === 'online' ? (r.live ? uptimeText(r.live.uptime) : '在线') : k === 'connecting' ? '连接中' : k === 'offline' ? '离线' : '无实时数据'
-  return { ...STATE[k], text, title: r.probe.kind === 'none' ? r.probe.text : r.probe.kind === 'waiting' ? (r.probe.error || '正在连接') : r.probe.error || '' }
+  return { ...STATE[k], text, title: r.probe.kind === 'none' ? r.probe.text : r.probe.kind === 'waiting' ? (r.probe.error || '尚未收到状态上报') : r.probe.error || '' }
 }
 
-/** v0.33 the state cell's second line when the deploy state has nothing to say: 「上报 · 3 秒前」 / 「SSH 获取」 */
+/** v0.33 the state cell's second line when the deploy state has nothing to say: 「上报 · 3 秒前」 */
 const clock = useNow(2000)
 function sourceOf(r: ServerRowModel) {
   return statusSourceHint(r.live, clock.value)
@@ -162,6 +164,7 @@ function menuFor(r: ServerRowModel) {
     { key: 'detail', label: '详情' },
     { key: 'protocols', label: exit ? '修改协议' : '添加出口协议', disabled: busy },
     { key: 'test', label: '检测', disabled: props.testing.has(s.id) || !deployed || busy },
+    { key: 'sshCheck', label: props.sshChecking.has(s.id) ? 'SSH 检测中…' : 'SSH 检测', disabled: props.sshChecking.has(s.id) || !canCheckServerSSH(s) },
     ...(exit ? [{ key: 'share', label: '分享', disabled: !deployed }] : []),
     { type: 'divider' as const },
     { key: 'adopt', label: '接管旧安装', disabled: busy },
@@ -173,7 +176,7 @@ function menuFor(r: ServerRowModel) {
   ]
 }
 
-type MenuKey = 'detail' | 'protocols' | 'test' | 'share' | 'adopt' | 'edit' | 'nodes' | 'uninstall' | 'remove'
+type MenuKey = 'detail' | 'protocols' | 'test' | 'sshCheck' | 'share' | 'adopt' | 'edit' | 'nodes' | 'uninstall' | 'remove'
 function onMenu(r: ServerRowModel, key: string | number) {
   const k = String(key) as MenuKey
   // each key is an emit of the same name with the server

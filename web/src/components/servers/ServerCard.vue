@@ -18,12 +18,12 @@ import { serverDeployLabel } from '@/utils/serverDetail'
 import { daysLeft } from '@/utils/serverInfo'
 import { formatMoney, formatMoneyShort, formatPriceChip, parsePrice, remainingValue } from '@/utils/serverPrice'
 import { cardAlerts } from '@/utils/serverAlerts'
-import { liveUptime, osKind, osLabel, probeBadge, probeState, statusSourceHint } from '@/utils/serverStatus'
+import { canCheckServerSSH, liveUptime, osKind, osLabel, probeBadge, probeState, statusSourceHint } from '@/utils/serverStatus'
 import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip, viaRelaysLabel } from '@/utils/servers'
 
 /**
  * One of 我的服务器 (v0.31 probe card): status dot, name, the message icon, 收藏, the address line
- * (v0.33 with where the numbers come from: 「服务器上报 · 3 秒前」 / 「SSH（打开页面时）」), one line of chips
+ * (v0.33 with where the numbers come from: 「服务器上报 · 3 秒前」), one line of chips
  * (在线 N 天, deploy state, role, price…; the ones that do not fit go behind 「+N」), the CPU / 内存
  * / 硬盘 / 本期流量 meters, 实时 / 开机以来 / 到期 boxes, the 「从家里到这台服务器」 strip, one line
  * of per-protocol delay, one status line (the job's current step) and the actions.
@@ -44,6 +44,7 @@ import { hasRelayRole, isExitServer, serverDisplayAddress, serverRoleChip, viaRe
 const props = defineProps<{
   server: Relay
   testing: boolean
+  sshChecking: boolean
   now: number
   /** v0.10 用量: this server's row of GET /api/usage/servers (absent = not loaded) */
   usage?: UsageServerRow
@@ -63,6 +64,7 @@ const props = defineProps<{
 const selected = defineModel<boolean>('selected', { default: false })
 const emit = defineEmits<{
   test: []
+  sshCheck: []
   deploy: []
   protocols: []
   detail: []
@@ -91,7 +93,7 @@ const checked = computed(() => (deployed.value ? relativeTime(props.server.lastC
 const busy = computed(() => !!props.server.activeJobId)
 const pending = computed(() => !!props.server.pendingDeploy && deployed.value)
 
-/** 实时状态 + the status dot (none = no saved login or host key, or disabled) */
+/** 实时状态 + the status dot (hidden for disabled servers) */
 // the answer's age decides whether it is still trusted (polls failing = no fresh answer)
 const clock = useNow(2000)
 const probe = computed(() => probeState(props.live, props.server, props.liveAt ? Math.max(0, clock.value - props.liveAt) : 0))
@@ -104,7 +106,7 @@ const DOT = {
   none: { cls: 'sy-pc-dot-none', text: '没有实时数据' },
 } as const
 const dot = computed(() => DOT[badge.value ?? 'none'])
-/** v0.33 where the numbers come from (「服务器上报 · 3 秒前」 / 「SSH（打开页面时）」), on the address line */
+/** v0.33 where the numbers come from (「服务器上报 · 3 秒前」), on the address line */
 const source = computed(() => statusSourceHint(props.live, clock.value))
 const sourceTitle = computed(() => {
   const h = source.value
@@ -329,6 +331,7 @@ const protocols = computed(() => (props.server.inbounds ?? []).map((ib) => {
 
 const menuItems = computed(() => [
   { key: 'detail', label: '详情' },
+  { key: 'sshCheck', label: props.sshChecking ? 'SSH 检测中…' : 'SSH 检测', disabled: props.sshChecking || !canCheckServerSSH(props.server) },
   { key: 'adopt', label: '接管旧安装', disabled: busy.value },
   { key: 'edit', label: '编辑登录信息', disabled: busy.value },
   ...(relayRole.value ? [{ key: 'nodes', label: '选择经由它的节点' }] : []),
@@ -340,6 +343,8 @@ function onMenu({ key }: { key: string | number }) {
   switch (key) {
     case 'detail':
       return emit('detail')
+    case 'sshCheck':
+      return emit('sshCheck')
     case 'edit':
       return emit('edit')
     case 'nodes':

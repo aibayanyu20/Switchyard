@@ -441,7 +441,7 @@ const (
 var ReportWait = 15 * time.Second
 
 // NoReportURLText is the 状态上报 warning when ServerOptions.ReportWhy is "".
-const NoReportURLText = "先在设置里填订阅的公网地址（https）才能用状态上报，现在打开页面时用 SSH 获取"
+const NoReportURLText = "先在设置里填订阅的公网地址（https）才能用状态上报"
 
 // ReportHooks connect the 状态上报 step to the panel (v0.33). Each may be nil.
 type ReportHooks struct {
@@ -499,7 +499,7 @@ func ReportURLUsable(u string) (ok bool, why string) {
 	}
 	p, err := url.Parse(u)
 	if err != nil || p.Host == "" || p.User != nil || len(u) > 512 || strings.ContainsAny(u, " \t\r\n\"\\") {
-		return false, "订阅的公网地址格式不对，请在设置里检查（需要 https://…），现在打开页面时用 SSH 获取状态"
+		return false, "订阅的公网地址格式不对，请在设置里检查（需要 https://…）"
 	}
 	switch p.Scheme {
 	case "https":
@@ -512,7 +512,7 @@ func ReportURLUsable(u string) (ok bool, why string) {
 				return true, ""
 			}
 		}
-		return false, "订阅的公网地址是 http，上报凭据会明文经过公网：请在设置里改成 https，现在打开页面时用 SSH 获取状态"
+		return false, "订阅的公网地址是 http，上报凭据会明文经过公网：请在设置里改成 https"
 	}
 	return false, NoReportURLText
 }
@@ -533,7 +533,7 @@ func deployAgentStep(ctx context.Context, run *Run, ex Executor, arch string, sp
 	bg := context.WithoutCancel(ctx)
 	report, why := ReportURLUsable(opts.ReportURL)
 	if report && !validReportToken(opts.ReportToken) {
-		report, why = false, "内部错误：上报凭据无效，现在打开页面时用 SSH 获取状态"
+		report, why = false, "内部错误：上报凭据无效"
 	}
 	if !report && opts.ReportWhy != "" {
 		why = opts.ReportWhy
@@ -563,7 +563,7 @@ func deployAgentStep(ctx context.Context, run *Run, ex Executor, arch string, sp
 	}
 	bin, sha, ok := agentBinary(arch)
 	if !ok {
-		return fail("这个版本的 Switchyard 没有打包上报程序（构建时请运行 make agent），打开页面时用 SSH 获取状态", "")
+		return fail("这个版本的 Switchyard 没有打包上报程序（构建时请运行 make agent）", "")
 	}
 	if stats {
 		if _, errOut, code, err := runRoot(ctx, ex, agentSecretScript, strings.NewReader(opts.StatsSecret+"\n"), stepTimeout); err != nil || code != 0 {
@@ -574,7 +574,7 @@ func deployAgentStep(ctx context.Context, run *Run, ex Executor, arch string, sp
 	if report {
 		cfg, _ := json.Marshal(map[string]string{"url": opts.ReportURL, "token": opts.ReportToken})
 		if _, errOut, code, err := runRoot(ctx, ex, reportConfigScript, bytes.NewReader(cfg), stepTimeout); err != nil || code != 0 {
-			return fail("写入上报配置失败，打开页面时用 SSH 获取状态", errOut)
+			return fail("写入上报配置失败", errOut)
 		}
 		if hooks.Configured != nil {
 			if err := hooks.Configured(bg); err != nil {
@@ -590,7 +590,7 @@ func deployAgentStep(ctx context.Context, run *Run, ex Executor, arch string, sp
 		if report && hooks.Failed != nil {
 			hooks.Failed(bg)
 		}
-		return fail("上报程序启动失败，打开页面时用 SSH 获取状态（不影响代理）", out+"\n"+errOut)
+		return fail("上报程序启动失败（不影响代理）", out+"\n"+errOut)
 	}
 	if report && configured == "" && hooks.Started != nil {
 		if err := hooks.Started(bg); err != nil {
@@ -615,7 +615,7 @@ func deployAgentStep(ctx context.Context, run *Run, ex Executor, arch string, sp
 	}
 	run.Message(StepAgent, "上报程序已启动，正在等服务器发来第一份状态")
 	if hooks.Arrived(ctx, since, ReportWait) {
-		run.End(StepAgent, StepDone, "服务器会主动把状态发给面板，打开页面不用再等 SSH 登录"+usage)
+		run.End(StepAgent, StepDone, "服务器会主动把状态发给面板"+usage)
 		return ReportStateOK
 	}
 	if ctx.Err() != nil {
@@ -636,7 +636,7 @@ func deployAgentStep(ctx context.Context, run *Run, ex Executor, arch string, sp
 	if tail != "" {
 		msg += "（" + tail + "）"
 	}
-	run.End(StepAgent, StepWarn, msg+"，打开页面时会改用 SSH 获取状态"+usage)
+	run.End(StepAgent, StepWarn, msg+usage)
 	return ReportStateWaiting
 }
 

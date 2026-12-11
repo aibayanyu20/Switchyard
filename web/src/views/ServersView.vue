@@ -22,6 +22,7 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import { useFavorites } from '@/composables/useFavorites'
 import { useLiveTopic } from '@/composables/useLive'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useServerSSHCheck } from '@/composables/useServerSSHCheck'
 import { useNow } from '@/composables/useNow'
 import { useLiveStore } from '@/stores/live'
 import { useNodesStore } from '@/stores/nodes'
@@ -30,7 +31,6 @@ import { useStatusStore } from '@/stores/status'
 import { feedback } from '@/utils/feedback'
 import { buildRow, chipCounts, chipMatch, favFirst, pingEveryMinOf, pingNowNote, pingScheduleText, pingView, roleMatch, searchMatch } from '@/utils/probeDashboard'
 import { serverDetailLocation, serverTestMessage, serverTestOk } from '@/utils/serverDetail'
-import { liveView } from '@/utils/serverStatus'
 import { isExitServer } from '@/utils/servers'
 
 // v0.16: dialogs, drawers and the 离线安装包 card load on first use (smaller first paint)
@@ -62,6 +62,7 @@ const query = ref('')
 const chip = ref<ChipKey | null>(null)
 const selected = ref<number[]>([])
 const testing = ref(new Set<number>())
+const { checkingSSH, checkSSH } = useServerSSHCheck()
 const favorites = useFavorites('servers')
 
 const filterOptions = [
@@ -81,30 +82,19 @@ async function loadUsage() {
   catch {}
 }
 
-// v0.33 实时状态 + 延迟: the panel keeps the SSH status sessions and the latency rounds running by
-// itself (not only while this page is open) and pushes both over /api/live (topics servers /
-// serverPing; over HTTP when WebSocket does not work: one GET /api/servers/status every 3 s).
-// The live store keeps the last value of a topic, so the page shows it at once when it opens
-// again: as it is while it is younger than LIVE_STALE_MS, else as 「正在连接」 until the snapshot
-// arrives (liveView). The cards stop trusting a value after LIVE_STALE_MS (离线, 「无法获取实时状态」).
+// The panel pushes server reports and latency over /api/live, with GET /api/servers/status
+// as a fallback when WebSocket does not work.
+// Keep the original receipt time so an old report still shows as offline
+// while the live store waits for a new snapshot.
 const liveStore = useLiveStore()
 const serversLive = useLiveTopic<ServersLive>('servers')
 const pingLive = useLiveTopic<ServerPingLive>('serverPing')
-/** when this page started waiting for a current value (opened, or the browser tab came back) */
-const waitFrom = ref(Date.now())
-const liveShown = computed(() => liveView(serversLive.data.value?.servers, liveStore.receivedAt.servers, waitFrom.value))
-const liveStatus = computed(() => liveShown.value.map)
-/** when the shown 实时状态 arrived (the cards' age and uptime tick from there) */
-const liveAt = computed(() => liveShown.value.at)
+const liveStatus = computed(() => new Map(Object.entries(serversLive.data.value?.servers ?? {}).map(([id, status]) => [Number(id), status])))
+const liveAt = computed(() => liveStore.receivedAt.servers)
 /** the answer of the last 「立即测」, shown until a newer push */
 const pingPatch = shallowRef<PingPatch | null>(null)
 /** v0.31 家到服务器的延迟 */
 const pings = computed(() => pingView(pingLive.data.value?.ping, pingPatch.value, liveStore.receivedAt.serverPing))
-function onVisibility() {
-  if (document.visibilityState === 'visible')
-    waitFrom.value = Date.now()
-}
-
 // ---- v0.33 「立即测」 / 「全部测一次」 and how often the rounds run ----
 const pinging = ref(new Set<number>())
 const pingingAll = ref(false)
@@ -207,7 +197,6 @@ onMounted(() => {
     if (document.visibilityState === 'visible')
       void reload()
   }, 15_000)
-  document.addEventListener('visibilitychange', onVisibility)
   if (route.query.add) {
     wizardOpen.value = true
     void router.replace({ query: { ...route.query, add: undefined } })
@@ -216,7 +205,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (timer)
     clearInterval(timer)
-  document.removeEventListener('visibilitychange', onVisibility)
 })
 
 const empty = computed(() => relaysStore.loaded && !servers.value.length)
@@ -508,7 +496,9 @@ async function test(ids: number[]) {
         v-model:selected="selected"
         :rows="filtered"
         :testing="testing"
+        :ssh-checking="checkingSSH"
         :pinging="pinging"
+        @ssh-check="checkSSH"
         @test="(r: Relay) => test([r.id])"
         @ping="(r: Relay) => pingNow([r.id])"
         @deploy="(r: Relay) => act(r, 'deploy')"
@@ -532,6 +522,7 @@ async function test(ids: number[]) {
             :server="r"
             :selected="selected.includes(r.id)"
             :testing="testing.has(r.id)"
+            :ssh-checking="checkingSSH.has(r.id)"
             :now="now"
             :usage="usage.get(r.id)"
             :live="liveStatus.get(r.id)"
@@ -542,6 +533,7 @@ async function test(ids: number[]) {
             :via-report="viaReport"
             @update:selected="v => (selected = v ? [...selected.filter(x => x !== r.id), r.id] : selected.filter(x => x !== r.id))"
             @test="test([r.id])"
+            @ssh-check="checkSSH(r)"
             @deploy="act(r, 'deploy')"
             @protocols="act(r, 'protocols')"
             @detail="act(r, 'detail')"

@@ -291,7 +291,6 @@ func New(opts Options) *Server {
 		srv.lists = ls
 	}
 	srv.jobs.OnDone = srv.jobDone
-	srv.ping.fwd = srv.stat.forwarder // 经中转测延迟 without 状态上报 borrows the SSH fallback sessions
 	srv.ping.agent = srv.stat.agentReady
 	// the 服务器 page is watched while the live topic "servers" is subscribed
 	srv.stat.subscribed = func() bool { return srv.live.subscribed(topicServers) }
@@ -326,8 +325,6 @@ func New(opts Options) *Server {
 			case srv.hostKick <- struct{}{}:
 			default:
 			}
-		case topicServers:
-			srv.stat.wake() // the SSH fallback sessions start at once
 		}
 	}
 	return srv
@@ -449,6 +446,7 @@ func (s *Server) Handler() http.Handler {
 	priv("GET /api/servers", s.handleListServers)
 	priv("GET /api/servers/catalog", s.handleServerCatalog)
 	priv("GET /api/servers/status", s.handleServerStatus)
+	priv("POST /api/servers/{id}/ssh-check", s.handleServerSSHCheck)
 	priv("POST /api/servers/ping", s.handleServerPingNow)
 	priv("GET /api/servers/ping/settings", s.handleServerPingSettings)
 	priv("PUT /api/servers/ping/settings", s.handleSetServerPingSettings)

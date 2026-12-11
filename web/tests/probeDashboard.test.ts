@@ -381,21 +381,20 @@ test('dashboard: v0.31.2 kind via (home → 主中转 → exit)', () => {
   const skipped: ServerPing = { ...via, ms: null, loss: null, rounds: [skip], error: skip.error }
   assert.match(pingAria(skipped), /最近一轮没测/)
   // not 离线, and sorts last (no measurement)
-  const r = row({}, { ping: skipped })
+  const r = row({}, { live: live({ source: 'agent' }), ping: skipped })
   assert.equal(sortValue(r, 'ping'), null)
   assert.equal(chipMatch('offline', r, new Set()), false)
   // a skipped last round after measured ones: still 「no data」 for sorting, not the worst latency
   const after: ServerPing = { ...via, ms: null, loss: 0, rounds: [{ ...round(371, 0, 3, at), relayMs: 160 }, skip], error: skip.error }
   assert.equal(sortValue(row({}, { ping: after }), 'ping'), null)
 
-  // only the relay did not answer: the exit is not 离线 (the relay is the one that is down)
+  // Reporting status is independent of the latency results.
   const relayDown: ServerPing = { ...via, ms: null, loss: 100, rounds: [{ ...round(null, 1, 1, at), error: PING_ERR_VIA_RELAY }], error: PING_ERR_VIA_RELAY }
   const noLive = row({ hasCredentials: false }, { ping: relayDown })
-  assert.equal(noLive.probe.kind, 'none')
-  assert.equal(rowOffline(noLive), false)
-  // the exit itself not answering through the relay: 离线 as before
+  assert.equal(noLive.probe.kind, 'waiting')
+  assert.equal(rowOffline(noLive), true)
   const exitDown: ServerPing = { ...via, ms: null, loss: 100, rounds: [{ ...round(null, 1, 1, at), error: '连接超时' }], error: '连接超时' }
-  assert.equal(rowOffline(row({ hasCredentials: false }, { ping: exitDown })), true)
+  assert.equal(rowOffline(row({ hasCredentials: false }, { live: live({ source: 'agent' }), ping: exitDown })), false)
 })
 
 test('dashboard: high load and nearly-full quota thresholds', () => {
@@ -441,8 +440,8 @@ test('dashboard: role filter, search and chips', () => {
     row({ id: 3, status: 'new', hasCredentials: false, info: { expiresAt: '2026-11-01', autoRenew: false } }, { ping: { kind: 'ssh', port: 22, every: 30, ms: null, loss: 100, rounds: [round(null, 1, 1)] } }),
     row({ id: 4, pendingDeploy: true, info: { expiresAt: '2027-06-01', autoRenew: false } }, { usage: usage({ periodUsed: 900 * GB }) }),
   ]
-  assert.deepEqual(chipCounts(rows, favs), { fav: 1, offline: 2, load: 1, expiring: 2, quota: 1, problem: 1, new: 2 })
-  assert.equal(chipMatch('offline', rows[2]!, favs), true, 'no live data, ping lost')
+  assert.deepEqual(chipCounts(rows, favs), { fav: 1, offline: 3, load: 1, expiring: 2, quota: 1, problem: 1, new: 2 })
+  assert.equal(chipMatch('offline', rows[2]!, favs), true, 'no status report')
   assert.deepEqual(favFirst([{ id: 1, fav: false }, { id: 2, fav: true }, { id: 3, fav: false }, { id: 4, fav: true }]).map(r => r.id), [2, 4, 1, 3])
 
   assert.deepEqual(parseFavIds('[3, 1, 3, "x", -2, 1.5]'), [3, 1])
@@ -518,7 +517,7 @@ test('dashboard: sorting keeps rows without data last', () => {
   assert.equal(sortValue(c, 'cpu'), null)
   assert.equal(sortValue(b, 'ping'), null)
   assert.equal(sortValue(a, 'state'), 0)
-  assert.equal(sortValue(c, 'state'), null)
+  assert.equal(sortValue(c, 'state'), 2)
   const order = (key: Parameters<typeof compareRows>[2], dir: 'ascend' | 'descend') => {
     const list = [c, b, a].sort((x, y) => {
       const r = compareRows(x, y, key, dir)

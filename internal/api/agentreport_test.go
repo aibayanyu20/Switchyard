@@ -72,8 +72,7 @@ func TestAgentReportEndpoint(t *testing.T) {
 	wantAgent := ("0.33.0b" + strings.Repeat("x", 60))[:agentStrMax]
 	if !v.Online || v.Source != statusSourceAgent || v.Report != reportOK || v.Agent != wantAgent || v.CPU != 100 ||
 		v.MemTotal != 1000 || v.MemUsed != 0 || v.DiskTotal != 0 || v.DiskUsed != 0 || v.RxTotal != 10 || v.TxTotal != 0 ||
-		v.RxRate != 12 || v.TxRate != 0 || v.Load1 != 0 || v.Load5 != 1e6 || v.OS != "ubuntuscript" || v.Arch != "amd64" ||
-		v.Connecting || v.Error != "" {
+		v.RxRate != 12 || v.TxRate != 0 || v.Load1 != 0 || v.Load5 != 1e6 || v.OS != "ubuntuscript" || v.Arch != "amd64" {
 		t.Fatalf("view %+v", v)
 	}
 
@@ -314,7 +313,7 @@ func TestAgentReportHostChange(t *testing.T) {
 }
 
 // After a start of the panel the reports kept in memory are gone: a server
-// with a report token is not "waiting" (and gets no SSH fallback) until it
+// with a report token is not "waiting" until it
 // reported or startGrace passed.
 func TestAgentReportStartGrace(t *testing.T) {
 	w := &atomic.Bool{}
@@ -333,24 +332,18 @@ func TestAgentReportStartGrace(t *testing.T) {
 	go func() { e.srv.RunServerStatus(ctx); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 	w.Store(true)
-	e.srv.stat.wake()
 	id := itoa(rj.Relay.ID)
 	time.Sleep(50 * time.Millisecond)
-	if v := e.status(false).Servers[id]; v.Report != reportOK || v.Connecting || d.count("203.0.113.50") != 0 {
+	if v := e.status(false).Servers[id]; v.Report != reportOK || v.Online || d.count("203.0.113.50") != 0 {
 		t.Fatalf("just started: %+v, %d SSH logins", v, d.count("203.0.113.50"))
 	}
-	if _, waiting, _ := e.srv.stat.forwarder(rj.Relay.ID); waiting {
-		t.Fatal("a session said to be starting")
-	}
 	clk.add(agentFresh)
-	statusWait(t, "fallback after the grace", func() bool { return d.count("203.0.113.50") == 1 })
 	if v := e.status(false).Servers[id]; v.Report != reportWaiting {
 		t.Fatalf("after the grace %+v", v)
 	}
 }
 
-// v0.33: reports feed the monitor; the SSH fallback runs only while the page
-// is watched and the server sent no report within agentFresh.
+// Reports are the only source of online status.
 func TestAgentReportMonitor(t *testing.T) {
 	w := &atomic.Bool{}
 	w.Store(true)
@@ -361,27 +354,20 @@ func TestAgentReportMonitor(t *testing.T) {
 		"saveCredentials": true, "credentials": map[string]any{"password": "pw"}}), 200).json(t, &rj)
 	id := itoa(rj.Relay.ID)
 	view := func() serverStatusView { return e.status(false).Servers[id] }
-	statusWait(t, "ssh session", func() bool { return d.count("203.0.113.50") == 1 })
-	if v := view(); v.Report != reportNone || !v.Connecting {
+	if v := view(); v.Report != reportNone || v.Online {
 		t.Fatalf("no reporting %+v", v)
 	}
 	tok := withReportHash(t, e, rj.Relay.ID)
-	if v := view(); v.Report != reportWaiting || v.Source != "" || !v.Connecting {
+	if v := view(); v.Report != reportWaiting || v.Source != "" || v.Online {
 		t.Fatalf("waiting %+v", v)
 	}
-	x := d.exec("203.0.113.50")
-	x.lines <- "cpu=5 mt=10 ma=5 rx=1 tx=1 up=50"
-	statusWait(t, "ssh sample", func() bool { return view().Source == statusSourceSSH })
-
-	// the first report: the SSH session stops, the agent's data shows
 	clk.add(time.Second)
 	if code, out, _ := agentPost(t, e, "203.0.113.50", "Bearer "+tok, agentBody); code != 200 || out.Next != 3 {
 		t.Fatalf("report %d %+v", code, out)
 	}
-	statusWait(t, "ssh stopped", func() bool { return x.ended.Load() == 1 })
 	v := view()
 	if v.Source != statusSourceAgent || v.Report != reportOK || v.Agent != "0.33.0" || !v.Online || v.CPU != 12.5 ||
-		v.RxRate != 100 || v.TxRate != 50 || v.Arch != "amd64" || v.Connecting {
+		v.RxRate != 100 || v.TxRate != 50 || v.Arch != "amd64" {
 		t.Fatalf("agent %+v", v)
 	}
 	// 在线 within 2 × 3 s + 5 s
@@ -390,30 +376,15 @@ func TestAgentReportMonitor(t *testing.T) {
 		t.Fatalf("11 s %+v", v)
 	}
 	clk.add(time.Second)
-	if v = view(); v.Online || v.RxRate != 0 || v.Connecting || v.Report != reportOK {
+	if v = view(); v.Online || v.RxRate != 0 || v.Report != reportOK {
 		t.Fatalf("12 s %+v", v)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if d.count("203.0.113.50") != 1 {
-		t.Fatal("SSH while reports are recent")
-	}
-	// no report for agentFresh: 等待上报, the SSH fallback is back
-	clk.add(agentFresh - 11*time.Second)
-	statusWait(t, "ssh again", func() bool { return d.count("203.0.113.50") == 2 })
-	if v = view(); v.Report != reportWaiting || v.Source != statusSourceAgent || !v.Connecting {
+	clk.add(agentFresh)
+	if v = view(); v.Report != reportWaiting || v.Source != statusSourceAgent || v.Online {
 		t.Fatalf("stale %+v", v)
 	}
-	x.lines <- "cpu=7 mt=10 ma=5 rx=1 tx=1 up=50"
-	statusWait(t, "ssh newer", func() bool { return view().Source == statusSourceSSH })
-	if v = view(); v.CPU != 7 || !v.Online || v.Agent != "0.33.0" {
-		t.Fatalf("ssh newer %+v", v)
-	}
-	clk.add(time.Second)
-	agentPost(t, e, "203.0.113.50", "Bearer "+tok, agentBody)
-	statusWait(t, "ssh stopped again", func() bool { return x.ended.Load() == 2 })
 
-	// nobody watches: answered with 30 s, 在线 within 2 × 30 s + 5 s, and
-	// no SSH however long the reports stay away
+	// When nobody watches, the report interval and freshness window increase.
 	w.Store(false)
 	clk.add(statusWatchGrace)
 	_, out, _ := agentPost(t, e, "203.0.113.50", "Bearer "+tok, agentBody)
@@ -425,12 +396,12 @@ func TestAgentReportMonitor(t *testing.T) {
 		t.Fatalf("65 s idle %+v", v)
 	}
 	clk.add(time.Second)
-	if v = view(); v.Online || v.Connecting {
+	if v = view(); v.Online {
 		t.Fatalf("66 s idle %+v", v)
 	}
 	clk.add(time.Hour)
 	time.Sleep(50 * time.Millisecond)
-	if v = view(); d.count("203.0.113.50") != 2 || v.Report != reportWaiting || v.Connecting {
+	if v = view(); d.count("203.0.113.50") != 0 || v.Report != reportWaiting {
 		t.Fatalf("SSH while nobody watches: %d %+v", d.count("203.0.113.50"), v)
 	}
 
@@ -439,7 +410,7 @@ func TestAgentReportMonitor(t *testing.T) {
 		t.Fatal(err)
 	}
 	statusWait(t, "report none", func() bool { v := view(); return v.Report == reportNone && v.Agent == "" })
-	if v = view(); v.Source != statusSourceSSH || v.CPU != 7 {
+	if v = view(); v.Source != "" || v.At != nil || v.Online {
 		t.Fatalf("after uninstall %+v", v)
 	}
 	// the old token no longer works
@@ -453,11 +424,11 @@ func TestAgentReportMonitor(t *testing.T) {
 func TestAgentReportWithoutLogin(t *testing.T) {
 	e, d, _, _, _ := newStatusEnv(t)
 	rl := mkPingServer(t, e, "nologin", "203.0.113.60", func(r *model.Relay) { r.Credentials = nil })
-	if _, ok := e.status(false).Servers[itoa(rl.ID)]; ok {
-		t.Fatal("listed without a login or reporting")
+	if v, ok := e.status(false).Servers[itoa(rl.ID)]; !ok || v.Online || v.At != nil {
+		t.Fatalf("expected an offline server: %+v, present: %v", v, ok)
 	}
 	tok := withReportHash(t, e, rl.ID)
-	if v, ok := e.status(false).Servers[itoa(rl.ID)]; !ok || v.Connecting || v.Report != reportWaiting {
+	if v, ok := e.status(false).Servers[itoa(rl.ID)]; !ok || v.Report != reportWaiting {
 		t.Fatalf("listed %+v %v", v, ok)
 	}
 	agentPost(t, e, "203.0.113.60", "Bearer "+tok, agentBody)
@@ -495,8 +466,8 @@ func TestAgentReportURLAndWait(t *testing.T) {
 		if u != c.want || ok != c.ok || !strings.Contains(why, c.why) || (ok && why != "") {
 			t.Errorf("%q: %q %v %q", c.base, u, ok, why)
 		}
-		if !ok && !strings.Contains(why, "SSH") {
-			t.Errorf("%q: why %q does not say what happens meanwhile", c.base, why)
+		if strings.Contains(why, "SSH") {
+			t.Errorf("%q: out-of-date SSH fallback guidance: %q", c.base, why)
 		}
 	}
 
@@ -636,19 +607,12 @@ func TestPingViaAgentRound(t *testing.T) {
 	d := &statusDialer{ex: map[string]*statusExec{}, err: map[string]error{}, dials: map[string]int{}}
 	e.srv.dialer = d
 	e.srv.stat.subscribed = func() bool { return true }
-	e.srv.stat.running.Store(true)
-	sctx, scancel := context.WithCancel(context.Background())
-	e.srv.reconcileStatus(sctx) // knows who can be logged in to (the exit, not the relay)
 	clk.add(time.Minute)
 	start := time.Now()
 	<-round()
 	if rd, _ = last(); rd.sent != 0 || rd.err != pingErrViaAgentSilent || time.Since(start) > m.viaWait/2 {
 		t.Fatalf("silent while watched %+v after %s", rd, time.Since(start))
 	}
-	scancel()
-	e.srv.stat.stopAll()
-	e.srv.stat.wg.Wait()
-	e.srv.stat.running.Store(false)
 	e.srv.stat.subscribed = nil
 	// never deployed with reporting (an SSH login, no session), and no
 	// subscription address to turn it on: a redeploy alone would not help
@@ -767,38 +731,17 @@ func TestAgentProbeTimeOnline(t *testing.T) {
 	}
 	m.probing(1, 5)
 	clk.add(2*agentNextWatched + agentOnlineSlack + agentProbeTime(5))
-	if v := m.view(r, true, ""); !v.Online {
+	if v := m.view(r, ""); !v.Online {
 		t.Fatalf("while it probes %+v", v)
 	}
 	clk.add(time.Second)
-	if v := m.view(r, true, ""); v.Online {
+	if v := m.view(r, ""); v.Online {
 		t.Fatalf("after %+v", v)
 	}
 	// the next report without probes: back to the plain limit
 	m.recordAgent(1, relay.StatusSample{Uptime: 1}, 0, 0, "2")
 	clk.add(2*agentNextWatched + agentOnlineSlack + time.Second)
-	if v := m.view(r, true, ""); v.Online {
+	if v := m.view(r, ""); v.Online {
 		t.Fatalf("plain report %+v", v)
-	}
-}
-
-// An SSH fallback that failed and then stopped (the server started
-// reporting) leaves no error on the server once its reports stop too: the
-// old SSH error has nothing to do with it.
-func TestStatusStaleSSHErrorHidden(t *testing.T) {
-	cases := []struct {
-		name string
-		e    *statusEntry
-		want string
-	}{
-		{"none", nil, ""},
-		{"stopped", &statusEntry{err: "SSH 握手失败"}, ""},
-		{"running", &statusEntry{err: "SSH 握手失败", running: true}, "SSH 握手失败"},
-		{"refused held", &statusEntry{err: "密码不对", permAt: time.Unix(1, 0)}, "密码不对"},
-	}
-	for _, c := range cases {
-		if got := sshErrLocked(c.e); got != c.want {
-			t.Fatalf("%s: %q, want %q", c.name, got, c.want)
-		}
 	}
 }
