@@ -45,6 +45,7 @@ export const serversApi = {
   deploy: (id: number, input: RelayDeployInput = {}) => http.post<{ job: RelayJob }>(`/servers/${id}/deploy`, input, { silent: true }),
   uninstall: (id: number, input: RelayUninstallInput = {}) => http.post<{ job: RelayJob }>(`/servers/${id}/uninstall`, input, { silent: true }),
   test: (id: number) => http.post<ServerTestResponse>(`/servers/${id}/test`, {}),
+  checkSSH: (id: number) => http.post<{ ok: boolean }>(`/servers/${id}/ssh-check`, {}, { silent: true }),
   realityCheck: (id: number, targets: string[], credentials?: RelayCredentials) =>
     http.post<ServerRealityCheckResponse>(`/servers/${id}/reality-check`, { targets, credentials }, { silent: true }),
   job: (jobId: string) => http.get<{ job: RelayJob }>(`/servers/jobs/${encodeURIComponent(jobId)}`, { silent: true }),
@@ -52,8 +53,7 @@ export const serversApi = {
   /**
    * 实时状态 + 延迟 of every server that can have one: the HTTP fallback of the live topics servers /
    * serverPing (the page gets both pushed over /api/live). v0.33: `?live=1` says someone is looking
-   * (like a subscribed topic does): the servers report every 3 s instead of 30 s, and the panel
-   * logs in over SSH for those without 状态上报. Only the fallback calls it, so always with it.
+   * (like a subscribed topic does): servers report every 3 s instead of 30 s.
    */
   status: () => http.get<ServerStatusResponse>('/servers/status?live=1', { silent: true }),
   /** v0.33 「立即测」: one extra latency round now for `ids` (none = every server), answered when it is done (≤ 30 s) */

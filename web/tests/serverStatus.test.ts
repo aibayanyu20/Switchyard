@@ -2,7 +2,7 @@
 import type { ServerLiveStatus } from '../src/api/types.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { barLevel, formatUptime, LIVE_STALE_ERROR, LIVE_STALE_MS, liveUptime, liveView, markReconnecting, osKind, osLabel, percentText, probeBadge, probeBytes, probeMissingReason, probeRate, probeState, usedPercent } from '../src/utils/serverStatus.ts'
+import { barLevel, formatUptime, LIVE_STALE_ERROR, LIVE_STALE_MS, liveUptime, osKind, osLabel, percentText, probeBadge, probeBytes, canCheckServerSSH, probeRate, probeState, usedPercent } from '../src/utils/serverStatus.ts'
 
 const GB = 1024 ** 3
 const st = (p: Partial<ServerLiveStatus> = {}): ServerLiveStatus => ({
@@ -89,14 +89,17 @@ test('liveUptime ticks only while online', () => {
 
 const ok = { enabled: true, hasCredentials: true, hostKeyFingerprint: 'SHA256:x' }
 
-test('probeMissingReason / absent entries say why', () => {
-  assert.equal(probeMissingReason(ok), '')
-  assert.match(probeMissingReason({ ...ok, enabled: false }), /停用/)
-  assert.equal(probeMissingReason({ ...ok, hasCredentials: false }), '保存 SSH 凭据后显示实时状态')
-  assert.match(probeMissingReason({ ...ok, hostKeyFingerprint: '' }), /编辑登录信息.*主机指纹/)
-  // saved credentials but no entry yet (first poll pending): connecting, not 「保存 SSH 凭据」
-  assert.deepEqual(probeState(undefined, ok), { kind: 'waiting', error: '' })
-  assert.deepEqual(probeState(undefined, { ...ok, hasCredentials: false }), { kind: 'none', text: '保存 SSH 凭据后显示实时状态' })
+test('manual SSH availability is independent of the reporting badge', () => {
+  const noCredentials = { ...ok, hasCredentials: false }
+  assert.equal(canCheckServerSSH(ok), true)
+  assert.equal(canCheckServerSSH({ ...ok, enabled: false }), false)
+  assert.equal(canCheckServerSSH(noCredentials), false)
+  assert.equal(canCheckServerSSH({ ...ok, hostKeyFingerprint: '' }), false)
+  assert.equal(canCheckServerSSH({ ...ok, activeJobId: 'deploy' }), false)
+  assert.equal(probeBadge(probeState(undefined, ok)), 'offline')
+  assert.equal(probeBadge(probeState(undefined, noCredentials)), 'offline')
+  assert.equal(probeBadge(probeState(st({ source: 'agent' }), noCredentials)), 'online')
+  assert.equal(probeBadge(probeState(st({ source: 'ssh' }), ok)), 'offline')
 })
 
 test('probeState: waiting, online, offline', () => {
@@ -161,24 +164,17 @@ test('a stale answer is not trusted: offline, no speeds, uptime stops', () => {
 })
 
 test('connecting is not 离线', () => {
-  assert.equal(probeBadge(probeState(undefined, ok)), 'connecting')
-  assert.equal(probeBadge(probeState(st({ online: false, at: null }), ok)), 'connecting')
+  assert.equal(probeBadge(probeState(undefined, ok)), 'offline')
+  assert.equal(probeBadge(probeState(st({ online: false, at: null }), ok)), 'offline')
   assert.equal(probeBadge(probeState(st({ online: false, at: null, error: '登录失败' }), ok)), 'offline')
-  assert.equal(probeBadge(probeState(undefined, { ...ok, hasCredentials: false })), null)
+  assert.equal(probeBadge(probeState(undefined, { enabled: false })), null)
   assert.equal(probeBadge(probeState(st(), ok)), 'online')
   const c = probeState(st({ online: false, connecting: true, error: '旧的错误' }), ok)
   assert.equal(c.kind === 'data' && c.connecting, true)
   assert.equal(c.kind === 'data' && c.error, '')
   assert.equal(probeBadge(c), 'connecting')
   assert.equal(probeBadge(probeState(st({ online: false, error: '连接断开' }), ok)), 'offline')
-  // the page comes back after a long time: the old data shows as connecting, without old speeds
-  const m = markReconnecting(new Map([[1, st({ error: 'x' })]]))
-  const v = m.get(1)!
-  assert.equal(v.online, false)
-  assert.equal(v.connecting, true)
-  assert.equal(v.rxRate, 0)
-  assert.equal(v.error, undefined)
-  assert.equal(probeBadge(probeState(v, ok)), 'connecting')
+
 })
 
 test('the bar colour follows the rounded percent', () => {
@@ -188,27 +184,11 @@ test('the bar colour follows the rounded percent', () => {
   assert.equal((p as { disk: { level: string } }).disk.level, 'warn')
 })
 
-// v0.33: the 实时状态 comes from the `servers` live topic; the store keeps it while the page is away
-test('liveView: a cached value shows at once, as 「正在连接」 when it is old', () => {
-  const m = { 1: st({ rxRate: 500 }), 2: st({ online: false, error: '连接超时' }) }
-  const t0 = 1_000_000
-  // nothing yet
-  assert.deepEqual(liveView(null, 0, t0), { map: new Map(), at: 0 })
-  // a value that arrived after the page started waiting: as it is
-  const fresh = liveView(m, t0 + 500, t0)
-  assert.equal(fresh.at, t0 + 500)
-  assert.equal(fresh.map.get(1)!.online, true)
-  assert.equal(fresh.map.get(1)!.rxRate, 500)
-  // cached, but young (the page was left a few seconds ago): as it is, it ages out by itself
-  const young = liveView(m, t0 - LIVE_STALE_MS + 1000, t0)
-  assert.equal(young.map.get(1)!.online, true)
-  assert.equal(young.at, t0 - LIVE_STALE_MS + 1000)
-  // cached and old: shown (never a blank wait) but as 「正在连接」 without speeds, dated now
-  const old = liveView(m, t0 - 5 * 60_000, t0)
-  assert.equal(old.at, t0)
-  assert.equal(old.map.get(1)!.online, false)
-  assert.equal(old.map.get(1)!.connecting, true)
-  assert.equal(old.map.get(1)!.rxRate, 0)
-  assert.equal(old.map.get(2)!.error, undefined)
-  assert.equal(probeBadge(probeState(old.map.get(1), { enabled: true, hasCredentials: true, hostKeyFingerprint: 'x' }, 0)), 'connecting')
+test('a cached report after returning to the servers page stays offline when stale', () => {
+  const report = st({ source: 'agent', rxRate: 500 })
+  const receivedAt = 1_000_000
+  const reopenedAt = receivedAt + 5 * 60_000
+  const view = probeState(report, ok, reopenedAt - receivedAt)
+  assert.equal(probeBadge(view), 'offline')
+  assert.equal(view.kind === 'data' && view.rate.down, '0 B/s')
 })

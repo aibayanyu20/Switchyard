@@ -20,10 +20,7 @@ package api
 //     itself measures home → relay (TCP connect to the relay port, like
 //     kind relay) and the round is the sum. No results within the relay's
 //     interval + agentProbeExtra (at most agentProbeWait): skipped (sent
-//     0). A relay without 状态上报: over the SSH connection 实时状态 has to
-//     the relay while one happens to be open (the page is open), the relay
-//     opens the TCP connection (direct-tcpip); no new SSH login, without
-//     a live session the round is skipped.
+//     0). A relay without reports is skipped.
 //     Extra relays (ViaExtraIDs) are not measured. A server that is also a
 //     deployed relay keeps rule 1 (its relay port is what chains through it
 //     dial), and a server without exit protocols is no exit: rules 1-4;
@@ -175,7 +172,7 @@ type pingMon struct {
 	probe func(ctx context.Context, addr, kind string, timeout time.Duration) (time.Duration, error)
 	// resolve returns one IP of host (not called for IP literals).
 	resolve func(ctx context.Context, host string) (string, error)
-	// fwd is the live SSH connection to relay id (statusMon.forwarder):
+	// fwd looks up an existing SSH connection to a relay, when a provider is configured:
 	// nil when there is none; waiting = one is starting; msg = its error.
 	fwd              func(id int64) (f relay.Forwarder, waiting bool, msg string)
 	viaWait, viaPoll time.Duration
@@ -757,9 +754,8 @@ func (s *Server) pingExec(ctx context.Context, p *pingPlan) {
 }
 
 // roundVia is one round for the exits js behind relay via: through its
-// sy-agent when it reports (roundViaAgent), else over its SSH session: the
-// relay leg once (viaRelay), then viaPerRelay workers dial the exits
-// through it, each taking a slot of sem only for its own dials.
+// sy-agent when it reports (roundViaAgent). Without reports or an existing
+// connection supplied by fwd, the round is skipped.
 func (m *pingMon) roundVia(ctx context.Context, via int64, js []pingJob, at time.Time, sem chan struct{}, rec func(pingJob, pingRound)) {
 	if j := js[0]; j.viaReport && j.viaPort > 0 {
 		if ready, next := m.agent(via); ready {
@@ -950,7 +946,7 @@ func (m *pingMon) measureLeg(ctx context.Context, via int64) viaLeg {
 		case ctx.Err() != nil:
 		default:
 			if _, waiting, _ := m.fwd(via); !waiting {
-				// no session (nobody has the page open): only 状态上报 measures
+				// no existing connection: only 状态上报 can measure
 				skip = m.noAgentText(via)
 			}
 		}

@@ -2408,13 +2408,13 @@ export interface NodeTrafficSeriesResponse {
 
 /** one server's live probe; bytes, bytes/s, seconds, percent */
 export interface ServerLiveStatus {
-  /** a sample in the last 10 s */
+  /** the last report is still current */
   online: boolean
-  /** not online, but a session is starting (panel just started, login retrying): show 连接中, not 离线 */
+  /** client-side flag while refreshing a cached report */
   connecting?: boolean
-  /** last sample (RFC 3339); null = none yet (still connecting or never reached) */
+  /** last sample (RFC 3339); null = none yet */
   at: string | null
-  /** last connection error (Chinese); omitted while online */
+  /** client-side or legacy status error */
   error?: string
   cpu: number
   /** total - available */
@@ -2437,11 +2437,7 @@ export interface ServerLiveStatus {
   /** seen live (os_id / amd64…); absent on older answers */
   os?: string
   arch?: string
-  /**
-   * v0.33 where the numbers come from: 'agent' = the server's 上报程序 pushes them (via the
-   * subscription address), 'ssh' = the panel logs in (only while someone has the page open);
-   * absent while there is no data (and on older backends)
-   */
+  /** 'agent' is a server report. 'ssh' is only returned by older backends. */
   source?: ServerStatusSource
   /** v0.33 the 上报程序's version (source 'agent'); absent otherwise */
   agent?: string

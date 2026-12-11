@@ -208,7 +208,7 @@ func TestAgentDeployReports(t *testing.T) {
 	if job.Status != relay.JobSucceeded || st.Status != relay.StepWarn ||
 		!strings.Contains(st.Message, "服务器上的上报程序连不上 https://sub.example.test/sub/agent/report") ||
 		!strings.Contains(st.Message, "i/o timeout") || strings.Contains(st.Message, "No entries") ||
-		!strings.Contains(st.Message, "打开页面时会改用 SSH 获取状态") {
+		strings.Contains(st.Message, "SSH 获取") {
 		t.Fatalf("silent agent: %+v", st)
 	}
 	tok2 := ex.config()["token"]
@@ -266,7 +266,7 @@ func TestAgentDeployReports(t *testing.T) {
 
 func TestAgentDeployWithoutReportURL(t *testing.T) {
 	for _, c := range []struct{ name, base, want string }{
-		{"none", "", "先在设置里填订阅的公网地址（https）才能用状态上报，现在打开页面时用 SSH 获取"},
+		{"none", "", "先在设置里填订阅的公网地址（https）才能用状态上报"},
 		{"http public", "http://sub.example.test", "改成 https"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -280,7 +280,7 @@ func TestAgentDeployWithoutReportURL(t *testing.T) {
 			job := deployRelayJob(t, e, rel.ID, port)
 			st := jobStep(job, relay.StepAgent)
 			if job.Status != relay.JobSucceeded || st.Status != relay.StepWarn || !strings.Contains(st.Message, c.want) ||
-				!strings.HasSuffix(st.Message, "，现在打开页面时用 SSH 获取") {
+				strings.Contains(st.Message, "SSH 获取") {
 				t.Fatalf("job %v step %+v", job.Status, st)
 			}
 			if ex.config() != nil || ex.ran("bad report config") != 0 {

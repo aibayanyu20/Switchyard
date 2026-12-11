@@ -28,6 +28,7 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import { useLeaveGuard } from '@/composables/useLeaveGuard'
 import { useLiveTopic } from '@/composables/useLive'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useServerSSHCheck } from '@/composables/useServerSSHCheck'
 import { useNow } from '@/composables/useNow'
 import { useNodesStore } from '@/stores/nodes'
 import { useRelaysStore } from '@/stores/relays'
@@ -40,7 +41,7 @@ import { formatTime } from '@/utils/format'
 import { formatFingerprint, nodesViaRelay, relayCardState, relayDisplayAddress } from '@/utils/relay'
 import { sectionFromQuery, serverDeployLabel, serverTestMessage } from '@/utils/serverDetail'
 import { emptyServerInfo, expiryBadge } from '@/utils/serverInfo'
-import { reportTip, statusSourceHint } from '@/utils/serverStatus'
+import { canCheckServerSSH, reportTip, statusSourceHint } from '@/utils/serverStatus'
 import { addExtraBody, extraRelayChoices, hasRelayRole, isExitServer, keepDirectHint, MAX_VIA_EXTRAS, primaryViaOptions, removeExtraBody, securityGroupAlert, serverDisplayAddress, serverErrorHelp, serverRoleChips, subForwardRows, subPortsRecheckNote, viaExtraHint, viaRelaysLabel } from '@/utils/servers'
 import { quotaFormOf, quotaFormProblem } from '@/utils/traffic'
 
@@ -57,6 +58,7 @@ const router = useRouter()
 const relaysStore = useRelaysStore()
 const nodesStore = useNodesStore()
 const statusStore = useStatusStore()
+const { checkingSSH, checkSSH } = useServerSSHCheck()
 
 // ---- load + 15 s refresh (same cadence as the list) ----
 const loadError = ref<string | null>(null)
@@ -95,11 +97,11 @@ watch(s, (v) => {
     void router.replace({ name: 'servers' })
 }, { immediate: true })
 
-// v0.33 状态来源 in 概况: this server's entry of the `servers` live topic (as on the list; the page
-// being open is what lets the panel fall back to SSH for a server without 状态上报)
+// This server’s status report from the same live topic as the list.
 const serversLive = useLiveTopic<ServersLive>('servers')
 const liveClock = useNow(2000)
 const liveEntry = computed(() => serversLive.data.value?.servers?.[String(props.id)])
+const online = computed(() => !serversLive.stale.value && liveEntry.value?.source === 'agent' && liveEntry.value.online)
 const source = computed(() => statusSourceHint(liveEntry.value, liveClock.value))
 /** not on yet (redeploy) / cannot get through; nothing while a job runs (the deploy changes it) */
 const report = computed(() => (s.value && !s.value.activeJobId ? reportTip(liveEntry.value?.report, s.value, liveEntry.value?.reportWhy) : null))
@@ -442,6 +444,9 @@ async function cancelProtocols() {
       <a-button :loading="testing" :disabled="!s.deployedAt || busyJob" @click="test">
         检测
       </a-button>
+      <a-button :loading="checkingSSH.has(s.id)" :disabled="!canCheckServerSSH(s)" @click="checkSSH(s)">
+        SSH 检测
+      </a-button>
       <a-dropdown v-if="!mobile" :menu="{ items: menuItems, onClick: onMenu }" :trigger="['click']" placement="bottomRight">
         <a-button aria-label="服务器操作">
           <template #icon>
@@ -530,6 +535,8 @@ async function cancelProtocols() {
               </dd>
               <dt>部署时间</dt>
               <dd>{{ s.deployedAt ? formatTime(s.deployedAt) : '未部署' }}</dd>
+              <dt>上报状态</dt>
+              <dd>{{ s.enabled ? (online ? '在线' : '离线') : '已停用' }}</dd>
               <template v-if="source">
                 <dt>状态来源</dt>
                 <dd>

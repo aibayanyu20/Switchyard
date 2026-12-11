@@ -20,10 +20,8 @@ test('v0.33 ServersView: live topics, no 3 s serversApi.status poll, cached valu
   assert.match(js, /useLiveTopic<ServersLive>\('servers'\)/)
   assert.match(js, /useLiveTopic<ServerPingLive>\('serverPing'\)/)
   // the age of the shown value is when the topic received it (the store keeps it between visits)
-  assert.match(js, /liveView\(serversLive\.data\.value\?\.servers, liveStore\.receivedAt\.servers, waitFrom\.value\)/)
+  assert.match(js, /const liveAt = computed\(\(\) => liveStore\.receivedAt\.servers\)/)
   assert.match(js, /pingView\(pingLive\.data\.value\?\.ping, pingPatch\.value, liveStore\.receivedAt\.serverPing\)/)
-  // the tab coming back starts a new wait (an old value shows as 连接中 until the snapshot)
-  assert.match(js, /function onVisibility\(\) \{\s*if \(document\.visibilityState === 'visible'\)\s*waitFrom\.value = Date\.now\(\)/)
   // the list reload every 15 s stays, only while the tab is visible
   assert.match(js, /if \(document\.visibilityState === 'visible'\)\s*void reload\(\)\s*\}, 15_000\)/)
 })
@@ -53,7 +51,7 @@ test('v0.33 ServersView: 立即测 per server, 全部测一次 and the interval 
 
 test('v0.33 api + live store: the endpoints, both topics from one fallback request', () => {
   const api = read('src/api/servers.ts')
-  // v0.33: the fallback says someone is looking (3 s reports, SSH for servers without 状态上报)
+  // v0.33: the fallback says someone is looking (3 s reports)
   assert.match(api, /status: \(\) => http\.get<ServerStatusResponse>\('\/servers\/status\?live=1', \{ silent: true \}\)/)
   assert.match(api, /ping: \(ids\?: number\[\]\) => http\.post<ServerPingNowResponse>\('\/servers\/ping', ids\?\.length \? \{ ids \} : \{\}/)
   assert.match(api, /http\.get<ServerPingSettings>\('\/servers\/ping\/settings'/)

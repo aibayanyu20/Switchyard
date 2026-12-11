@@ -378,12 +378,7 @@ export function pingViaName(p: Pick<ServerPing, 'viaRelayName'>): string {
   return p.viaRelayName?.trim() || '中转'
 }
 
-/**
- * v0.33 the strip's help for kind via. `name`: the 主中转; `what`: 「的 TCP 443」 or ''; `schedule`:
- * pingScheduleText. The 主中转's 上报程序 dials this server (report 'ok'); without 状态上报
- * ('none' / 'off' / 'waiting') the panel can only borrow an SSH connection to it that happens to be open.
- * Unknown (an older backend, the relay has no live entry): the 上报程序 way, with one line on the fallback.
- */
+/** The primary relay reports latency for the exit behind it. */
 export function pingViaHelp(name: string, what: string, schedule: string, report?: ServerReportState): string {
   const path = `这台的节点经主中转「${name}」连接，所以延迟也按这条路测：家里 → ${name} → 这台。`
   const tail = '鼠标停在竖条上（手机上点一下竖条）能看到每一轮的数字。'
@@ -392,11 +387,10 @@ export function pingViaHelp(name: string, what: string, schedule: string, report
       ? `「${name}」还没装状态上报程序（重新部署「${name}」一次就会装上）`
       : report === 'off'
         ? `「${name}」还没装状态上报程序（先在「系统设置」里填好 https 的订阅地址，再重新部署「${name}」一次就会装上）`
-        : `「${name}」上的上报程序连不上订阅地址`
-    return `${path}${why}，所以现在只能在面板和「${name}」之间正好登录着 SSH 连接时（比如有人开着这个页面），借用这条连接（不另外登录）让它去连这台服务器${what}，每轮最多 3 次，超时一次就停；没有这条连接的那一轮跳过，不算丢包。${schedule}。数字是全程；「家里到中转」用 SSH 心跳单独测，「中转到出口」是两者之差。${tail}`
+        : `「${name}」最近没有发来状态上报`
+    return `${path}${why}。等主中转恢复上报后才会继续测，跳过的轮次不算丢包。`
   }
-  const fallback = report ? '' : `「${name}」还没装状态上报程序时，只能借用面板和它之间正好登录着的 SSH 连接去测。`
-  return `${path}「${name}」上的上报程序去连这台服务器${what}（只建立连接，不发数据），每轮最多 3 次；面板自己直接连「${name}」的中转端口，测「家里到中转」。${schedule}。数字是两段相加（填的是域名时，还包括「${name}」解析域名的时间）。${fallback}${tail}`
+  return `${path}「${name}」上的上报程序去连这台服务器${what}（只建立连接，不发数据），每轮最多 3 次；面板自己直接连「${name}」的中转端口，测「家里到中转」。${schedule}。数字是两段相加（填的是域名时，还包括「${name}」解析域名的时间）。${tail}`
 }
 
 /** the strip's header: 「经 搬瓦工美国加州 · TCP 26727」 for kind via, else pingPortLabel */
@@ -588,13 +582,8 @@ export const CHIP_KEYS: readonly ChipKey[] = ['fav', 'offline', 'load', 'expirin
  * 离线: the live status says so, or (no live data at all) the last ping round got no answer; not when
  * only the relay in front of it did not answer (kind via: the relay is the one that is down)
  */
-export function rowOffline(r: Pick<ServerRowModel, 'badge' | 'probe' | 'ping'>): boolean {
-  if (r.badge === 'offline')
-    return true
-  const last = r.ping?.rounds.at(-1)
-  if (r.ping?.kind === 'via' && last?.error === PING_ERR_VIA_RELAY)
-    return false
-  return r.probe.kind === 'none' && !!last && last.sent > 0 && last.lost === last.sent
+export function rowOffline(r: Pick<ServerRowModel, 'badge'>): boolean {
+  return r.badge === 'offline'
 }
 
 export function chipMatch(key: ChipKey, r: ServerRowModel, favs: ReadonlySet<number>): boolean {

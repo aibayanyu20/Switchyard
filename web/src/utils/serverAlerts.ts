@@ -50,7 +50,7 @@ const INFO = { kind: 'info', label: '购买与到期' } as const
  * Every message of one server, most severe first (error > warning > info, then the order below).
  * error: 卸载失败 / 部署失败 / 连不上 / 已离线 / 从家里连不上 (经中转测的: 经 <中转> 连不上) / 采集失败 / 已过期;
  * warning: 有改动未部署 / 检测提醒 / 负载高 / 上报程序连不上订阅地址 (v0.33) / 中转机不许转发 (AllowTcpForwarding) / 流量快用完 / 即将到期 (≤ 7 天, 没开自动续费);
- * info: 未部署, 没有实时状态 (停用 / 没存 SSH 凭据 / 没信任指纹), 可以改成服务器主动上报 (v0.33, 重新部署) / 先填好订阅地址 (v0.33), 没法从家里测 / 没法经中转测, 经中转这一轮没测成, 其他状态说明.
+ * info: 未部署, 已停用, 可以改成服务器主动上报 (v0.33, 重新部署) / 先填好订阅地址 (v0.33), 没法从家里测 / 没法经中转测, 经中转这一轮没测成, 其他状态说明.
  * While a job runs the deploy messages wait (the job line says what happens). Each action shows
  * once: on the most severe message that has it.
  */
@@ -88,10 +88,8 @@ export function cardAlerts(i: AlertInput): ServerAlert[] {
 
   // ---- 实时状态 ----
   const p = i.probe
-  if (p.kind === 'none') {
-    const disabled = !s.enabled
-    out.push({ key: 'nolive', level: 'info', title: disabled ? '已停用' : '没有实时状态', text: p.text, sig: p.text, ...(disabled ? {} : { action: EDIT }) })
-  }
+  if (p.kind === 'none')
+    out.push({ key: 'nolive', level: 'info', title: '已停用', text: p.text, sig: p.text })
   else if (p.kind === 'waiting' && p.error) {
     // the dot and the chip say 离线: the same word here
     out.push({ key: 'nolive-error', level: 'error', title: '已离线', text: `${p.error}（还没有拿到过数据）`, sig: p.error })

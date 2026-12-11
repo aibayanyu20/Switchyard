@@ -276,7 +276,7 @@ func TestDeployServerReportWaitingAndStats(t *testing.T) {
 		t.Fatalf("agent step %+v state %q", st, res.ReportState)
 	}
 	if !strings.Contains(st.Message, "服务器上的上报程序连不上 "+testReportURL+"（") || !strings.Contains(st.Message, "i/o timeout") ||
-		!strings.Contains(st.Message, "打开页面时会改用 SSH 获取状态") || strings.Contains(st.Message, "Logs begin") || !strings.Contains(st.Message, "用量") {
+		strings.Contains(st.Message, "SSH 获取") || strings.Contains(st.Message, "Logs begin") || !strings.Contains(st.Message, "用量") {
 		t.Fatalf("message %q", st.Message)
 	}
 	inst, _ := callWith(ex, "switchyard-agent.service <<")

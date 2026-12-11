@@ -150,6 +150,8 @@ test('fitView: whole graph in view, centred, not enlarged', () => {
   near(v.tx, (1000 - 2000 * v.s) / 2)
   near(v.ty, (600 - 1000 * v.s) / 2)
   assert.equal(fitView({ w: 100, h: 50 }, { w: 1000, h: 600 }).s, 1)
+  assert.equal(fitView({ w: 100, h: 50 }, { w: 1000, h: 600 }, VIEW_PAD, 1.5).s, 1.5)
+  assert.equal(fitView({ w: 1000, h: 50 }, { w: 1000 + 2 * VIEW_PAD, h: 600 }, VIEW_PAD, 1.5).s, 1)
   // a huge graph never fits below ZOOM_MIN
   assert.equal(fitView({ w: 100000, h: 100 }, { w: 300, h: 300 }).s, ZOOM_MIN)
   assert.deepEqual(fitView({ w: 0, h: 0 }, { w: 300, h: 300 }), { s: 1, tx: VIEW_PAD, ty: VIEW_PAD })

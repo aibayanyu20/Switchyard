@@ -240,7 +240,7 @@ test('edgeWidth', () => {
     assert.ok(n <= 10 ? w > prev : w >= prev, `edgeWidth(${n})`)
     prev = w
   }
-  assert.equal(edgeWidth(1e6), 8)
+  assert.equal(edgeWidth(1e6), 3.5)
 })
 
 test('bezier', () => {

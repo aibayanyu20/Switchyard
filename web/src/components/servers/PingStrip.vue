@@ -25,7 +25,7 @@ import { lossText, PING_TIP_NOWRAP_MAX, pingAllLost, pingAria, pingNextText, pin
  * relay (「经 搬瓦工美国加州 · TCP 26727」, one line, cut with … when long) and each tick's tooltip
  * splits the time into 「家里到中转 · 中转到出口」 when known. A skipped round (sent 0) is a grey stub.
  * v0.33: the 主中转's 上报程序 dials this server (`viaReport` 'ok', or unknown); a 主中转 without
- * 状态上报 is measured over its SSH connection only when one happens to be open (the help says so).
+ * 状态上报 skips rounds until reporting is available.
  */
 const props = withDefaults(defineProps<{
   ping: ServerPing

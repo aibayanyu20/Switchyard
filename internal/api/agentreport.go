@@ -61,15 +61,14 @@ func newAgentToken() (tok, hash string) {
 // plain http to a private / LAN IP literal: the token is never sent in clear
 // over the internet. why (ok false) says, in Chinese, what to do.
 func (s *Server) agentReportURL(st model.Settings) (u string, ok bool, why string) {
-	const fallback = "，现在打开页面时用 SSH 获取"
 	base := strings.TrimSpace(st.SubscriptionBaseURL)
 	if base == "" {
-		return "", false, "先在设置里填订阅的公网地址（https）才能用状态上报" + fallback
+		return "", false, "先在设置里填订阅的公网地址（https）才能用状态上报"
 	}
 	p, err := url.Parse(base)
 	if err != nil || p.Host == "" || p.Hostname() == "" || p.User != nil || p.RawQuery != "" || p.Fragment != "" ||
 		(p.Scheme != "https" && p.Scheme != "http") {
-		return "", false, "设置里的订阅公网地址不是有效的 http(s) 地址，改好后才能用状态上报" + fallback
+		return "", false, "设置里的订阅公网地址不是有效的 http(s) 地址，改好后才能用状态上报"
 	}
 	u = strings.TrimRight(base, "/") + agentReportPath
 	if p.Scheme == "https" {
@@ -78,7 +77,7 @@ func (s *Server) agentReportURL(st model.Settings) (u string, ok bool, why strin
 	if a, err := netip.ParseAddr(p.Hostname()); err == nil && pingPrivateAddr(a.String()) {
 		return u, true, ""
 	}
-	return "", false, "设置里的订阅公网地址是 http，上报的令牌会明文经过公网；改成 https 才能用状态上报" + fallback
+	return "", false, "设置里的订阅公网地址是 http，上报的令牌会明文经过公网；改成 https 才能用状态上报"
 }
 
 // waitAgentReport waits at most d for a report of server id received at or
@@ -109,8 +108,7 @@ func (m *statusMon) waitAgent(ctx context.Context, id int64, since time.Time, d 
 }
 
 // recordAgent stores a report of server id received now and returns the
-// interval to answer with; first: it had not reported within agentFresh
-// (it takes over from the SSH session, if one runs).
+// interval to answer with. first is true if it has not reported within agentFresh.
 func (m *statusMon) recordAgent(id int64, x relay.StatusSample, rxRate, txRate float64, ver string) (next time.Duration, first bool) {
 	next = m.nextInterval()
 	now := m.now()
@@ -121,9 +119,6 @@ func (m *statusMon) recordAgent(id int64, x relay.StatusSample, rxRate, txRate f
 	m.agentSig = make(chan struct{})
 	m.changed()
 	m.mu.Unlock()
-	if first {
-		m.wake() // stop the SSH fallback at once
-	}
 	return next, first
 }
 

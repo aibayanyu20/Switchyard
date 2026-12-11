@@ -85,12 +85,14 @@ function clear() {
 :deep(.topo-edge.tone-off) { stroke: var(--sy-faint); stroke-dasharray: 4 4; }
 :deep(.topo-edge.is-dim) { opacity: 0.25; }
 :deep(.topo-edge.is-flow) {
-  stroke-dasharray: 6 6;
+  /* butt caps: round caps on a dashed line swell every dash into a bead */
+  stroke-linecap: butt;
+  stroke-dasharray: 8 6;
   animation: topo-dash 1s linear infinite;
 }
 :deep(.topo-edge.is-overlay) { stroke-dasharray: 6 4; opacity: 0.9; }
 @keyframes topo-dash {
-  to { stroke-dashoffset: -12; }
+  to { stroke-dashoffset: -14; }
 }
 @media (prefers-reduced-motion: reduce) {
   :deep(.topo-edge.is-flow) { animation: none; }

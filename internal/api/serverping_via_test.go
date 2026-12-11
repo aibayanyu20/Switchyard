@@ -337,72 +337,6 @@ func TestServerPingViaPerRelayCap(t *testing.T) {
 	}
 }
 
-// fwdExec is a 实时状态 session whose connection is also a Forwarder.
-type fwdExec struct {
-	*statusExec
-	*fakeFwd
-}
-
-func (x fwdExec) Close() error { return x.statusExec.Close() }
-
-type fwdDialer struct{ x fwdExec }
-
-func (d fwdDialer) Dial(context.Context, relay.Target, relay.Credentials, string) (relay.Executor, string, error) {
-	return d.x, apiTestFP, nil
-}
-
-// End to end: the relay's 实时状态 session (the SSH fallback, while the page
-// is watched) lends its connection while it is up, the ping round uses it,
-// and it is taken back when the session ends.
-func TestServerPingViaUsesStatusSession(t *testing.T) {
-	e, clk := newPingEnv(t)
-	e.srv.ping.probe = (&fakeProbe{}).probe
-	x := fwdExec{statusExec: &statusExec{lines: make(chan string, 4)}, fakeFwd: &fakeFwd{leg: 50 * time.Millisecond}}
-	e.srv.dialer = fwdDialer{x: x}
-	st := e.srv.stat
-	st.tick = 10 * time.Millisecond
-	st.subscribed = func() bool { return true }
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { e.srv.RunServerStatus(ctx); close(done) }()
-	defer func() { cancel(); <-done }()
-	runPing(t, e)
-
-	// a sealed login so the worker can open it
-	sealed, err := e.srv.sealer.Seal(relay.Credentials{Password: "pw"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rl := mkPingServer(t, e, "relay", "198.51.100.4", func(r *model.Relay) {
-		r.Inbounds, r.RoleRelay, r.ListenPort = nil, true, 34127
-		r.Credentials, r.HostKeyFingerprint = sealed, apiTestFP
-	})
-	exit := mkPingServer(t, e, "exit", "203.0.113.7", func(r *model.Relay) { r.ViaRelayID = &rl.ID })
-
-	// the session starts by itself; the first round runs pingStartDelay
-	// after start and goes through it
-	statusWait(t, "session up", func() bool { f, _, _ := st.forwarder(rl.ID); return f != nil })
-	clk.add(pingStartDelay)
-	statusWait(t, "via round", func() bool {
-		e.srv.ping.mu.Lock()
-		defer e.srv.ping.mu.Unlock()
-		en := e.srv.ping.ent[exit.ID]
-		return en != nil && len(en.rounds) > 0
-	})
-	e.srv.ping.mu.Lock()
-	rd := e.srv.ping.ent[exit.ID].rounds[0]
-	e.srv.ping.mu.Unlock()
-	if rd.sent != 3 || rd.lost != 0 || rd.relayMs != 50 || len(x.fakeFwd.calls()) != 3 || x.fakeFwd.calls()[0] != "203.0.113.7:443" {
-		t.Fatalf("round %+v calls %v", rd, x.fakeFwd.calls())
-	}
-	// the monitor stops: the session closes and the connection is taken back
-	cancel()
-	<-done
-	if f, _, _ := st.forwarder(rl.ID); f != nil {
-		t.Fatal("kept after the session ended")
-	}
-}
-
 // ---- the real thing: direct-tcpip over an in-process SSH server ----
 
 // fwdSSHServer is an SSH server (password "pw") whose direct-tcpip opens
@@ -670,59 +604,6 @@ func TestServerPingViaNoStarvation(t *testing.T) {
 		if en == nil || len(en.rounds) != 1 || en.rounds[0].sent != pingAttempts || en.rounds[0].relayMs != 1 {
 			t.Fatalf("exit %d: %+v", x.ID, en)
 		}
-	}
-}
-
-func TestStatusForwarder(t *testing.T) {
-	m := newStatusMon()
-	if f, waiting, _ := m.forwarder(1); f != nil || waiting {
-		t.Fatal("monitor not running: nothing to wait for")
-	}
-	m.running.Store(true)
-	if _, waiting, _ := m.forwarder(1); waiting {
-		t.Fatal("nobody watches: no session starts")
-	}
-	m.subscribed = func() bool { return true }
-	if _, waiting, _ := m.forwarder(1); waiting {
-		t.Fatal("not known to be eligible for SSH (no reconcile yet): no session starts")
-	}
-	m.elig[1] = true
-	if _, waiting, _ := m.forwarder(1); !waiting {
-		t.Fatal("monitor running and watched: the session is about to start")
-	}
-	m.elig[1] = false
-	m.hashed[1] = true
-	if _, waiting, _ := m.forwarder(1); waiting {
-		t.Fatal("reports only, no SSH login: no session starts")
-	}
-	m.elig[1] = true
-	fw := &fakeFwd{}
-	m.ent[1] = &statusEntry{gen: 2, running: true, waiting: true}
-	if f, waiting, _ := m.forwarder(1); f != nil || !waiting {
-		t.Fatal("connecting")
-	}
-	m.setFwd(1, 1, fw) // an old worker
-	if f, _, _ := m.forwarder(1); f != nil {
-		t.Fatal("an old worker's connection")
-	}
-	m.setFwd(1, 2, fw)
-	if f, _, _ := m.forwarder(1); f != fw {
-		t.Fatal("lent connection")
-	}
-	m.setFwd(1, 2, nil)
-	m.fail(1, 2, "连接超时", false)
-	if f, waiting, msg := m.forwarder(1); f != nil || waiting || msg != "连接超时" {
-		t.Fatal("after an error")
-	}
-	m.setFwd(1, 2, fw)
-	m.stopped(1)
-	if f, waiting, msg := m.forwarder(1); f != nil || waiting || msg != "" {
-		t.Fatal("kept after the worker stopped (a stopped session's error is old news)")
-	}
-	// a refused login holds: its error stays the reason
-	m.fail(1, 2, "登录失败", true)
-	if _, _, msg := m.forwarder(1); msg != "登录失败" {
-		t.Fatal("refused login")
 	}
 }
 
